@@ -44,6 +44,17 @@ DATABASE_URL=postgres://jlpm:YOUR_POSTGRES_PASSWORD@localhost:5432/jlpm \
 
 Sign in, open **Security**, and turn on two-step sign-in before storing any client data.
 
+## Office network access (optional, less secure)
+
+To open the app to other computers on the same local network without Tailscale, add these two lines to `deploy/.env` and run the `up -d` command again:
+
+```
+JLPM_BIND=0.0.0.0
+JLPM_COOKIE_SECURE=false
+```
+
+The app is then at `http://<the Mini's name>.local:3000` for every device on that network. Traffic, including passwords, is not encrypted, so anyone on the network could in principle read it. Turn on two-step sign-in, do not use this on shared or guest Wi-Fi, and remove the two lines once Tailscale is set up. The database stays on this machine only either way.
+
 ## 4. Remote access with Tailscale
 
 Publish the app to your own devices only, with HTTPS:
