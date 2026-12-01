@@ -219,5 +219,19 @@ export const expenses = pgTable('expenses', {
   check('expenses_amount_positive', sql`${t.amountCents} > 0`)
 ])
 
+/**
+ * Connections to outside services, one row each (key 'clio', later others).
+ * Keys, secrets and tokens live only in `secretsEnc`, encrypted with
+ * NUXT_SECRETS_KEY; the other columns are safe to show on screen.
+ */
+export const integrations = pgTable('integrations', {
+  key: text('key').primaryKey(),
+  secretsEnc: text('secrets_enc'),
+  /** Who the connection is signed in as, e.g. the Clio user's name. */
+  accountLabel: text('account_label'),
+  connectedAt: timestamp('connected_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+})
+
 export type Contact = typeof contacts.$inferSelect
 export type Matter = typeof matters.$inferSelect

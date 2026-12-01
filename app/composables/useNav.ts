@@ -20,6 +20,7 @@ const ALL: NavEntry[] = [
   { label: 'Documents', icon: 'i-lucide-folder', to: '/documents', area: 'practice', phase: 5 },
   { label: 'Reports', icon: 'i-lucide-bar-chart-3', to: '/reports', area: 'reports', phase: 5 },
   { label: 'Packages', icon: 'i-lucide-package', to: '/settings/packages', area: 'practice' },
+  { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings' },
   { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings' },
   { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice' }
 ]
