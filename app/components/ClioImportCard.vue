@@ -160,6 +160,14 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
           {{ preview.parties.add }} related contacts will be attached to their matters.
         </p>
 
+        <UAlert
+          v-if="preview.expenses.fromTime"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-arrow-right-left"
+          :title="`${preview.expenses.fromTime.toLocaleString()} expenses were filed as time by an earlier import. Importing moves them to expenses and removes the mistaken time entries.`"
+        />
+
         <div v-if="preview.time.create || preview.expenses.create" class="text-sm space-y-1">
           <p v-if="preview.time.create">
             Time to add: <span class="font-medium">{{ preview.time.addHours.toLocaleString() }} hours</span>,
