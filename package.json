@@ -18,6 +18,7 @@
     "@fontsource-variable/public-sans": "^5.3.0",
     "@iconify-json/lucide": "^1.2.163",
     "@nuxt/ui": "^4.13.1",
+    "@vueuse/core": "^15.1.0",
     "drizzle-orm": "^0.45.4",
     "nuxt": "^4.7.1",
     "nuxt-auth-utils": "^0.6.2",

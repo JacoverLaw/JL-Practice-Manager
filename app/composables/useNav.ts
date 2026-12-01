@@ -11,8 +11,8 @@ export interface NavEntry {
 
 const ALL: NavEntry[] = [
   { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: '/', area: 'practice' },
-  { label: 'Matters', icon: 'i-lucide-briefcase', to: '/matters', area: 'practice', phase: 1 },
-  { label: 'Contacts', icon: 'i-lucide-users', to: '/contacts', area: 'practice', phase: 1 },
+  { label: 'Matters', icon: 'i-lucide-briefcase', to: '/matters', area: 'practice' },
+  { label: 'Contacts', icon: 'i-lucide-users', to: '/contacts', area: 'practice' },
   { label: 'Time and expenses', icon: 'i-lucide-clock', to: '/time', area: 'practice', phase: 1 },
   { label: 'Billing', icon: 'i-lucide-file-text', to: '/billing', area: 'billing', phase: 2 },
   { label: 'Trust', icon: 'i-lucide-shield', to: '/trust', area: 'trust', phase: 3 },
