@@ -1,8 +1,9 @@
 # Build stage
 FROM node:22-alpine AS build
 WORKDIR /app
-RUN corepack enable
+# corepack installs the pnpm version named in package.json (packageManager)
 COPY package.json pnpm-lock.yaml ./
+RUN corepack enable
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build

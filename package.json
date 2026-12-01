@@ -43,5 +43,6 @@
       "unrs-resolver",
       "@tailwindcss/oxide"
     ]
-  }
+  },
+  "packageManager": "pnpm@10.28.0"
 }
