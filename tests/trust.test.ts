@@ -3,7 +3,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, invoices, journalEntries, journalLines, matterStatuses, matters, payments, timeEntries, trustTransactions, users } from '../server/db/schema'
+import { contacts, invoices, journalEntries, journalLines, matterStatuses, matters, payments, timeEntries, trustReconciliationItems, trustReconciliations, trustTransactions, users } from '../server/db/schema'
+import { completeReconciliation, discardReconciliation, listReconciliations, loadReconciliation, startReconciliation, updateReconciliation } from '../server/utils/reconciliation'
+import { reconciliationFigures } from '../shared/trust'
 import { createDraft, issueInvoice, recalcInvoice } from '../server/utils/billing'
 import { accountBalances, firmToday, postEntry, recentEntries } from '../server/utils/ledger'
 import { payInvoiceFromTrust, postPaymentEntry, recordTrust, removePayment, reverseTrust, trustBalance, trustBalances, trustEntries } from '../server/utils/trust'
@@ -169,5 +171,105 @@ suite('trust ledger', () => {
     expect(await balanceOf('trust_bank')).toBe(held)
     expect(await balanceOf('client_trust_funds')).toBe(held)
     expect((await recentEntries(db)).every(e => e.lines.reduce((n, l) => n + l.debitCents - l.creditCents, 0) === 0)).toBe(true)
+  })
+})
+
+suite('trust reconciliation', () => {
+  let db: ReturnType<typeof createDb>
+  let userId: string
+  let m: string
+  const ids: Record<string, string> = {}
+
+  beforeAll(async () => {
+    db = createDb(url!)
+    await db.execute(sql`drop schema if exists public cascade`)
+    await db.execute(sql`drop schema if exists drizzle cascade`)
+    await db.execute(sql`create schema public`)
+    await runMigrations(url!)
+    const [user] = await db.insert(users).values({ email: 'o@example.com', name: 'Owner', role: 'owner', passwordHash: 'x' }).returning()
+    userId = user!.id
+    const [client] = await db.insert(contacts).values({ type: 'company', displayName: 'Halcyon', companyName: 'Halcyon' }).returning()
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [matter] = await db.insert(matters).values({ clientId: client!.id, statusId: status!.id, openedOn: '2026-10-01', number: '1', title: 'Opposition' }).returning()
+    m = matter!.id
+    const add = (key: string, kind: 'deposit' | 'disbursement', date: string, amountCents: number) => db.transaction(async (tx) => {
+      ids[key] = (await recordTrust(tx, { matterId: m, kind, date, amountCents, party: 'x', method: 'check', memo: key }, userId)).id
+    })
+    await add('d1', 'deposit', '2026-10-05', 100000)
+    await add('p1', 'disbursement', '2026-10-20', 30000)
+    await add('p2', 'disbursement', '2026-10-30', 5000) // check not yet presented at month end
+    await add('d2', 'deposit', '2026-11-03', 20000) // next month
+  })
+  afterAll(async () => {
+    await db.$client.end()
+  })
+
+  it('works out the figures from statement, outstanding items and ledger', () => {
+    const f = reconciliationFigures({ statementCents: 70000, outstanding: [-5000, 2000], bookCents: 67000, ledgerCents: 67000, booksCents: 67000 })
+    expect(f).toMatchObject({ outstandingInCents: 2000, outstandingOutCents: 5000, adjustedBankCents: 67000, differenceCents: 0, agrees: true })
+    expect(reconciliationFigures({ statementCents: 70000, outstanding: [], bookCents: 67000, ledgerCents: 67000, booksCents: 67000 }).agrees).toBe(false)
+  })
+
+  let october: string
+  it('reconciles a month with an outstanding check and refuses to complete while it differs', async () => {
+    october = (await db.transaction(tx => startReconciliation(tx, { statementDate: '2026-10-31', statementBalanceCents: 70000 }, userId))).id
+    await expect(db.transaction(tx => startReconciliation(tx, { statementDate: '2026-11-30', statementBalanceCents: 0 }, userId))).rejects.toThrow(/already in progress/)
+    let view = await loadReconciliation(db, october)
+    expect(view.entries.map(e => e.memo)).toEqual(['d1', 'p1', 'p2'])
+    expect(view.bookCents).toBe(65000)
+    expect(view.differenceCents).toBe(100000 - 30000 - 5000 + 70000 - 65000)
+    await expect(db.transaction(tx => completeReconciliation(tx, october))).rejects.toThrow(/still differ/)
+
+    // A tick on an entry after the statement date is ignored.
+    await db.transaction(tx => updateReconciliation(tx, october, { cleared: { ids: [ids.d1!, ids.p1!, ids.d2!], on: true } }))
+    view = await loadReconciliation(db, october)
+    expect(view.entries.filter(e => e.cleared).map(e => e.memo)).toEqual(['d1', 'p1'])
+    expect(view).toMatchObject({ outstandingInCents: 0, outstandingOutCents: 5000, adjustedBankCents: 65000, ledgerCents: 65000, booksCents: 65000, differenceCents: 0, agrees: true })
+    expect(view.matters).toEqual([expect.objectContaining({ matterTitle: 'Opposition', balanceCents: 65000 })])
+
+    const done = await db.transaction(tx => completeReconciliation(tx, october))
+    expect(done.status).toBe('completed')
+  })
+
+  it('a completed reconciliation is fixed, in the app and in the database', async () => {
+    await expect(db.transaction(tx => updateReconciliation(tx, october, { statementBalanceCents: 1 }))).rejects.toThrow(/complete/)
+    await expect(db.transaction(tx => discardReconciliation(tx, october))).rejects.toThrow(/complete/)
+    await expect(db.update(trustReconciliations).set({ statementBalanceCents: 1 }).where(eq(trustReconciliations.id, october))).rejects.toThrow()
+    await expect(db.delete(trustReconciliationItems).where(eq(trustReconciliationItems.reconciliationId, october))).rejects.toThrow()
+    const view = await loadReconciliation(db, october)
+    expect(view.entries.map(e => e.memo)).toEqual(['d1', 'p1'])
+    expect(view.outstanding.map((e: any) => e.memo)).toEqual(['p2'])
+    expect(view.agrees).toBe(true)
+  })
+
+  it('the next month starts from what was left outstanding', async () => {
+    await expect(db.transaction(tx => startReconciliation(tx, { statementDate: '2026-10-31', statementBalanceCents: 0 }, userId))).rejects.toThrow(/already reconciled through/)
+    const nov = (await db.transaction(tx => startReconciliation(tx, { statementDate: '2026-11-30', statementBalanceCents: 85000 }, userId))).id
+    let view = await loadReconciliation(db, nov)
+    expect(view.entries.map(e => e.memo)).toEqual(['p2', 'd2'])
+    await db.transaction(tx => updateReconciliation(tx, nov, { cleared: { ids: [ids.p2!, ids.d2!], on: true } }))
+    await db.transaction(tx => updateReconciliation(tx, nov, { cleared: { ids: [ids.d2!], on: false } }))
+    view = await loadReconciliation(db, nov)
+    expect(view).toMatchObject({ outstandingInCents: 20000, adjustedBankCents: 105000, bookCents: 85000, agrees: false })
+    await db.transaction(tx => discardReconciliation(tx, nov))
+    expect((await listReconciliations(db)).map(r => r.status)).toEqual(['completed'])
+  })
+})
+
+describe('report PDF', () => {
+  it('draws a one-page report without spilling onto a second page', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { renderReportPdf } = await import('../server/utils/reportPdf')
+    const fonts = { regular: readFileSync('server/assets/fonts/sans-400.woff'), bold: readFileSync('server/assets/fonts/sans-600.woff') }
+    const pdf = await renderReportPdf({
+      firmName: 'Jacover Law', title: 'Client trust ledger', subtitle: 'Halcyon · Opposition',
+      sections: [
+        { facts: [{ label: 'Balance', value: '$650.00', bold: true }] },
+        { columns: [{ label: 'DATE', width: 20 }, { label: 'ENTRY', width: 60 }, { label: 'AMOUNT', width: 20, align: 'right' }], rows: [['11/2/2026', 'Deposit', '$1,000.00']], total: ['Total', '', '$1,000.00'] }
+      ],
+      footer: 'Printed today.'
+    }, fonts)
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-')
+    expect((pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length).toBe(1)
   })
 })
