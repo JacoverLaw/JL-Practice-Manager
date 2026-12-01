@@ -89,9 +89,9 @@ suite('the bank', () => {
     await db.$client.end()
   })
 
-  it('starts with the operating account and the card, tied to their accounts in the books', async () => {
+  it('starts with the operating account, the card and trust, tied to their accounts in the books', async () => {
     const all = await listBankAccounts(db)
-    expect(all.map(a => [a.kind, a.ledgerCode, a.toReview, a.booksCents])).toEqual([['checking', '1000', 0, 0], ['credit_card', '2000', 0, 0]])
+    expect(all.map(a => [a.kind, a.ledgerCode, a.toReview, a.booksCents])).toEqual([['checking', '1000', 0, 0], ['credit_card', '2000', 0, 0], ['trust', '1050', 0, 0]])
   })
 
   it('previews without saving, then brings a file in once', async () => {

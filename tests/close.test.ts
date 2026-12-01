@@ -5,6 +5,7 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankTransactions, contacts, expenses, invoices, journalLines, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { createDraft } from '../server/utils/billing'
+import { recordTrust } from '../server/utils/trust'
 import { postManualEntry, reverseManualEntry } from '../server/utils/accounting'
 import { categorize, completeBankReconciliation, ignoreTxn, importBankFile, listBankReconciliations, listBankTransactions, matchToBooks, payeeTotals, reconcileBank, undoTxn } from '../server/utils/bank'
 import { lockedThrough } from '../server/utils/ledger'
@@ -202,5 +203,23 @@ suite('payees and client costs from the bank', () => {
 
     // Money in, or a split, cannot be a matter cost.
     await expect(db.transaction(tx => categorize(tx, fee.id, { splits: [{ accountId: acct['6750']!, amountCents: 30000 }, { accountId: acct['6400']!, amountCents: 5000 }], matterExpense: { matterId } }, userId))).rejects.toThrow(/its own line/)
+  })
+
+  it('lets a trust statement line only be matched to a trust entry', async () => {
+    const trust = (await db.select().from(bankAccounts)).find(b => b.kind === 'trust')!.id
+    await db.transaction(tx => recordTrust(tx, { matterId, kind: 'deposit', date: '2026-11-02', amountCents: 100000, party: 'Halcyon', method: 'check', memo: 'Advance for filing fees' }, userId))
+    await db.transaction(tx => importBankFile(tx, trust, { fileName: 't.csv', text: 'Posting Date,Description,Amount\n11/03/2026,DEPOSIT,1000.00\n11/10/2026,ZELLE TO DANA REYES,-15.00\n', flip: false, preview: false }, userId))
+    const listed = await listBankTransactions(db, { bankAccountId: trust, status: 'new', limit: 50 })
+    const dep = listed.find(l => l.description === 'DEPOSIT')!
+    const stray = listed.find(l => l.description.startsWith('ZELLE'))!
+    // The rule saved for the operating account's Zelle payments does not reach into trust.
+    expect(stray.suggestedAccountId).toBeNull()
+    await expect(db.transaction(tx => categorize(tx, stray.id, { splits: [{ accountId: acct['6050']!, amountCents: 1500 }] }, userId))).rejects.toThrow(/Trust screen/)
+    expect(dep.candidates).toHaveLength(1)
+    expect(dep.candidates[0]).toMatchObject({ exact: true, source: 'trust' })
+    await db.transaction(tx => matchToBooks(tx, dep.id, [dep.candidates[0]!.lineId]))
+    // The bank shows 985.00: the books' 1,000.00 less the line with no trust entry behind it.
+    const view = await reconcileBank(db, trust, { date: '2026-11-30', balanceCents: 98500 })
+    expect(view).toMatchObject({ booksCents: 100000, expectedCents: 98500, agrees: true, toReview: 1 })
   })
 })

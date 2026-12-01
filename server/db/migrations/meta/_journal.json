@@ -141,6 +141,13 @@
       "when": 1796160666565,
       "tag": "0019_payees",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796161236775,
+      "tag": "0020_trust_bank_account",
+      "breakpoints": true
     }
   ]
 }

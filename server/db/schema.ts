@@ -431,11 +431,11 @@ export const trustReconciliationItems = pgTable('trust_reconciliation_items', {
   transactionId: uuid('transaction_id').notNull().references(() => trustTransactions.id).unique()
 }, t => [primaryKey({ columns: [t.reconciliationId, t.transactionId] })])
 
-/** A real account at the bank whose transactions are brought in: operating, or the credit card. */
+/** A real account at the bank whose transactions are brought in: operating, the credit card, or client trust. */
 export const bankAccounts = pgTable('bank_accounts', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
-  /** checking | credit_card */
+  /** checking | credit_card | trust. A trust account's lines can only be matched to trust entries, never entered directly. */
   kind: text('kind').notNull(),
   ledgerAccountId: uuid('ledger_account_id').notNull().references(() => ledgerAccounts.id).unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
