@@ -211,3 +211,40 @@ export interface BankReconcileView {
   /** Bank lines still waiting for review on or before the date; these are the usual cause of a difference. */
   toReview: number
 }
+
+export const BankInvoicePaymentInput = z.object({
+  invoices: z.array(z.object({
+    invoiceId: z.string().uuid(),
+    amountCents: z.number().int().min(1).max(100_000_000)
+  })).min(1, 'Choose an invoice').max(50),
+  method: z.enum(['check', 'ach', 'card', 'wire', 'other']),
+  reference: z.string().trim().max(120).nullish()
+})
+
+/** How a deposit most likely arrived, read from what the bank calls it. */
+export function guessPaymentMethod(description: string, bankType?: string | null): 'check' | 'ach' | 'card' | 'wire' | 'other' {
+  const text = `${bankType ?? ''} ${description}`.toLowerCase()
+  if (/wire/.test(text)) return 'wire'
+  if (/stripe|square|merchant|bankcard|bnkcd|card settlement|lawpay|affinipay/.test(text)) return 'card'
+  if (/check|remote online deposit|mobile deposit|atm deposit/.test(text)) return 'check'
+  if (/ach|zelle|orig co name|direct dep|quickpay/.test(text)) return 'ach'
+  return 'other'
+}
+
+export interface OpenInvoice { id: string, number: string | null, client: string, matter: string, issuedOn: string | null, balanceCents: number }
+
+/**
+ * Unpaid invoices a deposit could be paying: those whose balance is exactly
+ * the deposit, with the ones whose client is named in the bank's description first.
+ */
+export function invoiceSuggestions(line: { amountCents: number, description: string }, open: OpenInvoice[]): OpenInvoice[] {
+  if (line.amountCents <= 0) return []
+  const text = line.description.toLowerCase()
+  const named = (i: OpenInvoice) => {
+    const words = i.client.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !['inc', 'llc', 'corp', 'company', 'group', 'the'].includes(w))
+    return words.some(w => text.includes(w)) ? 1 : 0
+  }
+  return open.filter(i => i.balanceCents === line.amountCents)
+    .sort((a, b) => named(b) - named(a) || (a.issuedOn ?? '').localeCompare(b.issuedOn ?? ''))
+    .slice(0, 5)
+}

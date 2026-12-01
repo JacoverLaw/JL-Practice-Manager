@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { formatCents, parseDollars } from '#shared/practice'
-import { ruleTextFrom } from '#shared/bank'
+import { guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
 
 /** Everything that can be done with one bank line: split it, match it to entries in the books, or set it aside. */
 export interface BankLine {
-  id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null
+  id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null, bankType: string | null
+  invoices: OpenInvoice[]
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], start?: 'split' | 'match', trust?: boolean }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, start?: 'split' | 'match' | 'invoice', trust?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
 interface Part { accountId: string | undefined, amount: string }
-const mode = ref<'split' | 'match'>('split')
+const mode = ref<'split' | 'match' | 'invoice'>('split')
 const parts = ref<Part[]>([])
 const note = ref('')
 const payeeId = ref<string | undefined>()
@@ -29,6 +30,11 @@ watch(open, (on) => {
   if (!on || !props.line) return
   error.value = ''
   mode.value = props.trust ? 'match' : props.start ?? 'split'
+  invoiceSearch.value = ''
+  for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
+  const first = props.line.invoices[0]
+  if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
+  method.value = guessPaymentMethod(props.line.description, props.line.bankType)
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
   payeeId.value = props.line.payeeId ?? undefined
@@ -40,6 +46,32 @@ watch(open, (on) => {
 })
 
 const cents = (v: string) => parseDollars(v) ?? 0
+
+// Paying unpaid invoices with this deposit.
+const invoiceSearch = ref('')
+const invoiceAmounts = reactive<Record<string, string>>({})
+const method = ref<'check' | 'ach' | 'card' | 'wire' | 'other'>('other')
+const METHODS = [{ label: 'Check', value: 'check' }, { label: 'ACH or Zelle', value: 'ach' }, { label: 'Card', value: 'card' }, { label: 'Wire', value: 'wire' }, { label: 'Other', value: 'other' }]
+const showInvoices = computed(() => !!props.canPayInvoices && (props.line?.amountCents ?? 0) > 0)
+const invoiceTotal = computed(() => Object.values(invoiceAmounts).reduce((n, v) => n + cents(v), 0))
+const invoiceLeft = computed(() => total.value - invoiceTotal.value)
+const listed = computed(() => {
+  const q = invoiceSearch.value.trim().toLowerCase()
+  const suggested = new Set((props.line?.invoices ?? []).map(i => i.id))
+  return (props.openInvoices ?? [])
+    .filter(i => !q || `${i.number ?? ''} ${i.client} ${i.matter}`.toLowerCase().includes(q))
+    .sort((a, b) => Number(suggested.has(b.id)) - Number(suggested.has(a.id)) || Number(b.id in invoiceAmounts) - Number(a.id in invoiceAmounts))
+    .slice(0, 60)
+})
+function toggleInvoice(i: OpenInvoice) {
+  if (i.id in invoiceAmounts) delete invoiceAmounts[i.id]
+  else invoiceAmounts[i.id] = (Math.max(0, Math.min(i.balanceCents, invoiceLeft.value)) / 100).toFixed(2)
+}
+function payInvoices() {
+  const parts = Object.entries(invoiceAmounts).map(([invoiceId, v]) => ({ invoiceId, amountCents: cents(v) }))
+  if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each invoice ticked')
+  run('invoice-payment', { invoices: parts, method: method.value }, parts.length === 1 ? 'Payment recorded on the invoice' : `Payments recorded on ${parts.length} invoices`)
+}
 const left = computed(() => total.value - parts.value.reduce((n, p) => n + cents(p.amount), 0))
 function addPart() {
   parts.value.push({ accountId: undefined, amount: left.value > 0 ? (left.value / 100).toFixed(2) : '' })
@@ -85,7 +117,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
   <UModal v-model:open="open" :title="line?.description ?? ''" :description="line ? `${date(line.postedOn)} · ${line.amountCents > 0 ? 'Money in' : 'Money out'} ${formatCents(total)}${line.checkNumber ? ` · Check ${line.checkNumber}` : ''}` : ''" :ui="{ content: 'sm:max-w-2xl' }">
     <template #body>
       <div v-if="line" class="space-y-4">
-        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }]" :content="false" size="xs" />
+        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : [])]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_8rem_2rem] gap-2 items-center">
@@ -122,6 +154,35 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <UButton type="submit" label="Enter in the books" :loading="busy" :disabled="left !== 0" />
           </div>
         </form>
+
+        <div v-else-if="mode === 'invoice'" class="space-y-3">
+          <p class="text-sm text-muted">
+            Tick the invoice or invoices this deposit pays. The payment is recorded on each invoice, entered in the books, and tied to this deposit in one step.
+          </p>
+          <UInput v-model="invoiceSearch" icon="i-lucide-search" placeholder="Search by client, matter or invoice number" class="w-full" />
+          <ul v-if="listed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">
+            <li v-for="i in listed" :key="i.id" class="flex items-center gap-3 px-3 py-2">
+              <UCheckbox :model-value="i.id in invoiceAmounts" :aria-label="`Invoice ${i.number}`" @update:model-value="toggleInvoice(i)" />
+              <span class="font-mono text-muted w-14">{{ i.number }}</span>
+              <span class="flex-1 min-w-0 truncate">{{ i.client }} <span class="text-muted">· {{ i.matter }}</span></span>
+              <span class="tabular-nums text-muted whitespace-nowrap">owes {{ formatCents(i.balanceCents) }}</span>
+              <UInput v-if="i.id in invoiceAmounts" v-model="invoiceAmounts[i.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for invoice ${i.number}`" />
+            </li>
+          </ul>
+          <p v-else class="text-sm">
+            No unpaid invoices match.
+          </p>
+          <UFormField label="How it was paid" class="w-48">
+            <USelect v-model="method" :items="METHODS" class="w-full" />
+          </UFormField>
+          <UAlert v-if="error" color="error" variant="subtle" :title="error" />
+          <div class="flex items-center gap-2 text-sm">
+            <span :class="invoiceLeft === 0 ? 'text-success' : 'text-muted'">{{ invoiceLeft === 0 ? 'Adds up to the deposit' : invoiceLeft > 0 ? `${formatCents(invoiceLeft)} of the deposit left to assign` : `${formatCents(-invoiceLeft)} more than the deposit` }}</span>
+            <span class="flex-1" />
+            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
+            <UButton label="Record payment" :loading="busy" :disabled="invoiceLeft !== 0 || !Object.keys(invoiceAmounts).length" @click="payInvoices" />
+          </div>
+        </div>
 
         <div v-else class="space-y-3">
           <p v-if="trust" class="text-sm text-muted">

@@ -148,6 +148,13 @@
       "when": 1796161236775,
       "tag": "0020_trust_bank_account",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796162595132,
+      "tag": "0021_payment_bank_link",
+      "breakpoints": true
     }
   ]
 }

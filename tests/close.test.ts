@@ -3,11 +3,12 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankTransactions, contacts, expenses, invoices, journalLines, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
-import { createDraft } from '../server/utils/billing'
-import { recordTrust } from '../server/utils/trust'
-import { postManualEntry, reverseManualEntry } from '../server/utils/accounting'
-import { categorize, completeBankReconciliation, ignoreTxn, importBankFile, listBankReconciliations, listBankTransactions, matchToBooks, payeeTotals, reconcileBank, undoTxn } from '../server/utils/bank'
+import { bankAccounts, bankTransactions, contacts, expenses, invoices, journalLines, ledgerAccounts, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
+import { createDraft, issueInvoice } from '../server/utils/billing'
+import { recordTrust, removePayment } from '../server/utils/trust'
+import { guessPaymentMethod } from '../shared/bank'
+import { accountTotals, postManualEntry, reverseManualEntry } from '../server/utils/accounting'
+import { categorize, completeBankReconciliation, ignoreTxn, importBankFile, listBankReconciliations, listBankTransactions, matchToBooks, payInvoicesFromBank, payeeTotals, reconcileBank, undoTxn } from '../server/utils/bank'
 import { lockedThrough } from '../server/utils/ledger'
 import { putSetting } from '../server/utils/settings'
 
@@ -221,5 +222,51 @@ suite('payees and client costs from the bank', () => {
     // The bank shows 985.00: the books' 1,000.00 less the line with no trust entry behind it.
     const view = await reconcileBank(db, trust, { date: '2026-11-30', balanceCents: 98500 })
     expect(view).toMatchObject({ booksCents: 100000, expectedCents: 98500, agrees: true, toReview: 1 })
+  })
+
+  it('records an unpaid invoice as paid straight from the deposit, and takes it back on undo', async () => {
+    await db.insert(timeEntries).values({ matterId, userId, rateCents: 40000, workedOn: '2026-11-03', minutes: 60, description: 'Draft' })
+    const invoiceId = await db.transaction(async (tx) => {
+      const draft = await createDraft(tx, { matterId }, userId)
+      return (await issueInvoice(tx, draft.id, '2026-11-05')).id
+    })
+    const inv = async () => (await db.select().from(invoices).where(eq(invoices.id, invoiceId)))[0]!
+    expect((await inv()).totalCents).toBe(40000)
+    await db.transaction(tx => importBankFile(tx, checking, { fileName: 'd.csv', text: 'Details,Posting Date,Description,Amount,Type\nCREDIT,11/12/2026,REMOTE ONLINE DEPOSIT HALCYON,400.00,CHECK_DEPOSIT\nCREDIT,11/13/2026,ORIG CO NAME:SOMEONE,100.00,ACH_CREDIT\n', flip: false, preview: false }, userId))
+    const listed = await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })
+    const full = listed.find(l => l.amountCents === 40000)!
+    const part = listed.find(l => l.amountCents === 10000)!
+    // Only the deposit for exactly what is owed is offered the invoice.
+    expect(full.invoices.map(i => i.id)).toEqual([invoiceId])
+    expect(part.invoices).toEqual([])
+    expect(guessPaymentMethod(full.description, full.bankType)).toBe('check')
+    expect(guessPaymentMethod(part.description, part.bankType)).toBe('ach')
+
+    const pay = (id: string, amountCents: number) => db.transaction(tx => payInvoicesFromBank(tx, id, { invoices: [{ invoiceId, amountCents }], method: 'check' }, userId))
+    await expect(pay(full.id, 30000)).rejects.toThrow(/do not add up/)
+    // A part payment from the smaller deposit, then undone.
+    await pay(part.id, 10000)
+    expect(await inv()).toMatchObject({ paidCents: 10000, status: 'issued' })
+    await expect(pay(full.id, 40000)).rejects.toThrow(/more than the balance/)
+    await db.transaction(tx => undoTxn(tx, part.id, userId))
+    expect(await inv()).toMatchObject({ paidCents: 0, status: 'issued' })
+    expect(await db.$count(payments)).toBe(0)
+
+    const income = async () => (await accountTotals(db)).find(a => a.code === '4000')!.balanceCents
+    const before = await income()
+    const done = await pay(full.id, 40000)
+    expect(done.row.status).toBe('matched')
+    expect(await inv()).toMatchObject({ paidCents: 40000, status: 'paid' })
+    const [payment] = await db.select().from(payments)
+    expect(payment).toMatchObject({ invoiceId, amountCents: 40000, receivedOn: '2026-11-12', method: 'check', bankTransactionId: full.id })
+    expect(await income()).toBe(before + 40000)
+    // The deposit is in the books once, and nothing is left outstanding for it.
+    const view = await reconcileBank(db, checking, { date: '2026-11-30', balanceCents: 0 })
+    expect(view.items.some(i => i.label.includes('invoice'))).toBe(false)
+    // The payment cannot be pulled off the invoice while the deposit leans on it.
+    await expect(db.transaction(tx => removePayment(tx, payment!.id, userId))).rejects.toThrow(/matched to a bank transaction/)
+    // Trust deposits never pay an invoice this way.
+    const trustLine = (await db.select().from(bankTransactions).where(sql`${bankTransactions.description} = 'ZELLE TO DANA REYES' and ${bankTransactions.status} = 'new'`))[0]!
+    await expect(db.transaction(tx => payInvoicesFromBank(tx, trustLine.id, { invoices: [{ invoiceId, amountCents: 1500 }], method: 'check' }, userId))).rejects.toThrow(/operating account/)
   })
 })

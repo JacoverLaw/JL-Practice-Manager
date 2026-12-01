@@ -207,13 +207,13 @@ export async function reverseTrust(tx: Tx, id: string, reason: string, userId: s
  * Removes a payment from an invoice. The entry in the books is reversed, and
  * money that came from trust goes back to the matter's trust balance.
  */
-export async function removePayment(tx: Tx, paymentId: string, userId: string | null) {
+export async function removePayment(tx: Tx, paymentId: string, userId: string | null, reverseOn: string = firmToday()) {
   const [before] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for('update').limit(1)
   if (!before) throw ledgerFail(404, 'Payment not found')
   await lockInvoice(tx, before.invoiceId)
   await tx.delete(payments).where(eq(payments.id, paymentId))
   if (before.journalEntryId) {
-    await reverseEntry(tx, before.journalEntryId, { date: firmToday(), memo: 'Payment removed', userId })
+    await reverseEntry(tx, before.journalEntryId, { date: reverseOn, memo: 'Payment removed', userId })
   }
   if (before.trustTransactionId) {
     const [txn] = await tx.select().from(trustTransactions).where(eq(trustTransactions.id, before.trustTransactionId)).limit(1)
