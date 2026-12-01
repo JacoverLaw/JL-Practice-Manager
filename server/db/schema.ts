@@ -499,6 +499,22 @@ export const bankRules = pgTable('bank_rules', {
 })
 
 /**
+ * A finished check of a bank account against its statement: on that date the
+ * statement balance and the books agreed once timing items were allowed for.
+ * `result` keeps the figures and the items as they stood.
+ */
+export const bankReconciliations = pgTable('bank_reconciliations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  statementDate: date('statement_date').notNull(),
+  /** As printed on the statement: the balance for checking, the amount owed for a card. */
+  statementBalanceCents: bigint('statement_balance_cents', { mode: 'number' }).notNull(),
+  result: jsonb('result').notNull(),
+  completedBy: uuid('completed_by').references(() => users.id),
+  completedAt: timestamp('completed_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('bank_reconciliations_account_idx').on(t.bankAccountId, t.statementDate)])
+
+/**
  * Connections to outside services, one row each (key 'clio', later others).
  * Keys, secrets and tokens live only in `secretsEnc`, encrypted with
  * NUXT_SECRETS_KEY; the other columns are safe to show on screen.
@@ -520,7 +536,7 @@ export const clioImports = pgTable('clio_imports', {
   summary: jsonb('summary').notNull()
 })
 
-/** Firm-wide settings, one JSON value per key ('invoice', 'invoice_logo', 'email'). Nothing secret. */
+/** Firm-wide settings, one JSON value per key ('invoice', 'invoice_logo', 'email', 'books'). Nothing secret. */
 export const appSettings = pgTable('app_settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').notNull(),

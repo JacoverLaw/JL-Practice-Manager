@@ -28,6 +28,31 @@ function editAccount(a: AccountRow | null) {
   accountOpen.value = true
 }
 
+// Closing the books
+const { user } = useUserSession()
+const lockOpen = ref(false)
+const lockDate = ref('')
+function openLock() {
+  lockDate.value = data.value?.lockedThrough ?? ''
+  lockOpen.value = true
+}
+async function setLock(through: string | null) {
+  busy.value = true
+  try {
+    await $fetch('/api/accounting/lock', { method: 'PUT', body: { through } })
+    lockOpen.value = false
+    toast.add({ title: through ? 'Books closed' : 'Books reopened', color: 'success' })
+    await refresh()
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not change this', color: 'error' })
+  }
+  finally {
+    busy.value = false
+  }
+}
+const openingOpen = ref(false)
+
 // Journal
 const entryOpen = ref(false)
 const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank' }
@@ -63,6 +88,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
     <template #header>
       <UDashboardNavbar title="Accounting">
         <template #right>
+          <UButton v-if="tab === 'accounts'" color="neutral" variant="subtle" icon="i-lucide-flag" label="Opening balances" @click="openingOpen = true" />
           <UButton v-if="tab === 'accounts'" icon="i-lucide-plus" label="Add account" @click="editAccount(null)" />
           <UButton v-if="tab === 'journal'" icon="i-lucide-plus" label="New entry" @click="entryOpen = true" />
         </template>
@@ -71,6 +97,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
         <UTabs v-model="tab" :items="TABS" :content="false" size="xs" />
         <USwitch v-if="tab === 'accounts'" v-model="showArchived" label="Show archived" size="sm" />
         <span class="flex-1" />
+        <UButton color="neutral" variant="ghost" size="xs" :icon="data?.lockedThrough ? 'i-lucide-lock' : 'i-lucide-lock-open'" :label="data?.lockedThrough ? `Closed through ${date(data.lockedThrough)}` : 'No closed period'" @click="openLock" />
         <UBadge :color="inBalance ? 'success' : 'error'" variant="subtle" :label="inBalance ? 'Books in balance' : 'Books out of balance'" />
       </UDashboardToolbar>
     </template>
@@ -132,6 +159,25 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
 
       <AccountModal v-model:open="accountOpen" :account="editing" @saved="refresh()" />
       <JournalEntryModal v-model:open="entryOpen" :accounts="data?.accounts ?? []" @saved="refresh()" />
+      <OpeningBalancesModal v-model:open="openingOpen" :accounts="data?.accounts ?? []" @saved="refresh()" />
+      <UModal v-model:open="lockOpen" title="Close the books" description="Nothing dated on or before the closing date can be added, changed or undone. Do this after reconciling a period, or once your accountant has the year's figures.">
+        <template #body>
+          <form class="space-y-4" @submit.prevent="setLock(lockDate || null)">
+            <UFormField label="Closed through">
+              <UInput v-model="lockDate" type="date" :max="today()" class="w-48" :disabled="user?.role !== 'owner'" />
+            </UFormField>
+            <p v-if="user?.role !== 'owner'" class="text-sm text-muted">
+              Only the owner can close or reopen the books.
+            </p>
+            <div v-else class="flex items-center gap-2">
+              <UButton v-if="data?.lockedThrough" color="neutral" variant="ghost" icon="i-lucide-lock-open" label="Reopen everything" :disabled="busy" @click="setLock(null)" />
+              <span class="flex-1" />
+              <UButton color="neutral" variant="ghost" label="Cancel" @click="lockOpen = false" />
+              <UButton type="submit" label="Close the books" :loading="busy" :disabled="!lockDate" />
+            </div>
+          </form>
+        </template>
+      </UModal>
       <UModal :open="!!reversing" title="Reverse this entry" description="The entry stays in the journal and a matching reversal is added today." @update:open="v => { if (!v) reversing = null }">
         <template #body>
           <form class="space-y-4" @submit.prevent="reverse">

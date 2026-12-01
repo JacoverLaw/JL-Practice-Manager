@@ -184,3 +184,26 @@ export function ruleTextFrom(description: string): string {
   }
   return (kept.join(' ') || description).slice(0, 60).trim()
 }
+
+export const BankReconcileInput = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the statement date'),
+  /** As printed on the statement: the ending balance, or for a card the amount owed. */
+  balanceCents: z.coerce.number().int().min(-100_000_000_00).max(100_000_000_00)
+})
+
+/** One thing that explains a gap between the statement and the books. `amountCents` is as the bank sees it: positive is money in. */
+export interface ReconcileItem { date: string, label: string, amountCents: number, kind: 'books_only' | 'bank_only' }
+export interface BankReconcileView {
+  date: string
+  kind: string
+  statementCents: number
+  /** The balance in the books on that date (for a card, the amount owed). */
+  booksCents: number
+  /** What the statement should say once the items below are allowed for. */
+  expectedCents: number
+  differenceCents: number
+  agrees: boolean
+  items: ReconcileItem[]
+  /** Bank lines still waiting for review on or before the date; these are the usual cause of a difference. */
+  toReview: number
+}
