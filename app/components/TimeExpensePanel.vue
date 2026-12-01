@@ -11,8 +11,8 @@ import type { ExpenseRow } from '~/components/ExpenseForm.vue'
  */
 const props = defineProps<{ matterId?: string, from?: string, to?: string }>()
 
-interface TimeRow extends TimeEntryRow { matterNumber: string, matterTitle: string, clientName: string, valueCents: number, billedInClio?: boolean }
-interface CostRow extends ExpenseRow { matterNumber: string, matterTitle: string, clientName: string, vendorName: string | null, billedInClio?: boolean }
+interface TimeRow extends TimeEntryRow { matterNumber: string, matterTitle: string, clientName: string, valueCents: number, billedInClio?: boolean, invoiceId?: string | null }
+interface CostRow extends ExpenseRow { matterNumber: string, matterTitle: string, clientName: string, vendorName: string | null, billedInClio?: boolean, invoiceId?: string | null }
 
 const tab = ref<'time' | 'expenses'>('time')
 const query = computed(() => ({ matterId: props.matterId, from: props.from, to: props.to }))
@@ -134,6 +134,7 @@ const costColumns = computed<TableColumn<CostRow>[]>(() => [
       <template #valueCents-cell="{ row }">
         <UBadge v-if="!row.original.billable" color="neutral" variant="subtle" size="sm" label="Not billable" />
         <UBadge v-if="row.original.billedInClio" color="neutral" variant="outline" size="sm" label="Billed in Clio" />
+        <UBadge v-if="row.original.invoiceId" color="primary" variant="subtle" size="sm" label="On invoice" />
         <span v-else-if="row.original.rateCents">{{ formatCents(row.original.valueCents) }}</span>
         <span v-else class="text-muted">No rate</span>
       </template>
@@ -170,6 +171,7 @@ const costColumns = computed<TableColumn<CostRow>[]>(() => [
       <template #amountCents-cell="{ row }">
         <UBadge v-if="!row.original.billable" color="neutral" variant="subtle" size="sm" label="Not billable" class="mr-2" />
         <UBadge v-if="row.original.billedInClio" color="neutral" variant="outline" size="sm" label="Billed in Clio" class="mr-2" />
+        <UBadge v-if="row.original.invoiceId" color="primary" variant="subtle" size="sm" label="On invoice" class="mr-2" />
         {{ formatCents(row.original.amountCents) }}
       </template>
       <template #empty>

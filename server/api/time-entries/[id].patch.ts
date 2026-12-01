@@ -14,6 +14,7 @@ export default defineEventHandler(async (event) => {
   return await db.transaction(async (tx) => {
     const [before] = await tx.select().from(timeEntries).where(eq(timeEntries.id, id)).for('update').limit(1)
     if (!before) throw createError({ statusCode: 404, statusMessage: 'Time entry not found' })
+    if (before.invoiceId) throw createError({ statusCode: 409, statusMessage: 'This entry is on an invoice. Change it from the invoice, or take it off the invoice first.' })
 
     const set: Partial<typeof timeEntries.$inferInsert> = { ...input, updatedAt: new Date() }
     // Moving the entry to another matter picks up that matter's rate unless one was given.

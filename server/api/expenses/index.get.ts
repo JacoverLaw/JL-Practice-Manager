@@ -21,6 +21,7 @@ export default defineEventHandler(async (event) => {
     kind: expenses.kind,
     billable: expenses.billable,
     billedInClio: expenses.billedInClio,
+    invoiceId: expenses.invoiceId,
     vendorId: expenses.vendorId,
     vendorName: vendor.displayName
   }).from(expenses)

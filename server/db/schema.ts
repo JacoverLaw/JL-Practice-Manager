@@ -185,6 +185,8 @@ export const timeEntries = pgTable('time_entries', {
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   billedInClio: boolean('billed_in_clio').notNull().default(false),
+  /** The invoice this entry is on. Null while it is still unbilled. */
+  invoiceId: uuid('invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -225,11 +227,91 @@ export const expenses = pgTable('expenses', {
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   billedInClio: boolean('billed_in_clio').notNull().default(false),
+  /** The invoice this entry is on. Null while it is still unbilled. */
+  invoiceId: uuid('invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
   index('expenses_matter_idx').on(t.matterId, t.incurredOn),
   check('expenses_amount_positive', sql`${t.amountCents} > 0`)
+])
+
+// ── Billing ────────────────────────────────────────────────────────────────
+
+export const invoiceStatus = pgEnum('invoice_status', ['draft', 'issued', 'paid', 'void'])
+export const invoiceLineKind = pgEnum('invoice_line_kind', ['time', 'expense', 'flat_fee', 'adjustment'])
+export const paymentMethod = pgEnum('payment_method', ['check', 'ach', 'card', 'wire', 'trust', 'other'])
+
+/**
+ * A bill to a client for one matter. It is a draft, freely editable, until it
+ * is issued; issuing gives it a number and freezes its lines. The three totals
+ * are kept in step with the lines and payments by `recalcInvoice`.
+ */
+export const invoices = pgTable('invoices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** Assigned when issued, never reused. */
+  number: text('number').unique(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id),
+  clientId: uuid('client_id').notNull().references(() => contacts.id),
+  status: invoiceStatus('status').notNull().default('draft'),
+  issuedOn: date('issued_on'),
+  dueOn: date('due_on'),
+  /** Shown to the client on the invoice. */
+  notes: text('notes'),
+  discountCents: integer('discount_cents').notNull().default(0),
+  discountNote: text('discount_note'),
+  subtotalCents: integer('subtotal_cents').notNull().default(0),
+  totalCents: integer('total_cents').notNull().default(0),
+  paidCents: integer('paid_cents').notNull().default(0),
+  voidReason: text('void_reason'),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('invoices_matter_idx').on(t.matterId),
+  index('invoices_status_idx').on(t.status),
+  check('invoices_amounts_sane', sql`${t.discountCents} >= 0 and ${t.totalCents} >= 0 and ${t.paidCents} >= 0`)
+])
+
+/**
+ * One line of an invoice. Time and expense lines point at the entry they bill;
+ * the description and amounts are copied here so an issued invoice never changes.
+ */
+export const invoiceLines = pgTable('invoice_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  invoiceId: uuid('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+  kind: invoiceLineKind('kind').notNull(),
+  timeEntryId: uuid('time_entry_id').references(() => timeEntries.id, { onDelete: 'set null' }),
+  expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+  date: date('date'),
+  description: text('description').notNull().default(''),
+  minutes: integer('minutes'),
+  rateCents: integer('rate_cents'),
+  /** May be negative on an adjustment line (a credit). */
+  amountCents: integer('amount_cents').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('invoice_lines_invoice_idx').on(t.invoiceId)])
+
+/** Hands out invoice numbers inside a transaction, like matter numbers. */
+export const invoiceCounters = pgTable('invoice_counters', {
+  key: text('key').primaryKey(),
+  last: integer('last').notNull()
+})
+
+/** Money received against an invoice. */
+export const payments = pgTable('payments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  invoiceId: uuid('invoice_id').notNull().references(() => invoices.id),
+  receivedOn: date('received_on').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  method: paymentMethod('method').notNull(),
+  reference: text('reference'),
+  notes: text('notes'),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('payments_invoice_idx').on(t.invoiceId),
+  check('payments_amount_positive', sql`${t.amountCents} > 0`)
 ])
 
 /**
