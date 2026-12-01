@@ -25,7 +25,7 @@ export default defineEventHandler(async (event) => {
     // the moment the matter opened, not whatever the browser showed earlier.
     const results = await searchConflicts(tx, input.conflict.terms, [input.clientId, ...partyIds])
 
-    const number = await nextMatterNumber(tx, Number(input.openedOn.slice(0, 4)))
+    const number = await nextMatterNumber(tx)
     const [matter] = await tx.insert(matters).values({
       number,
       title: input.title,

@@ -216,10 +216,9 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             First matters to add
           </h3>
           <ul class="text-sm divide-y divide-default rounded-lg border border-default">
-            <li v-for="m in preview.samples.matters" :key="m.number" class="flex items-center gap-3 px-3 py-1.5">
-              <span class="font-mono text-xs text-muted shrink-0">{{ m.number }}</span>
-              <span class="flex-1 truncate">{{ m.title }}</span>
-              <span class="text-muted truncate max-w-40">{{ m.client }}</span>
+            <li v-for="(m, i) in preview.samples.matters" :key="i" class="flex items-center gap-3 px-3 py-1.5">
+              <span class="truncate max-w-56">{{ m.client }}</span>
+              <span class="flex-1 truncate text-muted">{{ m.title }}</span>
               <UBadge color="neutral" variant="subtle" size="sm" :label="m.status" />
             </li>
           </ul>

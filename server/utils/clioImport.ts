@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { contacts, expenses, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
 import { recalcInvoice } from './billing'
+import { reserveMatterNumbers } from './practice'
 import { contactDisplayName } from '#shared/practice'
 
 /**
@@ -252,7 +253,6 @@ interface MatterStep {
   action: 'create' | 'update' | 'unchanged'
   existingId?: string
   clientClioId: number
-  number: string
   title: string
   statusId: string
   practiceArea: string | null
@@ -339,7 +339,7 @@ export interface ImportSummary {
   problemCount: number
   samples: {
     contacts: { name: string, type: string, email: string | null, company: string | null }[]
-    matters: { number: string, title: string, client: string, status: string }[]
+    matters: { title: string, client: string, status: string }[]
   }
 }
 
@@ -457,19 +457,17 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
 
   const existingMatters = await db.select({ id: matters.id, number: matters.number, clioId: matters.clioId, clioUpdatedAt: matters.clioUpdatedAt }).from(matters)
   const matterByClioId = new Map(existingMatters.filter(e => e.clioId != null).map(e => [e.clioId!, e]))
-  const takenNumbers = new Set(existingMatters.filter(e => e.clioId == null).map(e => e.number))
 
   const matterSteps: MatterStep[] = []
   const knownMatters = new Map<number, MatterStep>()
   for (const m of data.matters) {
-    const number = clean(m.display_number) ?? `CLIO-${m.id}`
-    const label = [number, clean(m.description)].filter(Boolean).join(' · ')
+    // Clio's "number" is the client and matter name run together. It is only used to name the matter in messages.
+    const clioName = clean(m.display_number) ?? `Clio matter ${m.id}`
+    const label = [clioName, clean(m.description)].filter(Boolean).join(' · ')
     const skip = (reason: string) => problems.push({ kind: 'matter', label: cut(label, 90), reason })
     if (!m.client?.id) { skip('It has no client in Clio.'); continue }
     if (!known.has(m.client.id)) { skip(`Its client${clean(m.client.name) ? ` (${clean(m.client.name)})` : ''} is not among the contacts Clio sent.`); continue }
     const linked = matterByClioId.get(m.id)
-    if (!linked && takenNumbers.has(number)) { skip('A matter with this number already exists here.'); continue }
-    takenNumbers.add(number)
 
     const status = statusFor(m.status)!
     const clioUpdatedAt = asDate(m.updated_at)
@@ -479,8 +477,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       action: !linked ? 'create' : isNewer(clioUpdatedAt, linked.clioUpdatedAt) ? 'update' : 'unchanged',
       existingId: linked?.id,
       clientClioId: m.client.id,
-      number: cut(number, 60),
-      title: description ? cut(description.split('\n')[0]!, 200) : number,
+      title: description ? cut(description.split('\n')[0]!, 200) : cut(clioName, 200),
       statusId: status.id,
       practiceArea: clean(m.practice_area?.name),
       billingMode: String(m.billing_method ?? '').toLowerCase().startsWith('flat') ? 'flat_fee' : 'hourly',
@@ -533,7 +530,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
     else timeInClio++
     const day = asDay(a.date)
     const matter = a.matter?.id ? knownMatters.get(a.matter.id) : undefined
-    const label = cut([day ?? 'No date', matter?.number, clean(a.note)].filter(Boolean).join(' · '), 90)
+    const label = cut([day ?? 'No date', matter?.title, clean(a.note)].filter(Boolean).join(' · '), 90)
     const skip = (reason: string) => problems.push({ kind, label, reason })
     if (!a.matter?.id) { skip('It is not on a matter in Clio.'); continue }
     if (!matter) { skip('Its matter is not being copied.'); continue }
@@ -745,7 +742,6 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
         company: s.companyClioId ? known.get(s.companyClioId)?.values.displayName ?? null : null
       })),
       matters: matterSteps.filter(s => s.action === 'create').slice(0, 8).map(s => ({
-        number: s.number,
         title: s.title,
         client: known.get(s.clientClioId)!.values.displayName,
         status: statusName.get(s.statusId) ?? ''
@@ -816,7 +812,6 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
   for (const s of plan.matters) if (s.existingId) matterId.set(s.clioId, s.existingId)
 
   const row = (s: ImportPlan['matters'][number]) => ({
-    number: s.number,
     title: s.title,
     clientId: contactId.get(s.clientClioId)!,
     statusId: s.statusId,
@@ -825,9 +820,13 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     closedOn: s.closedOn,
     clioUpdatedAt: s.clioUpdatedAt
   })
-  for (const batch of chunks(plan.matters.filter(s => s.action === 'create'))) {
+  // New matters take the next running numbers here, oldest first.
+  const newMatters = plan.matters.filter(s => s.action === 'create').sort((a, b) => a.openedOn.localeCompare(b.openedOn) || a.clioId - b.clioId)
+  const numbers = await reserveMatterNumbers(tx, newMatters.length)
+  const numberFor = new Map(newMatters.map((s, i) => [s.clioId, numbers[i]!]))
+  for (const batch of chunks(newMatters)) {
     const rows = await tx.insert(matters)
-      .values(batch.map(s => ({ ...row(s), billingMode: s.billingMode, clioId: s.clioId })))
+      .values(batch.map(s => ({ ...row(s), number: numberFor.get(s.clioId)!, billingMode: s.billingMode, clioId: s.clioId })))
       .returning({ id: matters.id, clioId: matters.clioId })
     for (const r of rows) matterId.set(r.clioId!, r.id)
   }

@@ -331,7 +331,7 @@ export const SAMPLE_INVOICE: PdfInvoice = {
   subtotalCents: 187250,
   totalCents: 177250,
   paidCents: 50000,
-  matterNumber: '2026-0042',
+  matterNumber: '42',
   matterTitle: 'EXAMPLE word mark, Classes 9 and 42',
   clientName: 'Example Client, Inc.',
   clientAddress: '100 Sample Street, Suite 400\nChicago, IL 60601',
