@@ -1,5 +1,5 @@
 import { asc, desc, eq, inArray, sql } from 'drizzle-orm'
-import { journalEntries, journalLines, ledgerAccounts } from '../db/schema'
+import { bankMatches, journalEntries, journalLines, ledgerAccounts } from '../db/schema'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -34,7 +34,7 @@ export function firmToday(): string {
  * Writes one balanced entry to the books and returns its id. The database
  * checks the balance again when the transaction commits.
  */
-export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual', userId: string | null, lines: PostLine[] }) {
+export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual' | 'bank', userId: string | null, lines: PostLine[] }) {
   const debit = input.lines.reduce((n, l) => n + (l.debitCents ?? 0), 0)
   const credit = input.lines.reduce((n, l) => n + (l.creditCents ?? 0), 0)
   if (debit !== credit || debit <= 0) throw ledgerFail(500, 'The entry does not balance, so nothing was saved.')
@@ -59,6 +59,9 @@ export async function reverseEntry(tx: Tx, entryId: string, input: { date: strin
   const [already] = await tx.select({ id: journalEntries.id }).from(journalEntries).where(eq(journalEntries.reversesId, entryId)).limit(1)
   if (already) throw ledgerFail(409, 'This entry has already been reversed.')
   const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, entryId))
+  // A line tied to a bank transaction is what says that money really moved; release the tie first.
+  const [tied] = await tx.select({ id: bankMatches.journalLineId }).from(bankMatches).where(inArray(bankMatches.journalLineId, lines.map(l => l.id))).limit(1)
+  if (tied) throw ledgerFail(409, 'This is matched to a bank transaction. Undo the match on the Bank tab first.')
   const [entry] = await tx.insert(journalEntries).values({ date: input.date, memo: input.memo, source: original.source, reversesId: entryId, createdBy: input.userId }).returning()
   await tx.insert(journalLines).values(lines.map(l => ({
     entryId: entry!.id, accountId: l.accountId, debitCents: l.creditCents, creditCents: l.debitCents, matterId: l.matterId, clientId: l.clientId

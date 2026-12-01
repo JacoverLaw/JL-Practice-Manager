@@ -1,0 +1,179 @@
+<script setup lang="ts">
+import { formatCents } from '#shared/practice'
+import type { BankLine } from '~/components/BankLineModal.vue'
+
+/** The bank and card: bring in transactions, then enter each in the books, match it to what is already there, or set it aside. */
+const emit = defineEmits<{ changed: [] }>()
+const toast = useToast()
+
+const { data: setup, refresh: refreshSetup } = await useFetch('/api/bank')
+const accountId = ref<string | undefined>(setup.value?.accounts[0]?.id)
+const account = computed(() => setup.value?.accounts.find(a => a.id === accountId.value) ?? null)
+const view = ref<'new' | 'done' | 'ignored'>('new')
+const { data: lines, refresh: refreshLines, status } = await useFetch<BankLine[]>('/api/bank/transactions', {
+  query: computed(() => ({ bankAccountId: accountId.value, status: view.value })),
+  immediate: !!accountId.value,
+  default: () => []
+})
+async function reload() {
+  await Promise.all([refreshSetup(), refreshLines()])
+  emit('changed')
+}
+
+// Trust accounts change only through Trust, and a bank account cannot be its own category.
+const choices = computed(() => (setup.value?.ledger ?? [])
+  .filter(a => !a.archived && a.systemKey !== 'trust_bank' && a.systemKey !== 'client_trust_funds' && a.id !== account.value?.ledgerAccountId)
+  .map(a => ({ id: a.id, label: `${a.code} ${a.name}` })))
+
+/** The account chosen on each row; starts as what a rule suggests. */
+const chosen = reactive<Record<string, string | undefined>>({})
+watch(lines, (rows) => {
+  for (const r of rows ?? []) if (!chosen[r.id]) chosen[r.id] = r.suggestedAccountId ?? undefined
+}, { immediate: true })
+
+const busy = ref<string | null>(null)
+async function act(id: string, path: string, body: Record<string, unknown>, message: string) {
+  busy.value = id
+  try {
+    await $fetch(`/api/bank/transactions/${id}/${path}`, { method: 'POST', body })
+    toast.add({ title: message, color: 'success' })
+    await reload()
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not do that', color: 'error' })
+  }
+  finally {
+    busy.value = null
+  }
+}
+const post = (l: BankLine) => act(l.id, 'categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, 'Entered in the books')
+const exact = (l: BankLine) => l.candidates.find(c => c.exact)
+const match = (l: BankLine) => act(l.id, 'match', { lineIds: [exact(l)!.lineId] }, 'Matched')
+
+const suggested = computed(() => (lines.value ?? []).filter(l => view.value === 'new' && l.suggestedAccountId && chosen[l.id] === l.suggestedAccountId && !exact(l)))
+async function acceptAll() {
+  busy.value = 'all'
+  try {
+    const r = await $fetch('/api/bank/transactions/accept', { method: 'POST', body: { ids: suggested.value.map(l => l.id) } })
+    toast.add({ title: `${r.posted} entered in the books`, color: 'success' })
+    await reload()
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not do that', color: 'error' })
+  }
+  finally {
+    busy.value = null
+  }
+}
+
+const importOpen = ref(false)
+async function imported(added: number) {
+  view.value = 'new'
+  toast.add({ title: `${added} transaction${added === 1 ? '' : 's'} brought in`, color: 'success' })
+  await reload()
+}
+const lineOpen = ref(false)
+const current = ref<BankLine | null>(null)
+const start = ref<'split' | 'match'>('split')
+function openLine(l: BankLine, at: 'split' | 'match' = 'split') {
+  current.value = l
+  start.value = at
+  lineOpen.value = true
+}
+async function lineDone(message: string) {
+  toast.add({ title: message, color: 'success' })
+  await reload()
+}
+async function removeRule(id: string) {
+  await $fetch(`/api/bank/rules/${id}`, { method: 'DELETE' })
+  await reload()
+}
+
+const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
+const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
+const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'done' }, { label: 'Left out', value: 'ignored' }]
+</script>
+
+<template>
+  <div class="max-w-5xl space-y-4">
+    <div class="grid sm:grid-cols-2 gap-3">
+      <button
+        v-for="a in setup?.accounts ?? []"
+        :key="a.id"
+        type="button"
+        class="rounded-lg border px-4 py-3 text-left transition-colors"
+        :class="a.id === accountId ? 'border-primary bg-primary/5' : 'border-default hover:bg-elevated/50'"
+        :aria-pressed="a.id === accountId"
+        @click="accountId = a.id"
+      >
+        <div class="flex items-center gap-2">
+          <UIcon :name="a.kind === 'credit_card' ? 'i-lucide-credit-card' : 'i-lucide-landmark'" class="text-muted" />
+          <span class="font-medium flex-1">{{ a.name }}</span>
+          <UBadge v-if="a.toReview" color="warning" variant="subtle" size="sm" :label="`${a.toReview} to review`" />
+        </div>
+        <div class="mt-1 text-sm text-muted">
+          {{ a.kind === 'credit_card' ? 'Owed, by the books' : 'Balance, by the books' }}:
+          <span class="tabular-nums text-default font-medium">{{ formatCents(a.booksCents) }}</span>
+          <span v-if="a.latest"> · through {{ date(a.latest) }}</span>
+        </div>
+      </button>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <UTabs v-model="view" :items="VIEWS" :content="false" size="xs" />
+      <span class="flex-1" />
+      <UButton v-if="suggested.length" color="neutral" variant="subtle" icon="i-lucide-check-check" :label="`Accept ${suggested.length} suggestion${suggested.length === 1 ? '' : 's'}`" :loading="busy === 'all'" @click="acceptAll" />
+      <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" @click="importOpen = true" />
+    </div>
+
+    <UCard :ui="{ body: 'p-0 sm:p-0' }">
+      <ul v-if="lines?.length" class="divide-y divide-default text-sm">
+        <li v-for="l in lines" :key="l.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+          <span class="text-muted whitespace-nowrap w-24">{{ date(l.postedOn) }}</span>
+          <span class="flex-1 min-w-48 truncate" :title="l.description">{{ l.description }}<span v-if="l.checkNumber" class="text-muted"> · Check {{ l.checkNumber }}</span></span>
+          <span class="w-28 text-right tabular-nums font-medium" :class="l.amountCents > 0 ? 'text-success' : ''">{{ l.amountCents > 0 ? '+' : '−' }}{{ formatCents(Math.abs(l.amountCents)) }}</span>
+
+          <template v-if="view === 'new'">
+            <div v-if="exact(l)" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
+              <span class="flex-1 truncate text-muted" :title="exact(l)!.memo"><UIcon name="i-lucide-link" class="align-text-bottom" /> {{ exact(l)!.memo }}</span>
+              <UButton size="xs" label="Match" :loading="busy === l.id" @click="match(l)" />
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'match')" />
+            </div>
+            <div v-else class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
+              <USelectMenu v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="flex-1 min-w-0" :aria-label="`Account for ${l.description}`" />
+              <UButton size="xs" label="Enter" :disabled="!chosen[l.id]" :loading="busy === l.id" @click="post(l)" />
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l)" />
+            </div>
+          </template>
+          <template v-else>
+            <span class="w-full sm:w-auto sm:min-w-72 flex-1 truncate text-muted">
+              <UBadge v-if="l.status === 'matched'" color="neutral" variant="outline" size="sm" label="Matched" class="mr-1" />{{ l.postedTo.join(', ') }}{{ l.note ? ` (${l.note})` : '' }}
+            </span>
+            <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Undo" :loading="busy === l.id" @click="act(l.id, 'undo', {}, 'Back in the review list')" />
+          </template>
+        </li>
+      </ul>
+      <p v-else-if="status !== 'pending'" class="px-4 py-6 text-sm text-muted">
+        {{ view === 'new' ? (account?.latest ? 'Nothing left to review. Bring in a newer file when the bank has more.' : 'Nothing here yet. Download the activity file from the bank and bring it in.') : view === 'done' ? 'Nothing has been entered or matched yet.' : 'Nothing has been left out.' }}
+      </p>
+    </UCard>
+
+    <UCard v-if="setup?.rules.length" :ui="{ body: 'p-0 sm:p-0' }">
+      <template #header>
+        <h2 class="font-semibold">
+          Remembered choices
+        </h2>
+      </template>
+      <ul class="divide-y divide-default text-sm">
+        <li v-for="r in setup.rules" :key="r.id" class="flex items-center gap-3 px-4 py-2">
+          <span class="flex-1">Description contains <span class="font-medium">"{{ r.contains }}"</span><span v-if="r.bankAccount" class="text-muted"> on {{ r.bankAccount }}</span></span>
+          <span class="text-muted">{{ r.accountCode }} {{ r.accountName }}</span>
+          <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="`Forget ${r.contains}`" @click="removeRule(r.id)" />
+        </li>
+      </ul>
+    </UCard>
+
+    <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
+    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :start="start" @done="lineDone" />
+  </div>
+</template>

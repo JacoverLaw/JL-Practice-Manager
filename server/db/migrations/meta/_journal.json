@@ -113,6 +113,20 @@
       "when": 1796158814238,
       "tag": "0015_chart_of_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796159412834,
+      "tag": "0016_bank",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796160094449,
+      "tag": "0017_s_corp_payroll",
+      "breakpoints": true
     }
   ]
 }

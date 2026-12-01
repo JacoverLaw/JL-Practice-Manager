@@ -64,7 +64,9 @@ export async function reverseManualEntry(tx: Tx, id: string, reason: string, use
   if (entry.source !== 'manual') {
     throw ledgerFail(409, entry.source === 'trust'
       ? 'This entry came from Trust. Reverse it on the matter\'s trust ledger.'
-      : 'This entry came from an invoice payment. Remove the payment on the invoice instead.')
+      : entry.source === 'bank'
+        ? 'This entry came from a bank transaction. Undo it on the Bank tab.'
+        : 'This entry came from an invoice payment. Remove the payment on the invoice instead.')
   }
   if (entry.reversesId) throw ledgerFail(409, 'A reversal cannot itself be reversed. Enter the original again instead.')
   return await reverseEntry(tx, id, { date: firmToday(), memo: `Reversal of "${entry.memo}": ${reason}`, userId })

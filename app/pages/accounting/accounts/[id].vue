@@ -33,7 +33,7 @@ const exportUrl = computed(() => {
   p.set('to', range.value.to)
   return `${url.value}?${p}`
 })
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank' }
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
 const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : formatCents(cents)

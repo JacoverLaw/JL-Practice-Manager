@@ -1,0 +1,10 @@
+/** The bank accounts, the saved rules and the chart of accounts to choose from. */
+export default defineEventHandler(async (event) => {
+  await requireArea(event, 'accounting')
+  const db = useDb()
+  return {
+    accounts: await listBankAccounts(db),
+    rules: await listRules(db),
+    ledger: (await accountTotals(db)).map(({ id, code, name, type, systemKey, archived }) => ({ id, code, name, type, systemKey, archived }))
+  }
+})
