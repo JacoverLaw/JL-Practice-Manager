@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+/* Bundled with the app so builds and pages never depend on a font service. */
+@import "@fontsource-variable/public-sans";
+
+@theme {
+  --font-sans: 'Public Sans Variable', system-ui, sans-serif;
+}

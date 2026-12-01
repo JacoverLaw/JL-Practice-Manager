@@ -1,0 +1,36 @@
+# Runs the app and its database on the Mac Mini. See docs/DEPLOY.md.
+# Both services listen on this machine only; remote access is through Tailscale.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jlpm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: jlpm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jlpm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://jlpm:${POSTGRES_PASSWORD}@db:5432/jlpm
+      NUXT_APP_SECRET: ${NUXT_APP_SECRET:?set NUXT_APP_SECRET in deploy/.env}
+      NUXT_SECRETS_KEY: ${NUXT_SECRETS_KEY:?set NUXT_SECRETS_KEY in deploy/.env}
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  pgdata:

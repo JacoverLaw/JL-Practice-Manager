@@ -1,0 +1,39 @@
+import { canAccess, type Area } from '#shared/roles'
+
+export interface NavEntry {
+  label: string
+  icon: string
+  to: string
+  area: Area
+  /** Build phase that delivers this module; shown on the placeholder page. */
+  phase?: number
+}
+
+const ALL: NavEntry[] = [
+  { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: '/', area: 'practice' },
+  { label: 'Matters', icon: 'i-lucide-briefcase', to: '/matters', area: 'practice', phase: 1 },
+  { label: 'Contacts', icon: 'i-lucide-users', to: '/contacts', area: 'practice', phase: 1 },
+  { label: 'Time and expenses', icon: 'i-lucide-clock', to: '/time', area: 'practice', phase: 1 },
+  { label: 'Billing', icon: 'i-lucide-file-text', to: '/billing', area: 'billing', phase: 2 },
+  { label: 'Trust', icon: 'i-lucide-shield', to: '/trust', area: 'trust', phase: 3 },
+  { label: 'Accounting', icon: 'i-lucide-landmark', to: '/accounting', area: 'accounting', phase: 4 },
+  { label: 'Documents', icon: 'i-lucide-folder', to: '/documents', area: 'practice', phase: 5 },
+  { label: 'Reports', icon: 'i-lucide-bar-chart-3', to: '/reports', area: 'reports', phase: 5 },
+  { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings' },
+  { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice' }
+]
+
+/** Navigation entries the signed-in user is allowed to open. */
+export function useNav() {
+  const { user } = useUserSession()
+  return computed(() => {
+    const role = user.value?.role
+    if (!role) return []
+    // Everyone manages their own sign-in security, whatever their role.
+    return ALL.filter(e => e.to === '/settings/security' || canAccess(role, e.area))
+  })
+}
+
+export function findNavEntry(path: string) {
+  return ALL.find(e => e.to === path)
+}
