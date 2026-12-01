@@ -134,6 +134,13 @@
       "when": 1796160352535,
       "tag": "0018_bank_reconciliations",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796160666565,
+      "tag": "0019_payees",
+      "breakpoints": true
     }
   ]
 }

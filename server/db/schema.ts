@@ -61,6 +61,8 @@ export const contacts = pgTable('contacts', {
   address: text('address'),
   notes: text('notes'),
   archived: boolean('archived').notNull().default(false),
+  /** A vendor who should get a 1099 if paid enough in a year. */
+  vendor1099: boolean('vendor_1099').notNull().default(false),
   /** Set on records copied from Clio: Clio's id, and Clio's last-changed time at the last copy. */
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
@@ -473,6 +475,10 @@ export const bankTransactions = pgTable('bank_transactions', {
   journalEntryId: uuid('journal_entry_id').references(() => journalEntries.id),
   /** The category a rule proposes; nothing is posted until a person accepts it. */
   suggestedAccountId: uuid('suggested_account_id').references(() => ledgerAccounts.id),
+  /** Who was paid, or who paid. Kept through an undo; it is a fact about the line, not about the books. */
+  payeeId: uuid('payee_id').references(() => contacts.id, { onDelete: 'set null' }),
+  /** The client cost on a matter that entering this line created, so it reaches the client's next invoice. */
+  expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
   note: text('note'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -495,6 +501,7 @@ export const bankRules = pgTable('bank_rules', {
   /** Limits the rule to one bank account; null applies it to all. */
   bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id, { onDelete: 'cascade' }),
   accountId: uuid('account_id').notNull().references(() => ledgerAccounts.id),
+  payeeId: uuid('payee_id').references(() => contacts.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 })
 

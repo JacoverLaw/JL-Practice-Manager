@@ -5,10 +5,10 @@ import { ruleTextFrom } from '#shared/bank'
 /** Everything that can be done with one bank line: split it, match it to entries in the books, or set it aside. */
 export interface BankLine {
   id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null
-  status: string, suggestedAccountId: string | null, note: string | null, postedTo: string[]
+  status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], start?: 'split' | 'match' }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], start?: 'split' | 'match' }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
@@ -16,6 +16,9 @@ interface Part { accountId: string | undefined, amount: string }
 const mode = ref<'split' | 'match'>('split')
 const parts = ref<Part[]>([])
 const note = ref('')
+const payeeId = ref<string | undefined>()
+const onMatter = ref(false)
+const matterId = ref<string | undefined>()
 const remember = ref(false)
 const rememberText = ref('')
 const picked = ref<string[]>([])
@@ -28,6 +31,9 @@ watch(open, (on) => {
   mode.value = props.start ?? 'split'
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
+  payeeId.value = props.line.payeeId ?? undefined
+  onMatter.value = false
+  matterId.value = undefined
   remember.value = false
   rememberText.value = ruleTextFrom(props.line.description)
   picked.value = props.line.candidates.filter(c => c.exact).slice(0, 1).map(c => c.lineId)
@@ -60,7 +66,10 @@ async function run(path: string, body: Record<string, unknown>, message: string)
 function post() {
   if (parts.value.some(p => !p.accountId)) return void (error.value = 'Choose an account for every part')
   if (left.value !== 0) return void (error.value = `The parts are off by ${formatCents(Math.abs(left.value))}`)
+  if (onMatter.value && !matterId.value) return void (error.value = 'Choose the matter this cost belongs to')
   run('categorize', {
+    payeeId: payeeId.value ?? null,
+    matterExpense: onMatter.value && parts.value.length === 1 ? { matterId: matterId.value, description: note.value || null } : null,
     splits: parts.value.map(p => ({ accountId: p.accountId, amountCents: cents(p.amount) })),
     note: note.value || null,
     remember: remember.value && parts.value.length === 1 ? rememberText.value : null
@@ -89,9 +98,18 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <span class="flex-1" />
             <span :class="left === 0 ? 'text-success' : 'text-error'">{{ left === 0 ? 'Adds up' : `${formatCents(Math.abs(left))} ${left > 0 ? 'left to assign' : 'too much'}` }}</span>
           </div>
-          <UFormField label="Note" hint="Optional">
-            <UInput v-model="note" class="w-full" />
-          </UFormField>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <UFormField :label="line.amountCents < 0 ? 'Paid to' : 'Received from'" hint="Optional">
+              <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
+            </UFormField>
+            <UFormField label="Note" hint="Optional">
+              <UInput v-model="note" class="w-full" />
+            </UFormField>
+          </div>
+          <div v-if="line.amountCents < 0 && parts.length === 1" class="space-y-2">
+            <UCheckbox v-model="onMatter" label="This is a cost for a client's matter" description="It is added to the matter as a billable cost, so it goes on the next invoice. The note becomes its description." />
+            <USelectMenu v-if="onMatter" v-model="matterId" :items="matters" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" virtualize class="w-full" />
+          </div>
           <div v-if="parts.length === 1" class="flex items-center gap-3">
             <UCheckbox v-model="remember" label="Suggest this account whenever the description contains" />
             <UInput v-model="rememberText" size="sm" class="flex-1" :disabled="!remember" aria-label="Text to remember" />

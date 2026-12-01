@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, journalEntries, journalLines, ledgerAccounts, users } from '../db/schema'
+import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, journalEntries, journalLines, ledgerAccounts, matters, users } from '../db/schema'
 import { parseBankFile, type BankReconcileView, type ReconcileItem } from '#shared/bank'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
@@ -73,13 +73,14 @@ export async function importBankFile(tx: Tx, bankAccountId: string, input: { fil
 
 /** Fills in a suggested account on lines waiting for review, from the saved rules. The longest matching text wins. */
 export async function applyRules(tx: Tx, bankAccountId?: string) {
-  await tx.execute(sql`
-    update bank_transactions t set suggested_account_id = (
-      select r.account_id from bank_rules r
+  const pick = (column: string) => sql`(
+      select ${sql.raw(column)} from bank_rules r
       join ledger_accounts a on a.id = r.account_id and not a.archived
       where (r.bank_account_id is null or r.bank_account_id = t.bank_account_id)
         and position(lower(r.contains) in lower(t.description)) > 0
-      order by length(r.contains) desc, r.created_at desc limit 1)
+      order by length(r.contains) desc, r.created_at desc limit 1)`
+  await tx.execute(sql`
+    update bank_transactions t set suggested_account_id = ${pick('r.account_id')}, payee_id = coalesce(t.payee_id, ${pick('r.payee_id')})
     where t.status = 'new' ${bankAccountId ? sql`and t.bank_account_id = ${bankAccountId}` : sql``}`)
 }
 
@@ -97,7 +98,7 @@ const mustBeNew = (row: BankTxn) => {
  * Enters a bank line in the books under one account, or split across several.
  * Money out debits the chosen accounts and credits the bank; money in does the reverse.
  */
-export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null }, userId: string | null) {
+export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null, payeeId?: string | null, matterExpense?: { matterId: string, description?: string | null } | null }, userId: string | null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
   const total = Math.abs(row.amountCents)
@@ -111,8 +112,29 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     if (a.archived) throw ledgerFail(409, `"${a.name}" is archived.`)
   }
   const out = row.amountCents < 0
+  const payeeId = input.payeeId === undefined ? row.payeeId : input.payeeId
+  if (payeeId && payeeId !== row.payeeId) {
+    const [payee] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, payeeId)).limit(1)
+    if (!payee) throw ledgerFail(400, 'That payee is no longer in your contacts.')
+  }
+  // A client cost: the same charge goes on the matter, to be billed on its next invoice.
+  let expenseId: string | null = null
+  let tag: { matterId?: string, clientId?: string } = {}
+  if (input.matterExpense) {
+    if (!out) throw ledgerFail(400, 'Only money going out can be put on a matter as a cost.')
+    if (input.splits.length !== 1) throw ledgerFail(400, 'Enter the part for the matter as its own line; a split cannot be put on one matter.')
+    if (!userId) throw ledgerFail(400, 'A client cost needs a signed-in user.')
+    const [matter] = await tx.select({ id: matters.id, clientId: matters.clientId }).from(matters).where(eq(matters.id, input.matterExpense.matterId)).limit(1)
+    if (!matter) throw ledgerFail(400, 'That matter no longer exists.')
+    const [expense] = await tx.insert(expenses).values({
+      matterId: matter.id, userId, incurredOn: row.postedOn, amountCents: total,
+      description: input.matterExpense.description || row.description, kind: 'hard', billable: true, vendorId: payeeId ?? null
+    }).returning({ id: expenses.id })
+    expenseId = expense!.id
+    tag = { matterId: matter.id, clientId: matter.clientId }
+  }
   const bank = { account: { id: account.ledgerAccountId } }
-  const parts = input.splits.map(s => ({ account: { id: s.accountId }, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
+  const parts = input.splits.map(s => ({ account: { id: s.accountId }, ...tag, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
   const entryId = await postEntry(tx, {
     date: row.postedOn,
     memo: input.note ? `${row.description} (${input.note})` : row.description,
@@ -121,13 +143,13 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     lines: out ? [...parts, { ...bank, creditCents: total }] : [{ ...bank, debitCents: total }, ...parts]
   })
   const [after] = await tx.update(bankTransactions)
-    .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, updatedAt: new Date() })
+    .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, payeeId: payeeId ?? null, expenseId, updatedAt: new Date() })
     .where(eq(bankTransactions.id, id)).returning()
   if (input.remember && input.splits.length === 1) {
     const [same] = await tx.select({ id: bankRules.id }).from(bankRules)
       .where(and(sql`lower(${bankRules.contains}) = lower(${input.remember})`, sql`${bankRules.bankAccountId} is not distinct from ${account.id}`)).limit(1)
-    if (same) await tx.update(bankRules).set({ accountId: input.splits[0]!.accountId }).where(eq(bankRules.id, same.id))
-    else await tx.insert(bankRules).values({ contains: input.remember, bankAccountId: account.id, accountId: input.splits[0]!.accountId })
+    if (same) await tx.update(bankRules).set({ accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null }).where(eq(bankRules.id, same.id))
+    else await tx.insert(bankRules).values({ contains: input.remember, bankAccountId: account.id, accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null })
     await applyRules(tx, account.id)
   }
   return after!
@@ -210,11 +232,16 @@ export async function ignoreTxn(tx: Tx, id: string, note?: string | null) {
 export async function undoTxn(tx: Tx, id: string, userId: string | null) {
   const { row } = await lockTxn(tx, id)
   if (row.status === 'new') throw ledgerFail(409, 'There is nothing to undo on this transaction.')
+  if (row.expenseId) {
+    const [expense] = await tx.select().from(expenses).where(eq(expenses.id, row.expenseId)).limit(1)
+    if (expense?.invoiceId) throw ledgerFail(409, 'This charge is on an invoice for its matter. Take it off the invoice first.')
+    if (expense) await tx.delete(expenses).where(eq(expenses.id, expense.id))
+  }
   if (row.status === 'posted' && row.journalEntryId) {
     await reverseEntry(tx, row.journalEntryId, { date: row.postedOn, memo: `Undone: ${row.description}`, userId })
   }
   if (row.status === 'matched') await tx.delete(bankMatches).where(eq(bankMatches.bankTransactionId, id))
-  const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   await applyRules(tx, row.bankAccountId)
   return after!
 }
@@ -267,10 +294,12 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
 export async function listRules(db: Db | Tx) {
   return await db.select({
     id: bankRules.id, contains: bankRules.contains, bankAccountId: bankRules.bankAccountId, bankAccount: bankAccounts.name,
+    payee: contacts.displayName,
     accountId: bankRules.accountId, accountCode: ledgerAccounts.code, accountName: ledgerAccounts.name
   }).from(bankRules)
     .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, bankRules.accountId))
     .leftJoin(bankAccounts, eq(bankAccounts.id, bankRules.bankAccountId))
+    .leftJoin(contacts, eq(contacts.id, bankRules.payeeId))
     .orderBy(asc(bankRules.contains))
 }
 
@@ -354,4 +383,34 @@ export async function listBankReconciliations(db: Db | Tx, bankAccountId: string
     .where(eq(bankReconciliations.bankAccountId, bankAccountId))
     .orderBy(desc(bankReconciliations.statementDate), desc(bankReconciliations.completedAt))
     .limit(36)
+}
+
+/** Contacts and matters to choose from on the Bank tab. Served here so the accountant, who cannot open Contacts or Matters, can still pick them. */
+export async function bankPickLists(db: Db | Tx) {
+  return {
+    payees: await db.select({ id: contacts.id, label: contacts.displayName }).from(contacts).where(eq(contacts.archived, false)).orderBy(asc(contacts.displayName)).limit(10000),
+    matters: (await db.select({ id: matters.id, number: matters.number, title: matters.title, client: contacts.displayName })
+      .from(matters).innerJoin(contacts, eq(contacts.id, matters.clientId)).orderBy(desc(matters.openedOn)).limit(5000))
+      .map(m => ({ id: m.id, label: `${m.number} ${m.title} (${m.client})` }))
+  }
+}
+
+/**
+ * What each payee was paid in a calendar year, for 1099s. Payments from the
+ * bank account and payments by card are kept apart: card payments are
+ * reported to the IRS by the card company, not by the firm.
+ */
+export async function payeeTotals(db: Db | Tx, year: number) {
+  const rows = [...await db.execute<{ id: string, name: string, vendor1099: boolean, address: string | null, bank: string, card: string, count: number }>(sql`
+    select c.id, c.display_name as name, c.vendor_1099 as "vendor1099", c.address,
+      coalesce(sum(-t.amount_cents) filter (where ba.kind = 'checking'), 0)::text as bank,
+      coalesce(sum(-t.amount_cents) filter (where ba.kind = 'credit_card'), 0)::text as card,
+      count(*)::int as count
+    from bank_transactions t
+    join bank_accounts ba on ba.id = t.bank_account_id
+    join contacts c on c.id = t.payee_id
+    where t.status = 'posted' and t.posted_on >= ${`${year}-01-01`} and t.posted_on <= ${`${year}-12-31`}
+    group by c.id
+    order by c.vendor_1099 desc, sum(-t.amount_cents) desc, c.display_name`)]
+  return rows.map(r => ({ id: r.id, name: r.name, vendor1099: r.vendor1099, address: r.address, bankCents: Number(r.bank), cardCents: Number(r.card), count: r.count }))
 }
