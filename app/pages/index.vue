@@ -19,7 +19,7 @@ const upcoming = computed(() => nav.value.filter(e => e.phase))
             Welcome, {{ user?.name }}
           </h1>
           <p class="text-muted">
-            Matters and contacts are live. More modules appear here as each phase ships.
+            Matters, contacts, timers, time and expenses are live. More modules appear here as each phase ships.
           </p>
         </div>
 

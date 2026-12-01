@@ -194,6 +194,15 @@ function removeParty(p: { contactId: string, role: string }) {
 
           <UCard>
             <template #header>
+              <h2 class="font-semibold">
+                Time and expenses
+              </h2>
+            </template>
+            <TimeExpensePanel :matter-id="matter.id" />
+          </UCard>
+
+          <UCard>
+            <template #header>
               <div class="flex items-center justify-between gap-3">
                 <h2 class="font-semibold">
                   Conflict check
