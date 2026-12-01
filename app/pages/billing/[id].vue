@@ -2,6 +2,7 @@
 import { formatCents, parseDollars } from '#shared/practice'
 import { formatHours, parseDuration } from '#shared/time'
 import { PAYMENT_METHODS, invoiceState } from '#shared/billing'
+import type { EmailKind } from '#shared/invoiceSettings'
 
 definePageMeta({ area: 'billing' })
 
@@ -10,10 +11,12 @@ const toast = useToast()
 const { data, refresh, error } = await useFetch(() => `/api/invoices/${route.params.id}`)
 if (error.value) throw createError({ statusCode: 404, statusMessage: 'Invoice not found', fatal: true })
 
+const { data: terms } = await useFetch('/api/settings/invoice', { key: 'invoice-settings' })
+
 const inv = computed(() => data.value!.invoice)
 const isDraft = computed(() => inv.value.status === 'draft')
 const balance = computed(() => inv.value.totalCents - inv.value.paidCents)
-const state = computed(() => invoiceState(inv.value, today()))
+const state = computed(() => invoiceState({ ...inv.value, sentAt: data.value!.emails.find(e => e.kind === 'invoice' && e.status === 'sent')?.at ?? null }, today()))
 const base = computed(() => `/api/invoices/${inv.value.id}`)
 
 type Line = NonNullable<typeof data.value>['lines'][number]
@@ -132,6 +135,23 @@ async function doVoid() {
   if (await act(() => $fetch(`${base.value}/void`, { method: 'POST', body: { reason: voidReason.value } }), 'Invoice voided')) voiding.value = false
 }
 
+// Email
+const emailing = ref(false)
+const emailKind = ref<EmailKind>('invoice')
+function openEmail(kind: EmailKind) {
+  emailKind.value = kind
+  emailing.value = true
+}
+const sentInvoice = computed(() => data.value!.emails.some(e => e.kind === 'invoice' && e.status === 'sent'))
+const emailMenu = computed(() => [[
+  { label: sentInvoice.value ? 'Email the invoice again' : 'Email the invoice', icon: 'i-lucide-send', onSelect: () => openEmail('invoice') },
+  ...(inv.value.status === 'issued' ? [{ label: 'Send a reminder', icon: 'i-lucide-bell', onSelect: () => openEmail('reminder') }] : []),
+  ...(inv.value.paidCents > 0 ? [{ label: 'Email a payment receipt', icon: 'i-lucide-receipt', onSelect: () => openEmail('receipt') }] : [])
+]])
+const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const KIND_LABEL: Record<string, string> = { invoice: 'Invoice', reminder: 'Reminder', receipt: 'Receipt' }
+const reading = ref<NonNullable<typeof data.value>['emails'][number] | null>(null)
+
 // Payments
 const paying = ref(false)
 const payForm = reactive({ receivedOn: today(), amount: '', method: 'check' as typeof PAYMENT_METHODS[number]['value'], reference: '' })
@@ -168,11 +188,15 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           <template v-if="isDraft">
             <UButton v-if="!confirmDiscard" color="neutral" variant="ghost" label="Discard draft" @click="confirmDiscard = true" />
             <UButton v-else color="error" variant="soft" label="Yes, discard it" :loading="busy" @click="discard" />
-            <UButton icon="i-lucide-send" label="Issue invoice" :loading="busy" :disabled="!data!.lines.length" @click="issue" />
+            <UButton color="neutral" variant="outline" icon="i-lucide-file-text" label="Preview PDF" :to="`/api/invoices/${inv.id}/pdf`" target="_blank" external />
+            <UButton icon="i-lucide-check" label="Issue invoice" :loading="busy" :disabled="!data!.lines.length" @click="issue" />
           </template>
           <template v-else>
             <UButton v-if="inv.status !== 'void' && inv.paidCents === 0" color="neutral" variant="ghost" label="Void" @click="voiding = true; voidReason = ''" />
-            <UButton color="neutral" variant="outline" icon="i-lucide-printer" label="Print or save PDF" :to="`/billing/print-${inv.id}`" target="_blank" />
+            <UButton color="neutral" variant="outline" icon="i-lucide-file-text" label="PDF" :to="`/api/invoices/${inv.id}/pdf`" target="_blank" external />
+            <UDropdownMenu v-if="inv.status !== 'void'" :items="emailMenu">
+              <UButton color="neutral" variant="outline" icon="i-lucide-mail" label="Email" trailing-icon="i-lucide-chevron-down" />
+            </UDropdownMenu>
             <UButton v-if="inv.status === 'issued'" icon="i-lucide-banknote" label="Record payment" @click="openPay" />
           </template>
         </template>
@@ -306,6 +330,29 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
               No payments recorded yet.
             </p>
           </UCard>
+
+          <UCard v-if="!isDraft" :ui="{ body: 'p-0 sm:p-0' }">
+            <template #header>
+              <h2 class="font-semibold">
+                Emails
+              </h2>
+            </template>
+            <ul v-if="data!.emails.length" class="divide-y divide-default text-sm">
+              <li v-for="e in data!.emails" :key="e.id">
+                <button type="button" class="w-full text-left flex items-center gap-3 px-4 py-2.5 hover:bg-elevated/50" @click="reading = e">
+                  <span class="w-40 shrink-0 text-muted">{{ stamp.format(new Date(e.at)) }}</span>
+                  <span class="flex-1 min-w-0">
+                    <span class="block truncate">{{ KIND_LABEL[e.kind] ?? e.kind }}<span v-if="e.templateName" class="text-muted"> · {{ e.templateName }}</span></span>
+                    <span class="block text-xs text-muted truncate">{{ e.status === 'failed' ? e.error : `To ${e.toAddresses}` }}</span>
+                  </span>
+                  <UBadge :color="e.status === 'sent' ? 'success' : 'error'" variant="subtle" :label="e.status === 'sent' ? 'Sent' : 'Failed'" />
+                </button>
+              </li>
+            </ul>
+            <p v-else class="px-4 py-6 text-muted text-sm">
+              Nothing has been emailed for this invoice yet.
+            </p>
+          </UCard>
         </div>
 
         <div class="space-y-6">
@@ -368,7 +415,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                 <UFormField label="Invoice date" hint="Today if blank">
                   <UInput v-model="details.issuedOn" type="date" class="w-full" />
                 </UFormField>
-                <UFormField label="Due" hint="30 days if blank">
+                <UFormField label="Due" :hint="`${terms?.settings.termsDays ?? 30} days if blank`">
                   <UInput v-model="details.dueOn" type="date" class="w-full" />
                 </UFormField>
               </div>
@@ -455,6 +502,20 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
               <UButton type="submit" label="Record payment" :loading="busy" />
             </div>
           </form>
+        </template>
+      </UModal>
+
+      <SendEmailModal v-if="!isDraft" v-model:open="emailing" :invoice-id="inv.id" :kind="emailKind" @sent="refresh()" />
+
+      <UModal :open="!!reading" :title="reading?.subject" :description="reading ? `${reading.status === 'sent' ? 'Sent' : 'Not sent'} ${stamp.format(new Date(reading.at))} to ${reading.toAddresses}${reading.ccAddresses ? `, cc ${reading.ccAddresses}` : ''}` : undefined" @update:open="v => { if (!v) reading = null }">
+        <template #body>
+          <UAlert v-if="reading?.error" color="error" variant="subtle" :title="reading.error" class="mb-3" />
+          <p class="whitespace-pre-line text-sm">
+            {{ reading?.body }}
+          </p>
+          <p v-if="reading?.attachment" class="mt-4 flex items-center gap-1.5 text-sm text-muted">
+            <UIcon name="i-lucide-paperclip" class="size-4" /> {{ reading.attachment }}
+          </p>
         </template>
       </UModal>
 

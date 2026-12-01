@@ -23,7 +23,12 @@ export default defineEventHandler(async (event) => {
     matterNumber: matters.number,
     matterTitle: matters.title,
     clientName: contacts.displayName,
-    createdAt: invoices.createdAt
+    createdAt: invoices.createdAt,
+    clientEmail: contacts.email,
+    /** When the invoice itself was last emailed; null when it never was. */
+    sentAt: sql<string | null>`(select max(e.at) from email_log e where e.invoice_id = ${invoices.id} and e.status = 'sent' and e.kind = 'invoice')`,
+    remindedAt: sql<string | null>`(select max(e.at) from email_log e where e.invoice_id = ${invoices.id} and e.status = 'sent' and e.kind = 'reminder')`,
+    reminders: sql<number>`(select count(*)::int from email_log e where e.invoice_id = ${invoices.id} and e.status = 'sent' and e.kind = 'reminder')`
   }).from(invoices)
     .innerJoin(matters, eq(matters.id, invoices.matterId))
     .innerJoin(contacts, eq(contacts.id, invoices.clientId))
