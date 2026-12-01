@@ -7,7 +7,8 @@ import { invoiceState } from '#shared/billing'
 definePageMeta({ area: 'billing' })
 
 const toast = useToast()
-const tab = ref<'ready' | 'invoices'>('ready')
+const route = useRoute()
+const tab = ref<'ready' | 'invoices' | 'reminders'>(route.query.tab === 'reminders' ? 'reminders' : route.query.tab === 'invoices' ? 'invoices' : 'ready')
 const filter = ref<'all' | 'draft' | 'open' | 'paid' | 'void'>('all')
 
 const { data: ready, refresh: refreshReady } = await useFetch('/api/billing/unbilled')
@@ -94,7 +95,7 @@ const invoiceColumns: DataColumn<Row>[] = [
         <template #right>
           <UTabs
             v-model="tab"
-            :items="[{ label: `Ready to bill (${ready?.rows.length ?? 0})`, value: 'ready' }, { label: 'Invoices', value: 'invoices' }]"
+            :items="[{ label: `Ready to bill (${ready?.rows.length ?? 0})`, value: 'ready' }, { label: 'Invoices', value: 'invoices' }, { label: 'Reminders', value: 'reminders' }]"
             :content="false"
             size="xs"
           />
@@ -136,6 +137,8 @@ const invoiceColumns: DataColumn<Row>[] = [
           </p>
         </div>
       </template>
+
+      <RemindersPanel v-else-if="tab === 'reminders'" @sent="refreshList()" />
 
       <template v-else>
         <div class="flex flex-wrap items-center gap-4 mb-4">

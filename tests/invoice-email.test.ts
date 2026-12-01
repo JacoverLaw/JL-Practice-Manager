@@ -11,8 +11,9 @@ import { SAMPLE_INVOICE, invoiceFileName, renderInvoicePdf } from '../server/uti
 import { draftEmail, emailBlocker, ensureTemplates, listTemplates, mergeValues, recipientsFor, sendAndLog, toPdfInvoice } from '../server/utils/invoiceEmail'
 import { loadEmailSettings, loadInvoiceSettings, loadSmtpPassword, putSetting, saveSmtpPassword } from '../server/utils/settings'
 import { mailError, textToHtml, type OutgoingMail } from '../server/utils/mailer'
-import { DEFAULT_TEMPLATES, EmailSettings, InvoiceSettings, fillTemplate, parseAddresses, unknownFields } from '../shared/invoiceSettings'
+import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, EmailSettings, InvoiceSettings, fillTemplate, parseAddresses, unknownFields } from '../shared/invoiceSettings'
 import { invoiceState } from '../shared/billing'
+import { buildCombinedReminders, outstandingByClient } from '../server/utils/combinedReminders'
 
 const fonts = (f: 'sans' | 'serif') => ({ regular: fs.readFileSync(`server/assets/fonts/${f}-400.woff`), bold: fs.readFileSync(`server/assets/fonts/${f}-600.woff`) })
 const pages = (pdf: Buffer) => (pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length
@@ -25,7 +26,7 @@ describe('templates and addresses', () => {
   })
   it('spots placeholders it does not know', () => {
     expect(unknownFields('{{invoice_number}} {{invoice_no}} {{total}} {{Ballance}}')).toEqual(['invoice_no', 'Ballance'])
-    for (const t of DEFAULT_TEMPLATES) expect(unknownFields(`${t.subject}\n${t.body}`)).toEqual([])
+    for (const t of [...DEFAULT_TEMPLATES, STATEMENT_TEMPLATE]) expect(unknownFields(`${t.subject}\n${t.body}`)).toEqual([])
   })
   it('reads lists of addresses and rejects anything that is not one', () => {
     expect(parseAddresses('A@x.com, b@y.com; a@x.com')).toEqual(['a@x.com', 'b@y.com'])
@@ -147,9 +148,9 @@ suite('invoice settings and email against the database', () => {
   it('puts the standard templates in place once, and never again after one is deleted', async () => {
     await ensureTemplates(db)
     const first = await listTemplates(db)
-    expect(first.map(t => `${t.kind}:${t.name}`)).toEqual(['invoice:New invoice', 'receipt:Payment received', 'reminder:Friendly reminder', 'reminder:Past due notice'])
+    expect(first.map(t => `${t.kind}:${t.name}`)).toEqual(['invoice:New invoice', 'receipt:Payment received', 'reminder:Friendly reminder', 'reminder:Past due notice', 'statement:Unpaid invoices'])
     await db.delete(emailTemplates).where(eq(emailTemplates.name, 'Past due notice'))
-    expect(await listTemplates(db)).toHaveLength(3)
+    expect(await listTemplates(db)).toHaveLength(4)
   })
 
   it('writes the email for an invoice from the template', async () => {
@@ -206,5 +207,52 @@ suite('invoice settings and email against the database', () => {
     const log = await db.select().from(emailLog).where(eq(emailLog.invoiceId, invoiceId))
     expect(log.map(l => `${l.kind}:${l.status}`).sort()).toEqual(['invoice:sent', 'reminder:failed'])
     expect((await loadInvoice(db, invoiceId)).emails).toHaveLength(2)
+  })
+
+  it('writes one reminder per client covering all of their unpaid invoices', async () => {
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [second] = await db.insert(matters).values({ clientId: companyId, statusId: status!.id, openedOn: '2026-11-01', number: '2026-0002', title: 'HALCYON logo', billingMode: 'hourly', hourlyRateCents: 45000 }).returning()
+    await db.insert(timeEntries).values({ matterId: second!.id, userId, rateCents: 45000, workedOn: '2026-11-05', minutes: 60, description: 'Search' })
+    const other = await db.transaction(async (tx) => {
+      const inv = await createDraft(tx, { matterId: second!.id }, userId)
+      return await issueInvoice(tx, inv.id, '2026-12-02')
+    })
+    // A client with nothing owed is left out; so is a paid invoice for the same client.
+    const [paidClient] = await db.insert(contacts).values({ type: 'company', displayName: 'Northwind LLC', companyName: 'Northwind LLC', email: 'ap@northwind.example' }).returning()
+    const [third] = await db.insert(matters).values({ clientId: paidClient!.id, statusId: status!.id, openedOn: '2026-11-01', number: '2026-0003', title: 'NORTHWIND', billingMode: 'hourly', hourlyRateCents: 45000 }).returning()
+    await db.insert(timeEntries).values({ matterId: third!.id, userId, rateCents: 45000, workedOn: '2026-11-05', minutes: 60, description: 'Search' })
+    const paid = await db.transaction(async (tx) => {
+      const inv = await createDraft(tx, { matterId: third!.id }, userId)
+      const issued = await issueInvoice(tx, inv.id, '2026-12-02')
+      await tx.insert(payments).values({ invoiceId: inv.id, receivedOn: '2026-12-03', amountCents: 45000, method: 'check' })
+      await recalcInvoice(tx, inv.id)
+      return issued
+    })
+
+    const owing = await outstandingByClient(db)
+    expect(owing.map(c => `${c.clientName}:${c.invoices.length}:${c.balanceCents}`)).toEqual(['Halcyon Robotics, Inc.:2:145000'])
+
+    const plans = await buildCombinedReminders(db, [invoiceId, other.id, paid.id], STATEMENT_TEMPLATE, await loadInvoiceSettings(db), '2027-01-05')
+    expect(plans.map(p => p.clientName)).toEqual(['Halcyon Robotics, Inc.', 'Northwind LLC'])
+    const [halcyon, northwind] = plans
+    expect(northwind!.problem).toMatch(/Nothing is owed/)
+    expect(halcyon).toMatchObject({ problem: null, to: 'ap@halcyon.example', totalCents: 145000 })
+    expect(halcyon!.invoices.map(i => i.number)).toEqual(['5200', other.number])
+    expect(halcyon!.body).toContain('Invoice 5200 (HALCYON word mark), due Dec 16, 2026: $1,000.00')
+    expect(halcyon!.body).toContain(`Invoice ${other.number} (HALCYON logo)`)
+    expect(halcyon!.body).toContain('Total due: $1,450.00')
+    expect(halcyon!.body).not.toMatch(/\{\{/)
+
+    // One message, both PDFs, and a record against each invoice so each shows as reminded.
+    const outbox: OutgoingMail[] = []
+    const file = (n: string) => ({ filename: `Invoice-${n}.pdf`, content: Buffer.from('%PDF-') })
+    await sendAndLog(db, async (m) => { outbox.push(m) }, {
+      invoiceId, moreInvoiceIds: [other.id], kind: 'reminder', templateName: 'Unpaid invoices', to: ['ap@halcyon.example'], cc: [],
+      subject: halcyon!.subject, body: halcyon!.body, attachment: file('5200'), moreAttachments: [file(other.number!)], userId
+    })
+    expect(outbox).toHaveLength(1)
+    expect(outbox[0]!.attachments!.map(a => a.filename)).toEqual(['Invoice-5200.pdf', `Invoice-${other.number}.pdf`])
+    const after = await outstandingByClient(db)
+    expect(after[0]!.invoices.map(i => i.reminders)).toEqual([1, 1])
   })
 })

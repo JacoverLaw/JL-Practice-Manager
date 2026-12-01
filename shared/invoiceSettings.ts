@@ -92,8 +92,15 @@ export const EMAIL_KINDS = [
 export type EmailKind = typeof EMAIL_KINDS[number]['value']
 const Kind = z.enum(['invoice', 'reminder', 'receipt'])
 
+/** Kinds a template can be: the per-invoice ones plus the combined reminder. */
+export const TEMPLATE_KINDS = [
+  ...EMAIL_KINDS,
+  { value: 'statement', label: 'Combined reminder', hint: 'One message to a client listing all of their unpaid invoices, with each one attached.' }
+] as const
+export type TemplateKind = typeof TEMPLATE_KINDS[number]['value']
+
 export const EmailTemplateInput = z.object({
-  kind: Kind,
+  kind: z.enum(['invoice', 'reminder', 'receipt', 'statement']),
   name: z.string().trim().min(1, 'Give the template a name').max(80),
   subject: z.string().trim().min(1, 'Enter a subject').max(200),
   body: z.string().min(1, 'Write the message').max(10_000).transform(s => s.replace(/\r\n/g, '\n').trim()),
@@ -113,6 +120,9 @@ export const MERGE_FIELDS = [
   { key: 'amount_paid', label: 'Amount paid so far' },
   { key: 'balance_due', label: 'Balance due' },
   { key: 'days_overdue', label: 'Days past the due date' },
+  { key: 'invoice_list', label: 'Each unpaid invoice on its own line (combined reminders)' },
+  { key: 'invoice_count', label: 'Number of unpaid invoices (combined reminders)' },
+  { key: 'total_due', label: 'Total owed across the invoices (combined reminders)' },
   { key: 'matter_title', label: 'Matter title' },
   { key: 'matter_number', label: 'Matter number' },
   { key: 'last_payment_amount', label: 'Latest payment amount' },
@@ -198,6 +208,27 @@ The invoice showing the payment is attached for your records.
   }
 ]
 
+/** Added on its own so installs that already have the first set still get it. */
+export const STATEMENT_TEMPLATE: EmailTemplateInput = {
+  kind: 'statement', name: 'Unpaid invoices', isDefault: true,
+  subject: 'Reminder: unpaid invoices from {{firm_name}}',
+  body: `Hello {{first_name}},
+
+This is a friendly reminder that the following invoices have a balance due:
+
+{{invoice_list}}
+
+Total due: {{total_due}}
+
+Copies are attached for convenience.
+
+{{payment_instructions}}
+
+If payment is already on its way, thank you, and please disregard this note.
+
+{{firm_name}}`
+}
+
 const EMAIL = z.string().trim().email()
 /** Splits "a@x.com, b@y.com; c@z.com" into addresses; null when any part is not an address. */
 export function parseAddresses(input: string): string[] | null {
@@ -226,5 +257,11 @@ export const BulkEmailInput = z.object({
   kind: Kind,
   templateId: z.string().uuid(),
   invoiceIds: z.array(z.string().uuid()).min(1).max(100),
+  today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+})
+
+export const CombinedReminderInput = z.object({
+  templateId: z.string().uuid(),
+  invoiceIds: z.array(z.string().uuid()).min(1).max(200),
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 })
