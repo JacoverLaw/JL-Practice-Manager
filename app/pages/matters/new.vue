@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MATTER_ROLES, parseDollars } from '#shared/practice'
+import { MATTER_ROLES, formatCents, parseDollars } from '#shared/practice'
 import type { MatterForm } from '~/components/MatterFields.vue'
 
 definePageMeta({ area: 'practice' })
@@ -29,6 +29,28 @@ const form = ref<MatterForm>({
   openedOn: new Date().toLocaleDateString('en-CA'),
   tagIds: []
 })
+// Starting from a package fills in the details and billing; everything stays editable.
+const templateId = ref<string | undefined>()
+const templateItems = computed(() => (options.value?.templates ?? []).map(t => ({
+  label: t.name,
+  value: t.id,
+  description: [t.flatFeeCents != null ? `${formatCents(t.flatFeeCents)} flat` : null, t.hourlyRateCents != null ? `${formatCents(t.hourlyRateCents)} per hour` : null].filter(Boolean).join(' · ') || undefined
+})))
+watch(templateId, (id) => {
+  const t = options.value?.templates.find(x => x.id === id)
+  if (!t) return
+  form.value = {
+    ...form.value,
+    title: form.value.title.trim() ? form.value.title : (t.titleHint ?? ''),
+    practiceArea: t.practiceArea ?? form.value.practiceArea,
+    description: t.description ?? form.value.description,
+    billingMode: t.billingMode,
+    hourlyRate: t.hourlyRateCents == null ? '' : (t.hourlyRateCents / 100).toFixed(2),
+    flatFee: t.flatFeeCents == null ? '' : (t.flatFeeCents / 100).toFixed(2),
+    tagIds: [...new Set([...form.value.tagIds, ...t.tagIds])]
+  }
+})
+
 const parties = ref<{ contactId: string | undefined, role: Role }[]>([])
 
 // Adding a contact without leaving the flow. `target` says where the new contact goes.
@@ -92,6 +114,7 @@ async function save() {
       body: {
         title: form.value.title,
         clientId: clientId.value,
+        templateId: templateId.value ?? null,
         statusId: form.value.statusId,
         practiceArea: form.value.practiceArea ?? null,
         description: form.value.description,
@@ -154,6 +177,9 @@ async function save() {
               2. Matter details and billing
             </h2>
           </template>
+          <UFormField v-if="templateItems.length" label="Start from a package" hint="Optional" class="mb-4 pb-4 border-b border-default">
+            <USelectMenu v-model="templateId" :items="templateItems" value-key="value" placeholder="Choose a standard package" icon="i-lucide-package" clear class="w-full" />
+          </UFormField>
           <MatterFields v-model="form" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
         </UCard>
 

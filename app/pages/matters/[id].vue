@@ -154,6 +154,12 @@ function removeParty(p: { contactId: string, role: string }) {
                   <span v-if="matter.hourlyRateCents != null"> · {{ formatCents(matter.hourlyRateCents) }} per hour</span>
                 </dd>
               </div>
+              <div v-if="data!.templateName">
+                <dt class="text-muted">
+                  Package
+                </dt>
+                <dd>{{ data!.templateName }}</dd>
+              </div>
               <div>
                 <dt class="text-muted">
                   Responsible attorney

@@ -8,8 +8,8 @@ import { sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { contacts, matterContacts, matterStatuses, matters } from '../server/db/schema'
-import { countMatches, nextMatterNumber, searchConflicts } from '../server/utils/practice'
-import { ContactInput, MatterCreateInput, MatterUpdateInput, contactDisplayName, parseDollars } from '../shared/practice'
+import { countMatches, nextMatterNumber, searchConflicts, templateValues } from '../server/utils/practice'
+import { ContactInput, MatterCreateInput, MatterTemplateInput, MatterUpdateInput, contactDisplayName, parseDollars } from '../shared/practice'
 
 describe('contact and matter input', () => {
   it('builds display names', () => {
@@ -38,6 +38,15 @@ describe('contact and matter input', () => {
     expect(parsed.tagIds).toBeUndefined()
     expect(parsed.parties).toBeUndefined()
     expect(Object.keys(MatterUpdateInput.parse({ statusId: '7b0e3a52-5a5b-4c0e-9f43-0d1c5a1b2c3e' }))).toEqual(['statusId'])
+  })
+
+  it('keeps only the fee that fits a package\'s billing mode', () => {
+    const input = MatterTemplateInput.parse({ name: ' One class ', billingMode: 'flat_fee', flatFeeCents: 185000, hourlyRateCents: 42500 })
+    expect(input.name).toBe('One class')
+    expect(templateValues(input)).toMatchObject({ flatFeeCents: 185000, hourlyRateCents: null })
+    expect(templateValues({ ...input, billingMode: 'hourly' })).toMatchObject({ flatFeeCents: null, hourlyRateCents: 42500 })
+    expect(templateValues({ ...input, billingMode: 'mixed' })).toMatchObject({ flatFeeCents: 185000, hourlyRateCents: 42500 })
+    expect(MatterTemplateInput.safeParse({ name: '', billingMode: 'flat_fee' }).success).toBe(false)
   })
 
   it('will not open a matter without a conflict search', () => {

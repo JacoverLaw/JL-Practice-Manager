@@ -1,13 +1,14 @@
-import { asc } from 'drizzle-orm'
-import { matterStatuses, tags } from '../../db/schema'
+import { asc, eq } from 'drizzle-orm'
+import { matterStatuses, matterTemplates, tags } from '../../db/schema'
 
-/** Statuses and tags for filters and forms. */
+/** Statuses, tags and package templates for filters and forms. */
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'practice')
   const db = useDb()
-  const [statuses, tagRows] = await Promise.all([
+  const [statuses, tagRows, templates] = await Promise.all([
     db.select().from(matterStatuses).orderBy(asc(matterStatuses.sort)),
-    db.select().from(tags).orderBy(asc(tags.name))
+    db.select().from(tags).orderBy(asc(tags.name)),
+    db.select().from(matterTemplates).where(eq(matterTemplates.archived, false)).orderBy(asc(matterTemplates.name))
   ])
-  return { statuses, tags: tagRows }
+  return { statuses, tags: tagRows, templates }
 })

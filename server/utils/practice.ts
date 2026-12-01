@@ -112,3 +112,12 @@ export async function assertContactsExist(db: Db | Tx, ids: string[]) {
     throw createError({ statusCode: 400, statusMessage: 'One of the selected contacts no longer exists' })
   }
 }
+
+/** Drops whichever fee does not apply to the billing mode, so a stale figure never lingers. */
+export function templateValues<T extends { billingMode: string, hourlyRateCents: number | null, flatFeeCents: number | null }>(input: T): T {
+  return {
+    ...input,
+    hourlyRateCents: input.billingMode === 'flat_fee' ? null : input.hourlyRateCents,
+    flatFeeCents: input.billingMode === 'hourly' ? null : input.flatFeeCents
+  }
+}
