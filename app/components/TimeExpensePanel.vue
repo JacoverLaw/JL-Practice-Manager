@@ -1,21 +1,104 @@
 <script setup lang="ts">
-import type { TableColumn } from '@nuxt/ui'
-import { formatHours } from '#shared/time'
-import { formatCents } from '#shared/practice'
+import { watchDebounced } from '@vueuse/core'
+import type { DataColumn } from '~/utils/table'
+import { ENTRY_STATES, formatHours } from '#shared/time'
+import { formatCents, matterRef } from '#shared/practice'
 import type { TimeEntryRow } from '~/components/TimeEntryForm.vue'
 import type { ExpenseRow } from '~/components/ExpenseForm.vue'
 
 /**
- * Time entries and expenses with totals, add and edit. With `matterId` it
- * shows that matter only; otherwise everything in the chosen date range.
+ * Time entries and expenses in one list, with totals, filters, add and edit.
+ * With `matterId` it shows that matter only and drops the client and matter
+ * filters.
  */
-const props = defineProps<{ matterId?: string, from?: string, to?: string }>()
+const props = defineProps<{ matterId?: string }>()
 
-interface TimeRow extends TimeEntryRow { matterNumber: string, matterTitle: string, clientName: string, valueCents: number, billedInClio?: boolean, invoiceId?: string | null }
-interface CostRow extends ExpenseRow { matterNumber: string, matterTitle: string, clientName: string, vendorName: string | null, billedInClio?: boolean, invoiceId?: string | null }
+interface Shared { matterNumber: string, matterTitle: string, clientId: string, clientName: string, billedInClio?: boolean, invoiceId?: string | null }
+interface TimeRow extends TimeEntryRow, Shared { valueCents: number }
+interface CostRow extends ExpenseRow, Shared { vendorName: string | null }
+interface Row extends Shared {
+  key: string
+  type: 'time' | 'expense'
+  date: string
+  matterId: string
+  description: string
+  detail: string
+  minutes: number | null
+  rateCents: number | null
+  amountCents: number
+  billable: boolean
+  state: string
+  time?: TimeRow
+  cost?: CostRow
+}
 
-const tab = ref<'time' | 'expenses'>('time')
-const query = computed(() => ({ matterId: props.matterId, from: props.from, to: props.to }))
+// What to show
+const show = ref<'all' | 'time' | 'expenses'>('all')
+type Range = 'week' | 'month' | 'last-month' | 'year' | 'all' | 'custom'
+const range = ref<Range>(props.matterId ? 'all' : 'week')
+const customFrom = ref('')
+const customTo = ref('')
+const clientId = ref<string>()
+const pickedMatter = ref<string>()
+const state = ref<'any' | typeof ENTRY_STATES[number]['value']>('any')
+const q = ref('')
+const qSent = ref('')
+watchDebounced(q, v => qSent.value = v.trim(), { debounce: 250 })
+
+const iso = (d: Date) => d.toLocaleDateString('en-CA')
+const bounds = computed<{ from?: string, to?: string }>(() => {
+  const now = new Date()
+  const ok = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined
+  switch (range.value) {
+    case 'week': {
+      // Weeks run Monday to Sunday.
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7))
+      return { from: iso(start), to: iso(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6)) }
+    }
+    case 'month': return { from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), to: iso(new Date(now.getFullYear(), now.getMonth() + 1, 0)) }
+    case 'last-month': return { from: iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), to: iso(new Date(now.getFullYear(), now.getMonth(), 0)) }
+    case 'year': return { from: `${now.getFullYear()}-01-01`, to: `${now.getFullYear()}-12-31` }
+    case 'custom': return { from: ok(customFrom.value), to: ok(customTo.value) }
+    default: return {}
+  }
+})
+const RANGES = [
+  { label: 'This week', value: 'week' }, { label: 'This month', value: 'month' }, { label: 'Last month', value: 'last-month' },
+  { label: 'This year', value: 'year' }, { label: 'All dates', value: 'all' }, { label: 'Custom dates', value: 'custom' }
+]
+const STATES = [{ label: 'Any status', value: 'any' }, ...ENTRY_STATES]
+
+const { options: matterOptions, load: loadMatters } = useMatterOptions()
+if (!props.matterId) onMounted(() => loadMatters().catch(() => {}))
+const clientItems = computed(() => {
+  const seen = new Map<string, string>()
+  for (const m of matterOptions.value) seen.set(m.clientId, m.clientName)
+  return [...seen].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+})
+const matterItems = computed(() => clientId.value
+  ? matterOptions.value.filter(m => m.clientId === clientId.value).map(m => ({ ...m, label: m.title }))
+  : matterOptions.value)
+watch(clientId, (id) => {
+  if (pickedMatter.value && id && matterOptions.value.find(m => m.id === pickedMatter.value)?.clientId !== id) pickedMatter.value = undefined
+})
+
+const filtered = computed(() => !!(clientId.value || pickedMatter.value || qSent.value || state.value !== 'any'))
+function clearFilters() {
+  clientId.value = undefined
+  pickedMatter.value = undefined
+  state.value = 'any'
+  q.value = ''
+  qSent.value = ''
+}
+
+const query = computed(() => ({
+  matterId: props.matterId ?? pickedMatter.value,
+  clientId: props.matterId ? undefined : clientId.value,
+  q: qSent.value || undefined,
+  state: state.value === 'any' ? undefined : state.value,
+  from: bounds.value.from,
+  to: bounds.value.to
+}))
 const { data: time, refresh: refreshTime, status: timeStatus } = await useFetch<{ rows: TimeRow[], totals: { minutes: number, billableMinutes: number, valueCents: number } }>('/api/time-entries', { query })
 const { data: costs, refresh: refreshCosts, status: costStatus } = await useFetch<{ rows: CostRow[], totals: { amountCents: number, billableCents: number } }>('/api/expenses', { query })
 
@@ -23,10 +106,32 @@ const { data: costs, refresh: refreshCosts, status: costStatus } = await useFetc
 const timeChanged = useState('time-changed', () => 0)
 watch(timeChanged, () => refreshTime())
 
+const stateOf = (r: { billable: boolean, billedInClio?: boolean, invoiceId?: string | null }) =>
+  r.invoiceId ? 'On an invoice' : r.billedInClio ? 'Billed in Clio' : r.billable ? 'Unbilled' : 'Not billable'
+
+const rows = computed<Row[]>(() => {
+  const t: Row[] = show.value === 'expenses'
+    ? []
+    : (time.value?.rows ?? []).map(r => ({
+        key: `t${r.id}`, type: 'time', date: r.workedOn, matterId: r.matterId, matterNumber: r.matterNumber, matterTitle: r.matterTitle,
+        clientId: r.clientId, clientName: r.clientName, description: r.description, detail: '', minutes: r.minutes, rateCents: r.rateCents ?? null,
+        amountCents: r.valueCents, billable: r.billable, billedInClio: r.billedInClio, invoiceId: r.invoiceId, state: stateOf(r), time: r
+      }))
+  const c: Row[] = show.value === 'time'
+    ? []
+    : (costs.value?.rows ?? []).map(r => ({
+        key: `e${r.id}`, type: 'expense', date: r.incurredOn, matterId: r.matterId, matterNumber: r.matterNumber, matterTitle: r.matterTitle,
+        clientId: r.clientId, clientName: r.clientName, description: r.description || r.category || '',
+        detail: [r.description ? r.category : null, r.vendorName, r.kind === 'hard' ? 'Hard cost' : 'Soft cost'].filter(Boolean).join(' · '),
+        minutes: null, rateCents: null, amountCents: r.amountCents, billable: r.billable, billedInClio: r.billedInClio, invoiceId: r.invoiceId, state: stateOf(r), cost: r
+      }))
+  return [...t, ...c].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
+})
+
 const { create: createTimer } = useTimers()
 const toast = useToast()
 async function startTimer() {
-  await createTimer({ matterId: props.matterId })
+  await createTimer({ matterId: props.matterId ?? pickedMatter.value })
   toast.add({ title: 'Timer started', color: 'success' })
 }
 
@@ -34,6 +139,10 @@ const editingTime = ref<TimeRow | null | 'new'>(null)
 const editingCost = ref<CostRow | null | 'new'>(null)
 const timeOpen = computed({ get: () => !!editingTime.value, set: (v) => { if (!v) editingTime.value = null } })
 const costOpen = computed({ get: () => !!editingCost.value, set: (v) => { if (!v) editingCost.value = null } })
+function edit(r: Row) {
+  if (r.time) editingTime.value = r.time
+  else if (r.cost) editingCost.value = r.cost
+}
 async function savedTime() {
   editingTime.value = null
   await refreshTime()
@@ -45,22 +154,22 @@ async function savedCost() {
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const right = { class: { th: 'text-right', td: 'text-right tabular-nums' } }
-const matterCol = <T extends { matterNumber: string }>(): TableColumn<T>[] => props.matterId ? [] : [{ accessorKey: 'matterNumber', header: 'Matter' }]
-
-const timeColumns = computed<TableColumn<TimeRow>[]>(() => [
-  { accessorKey: 'workedOn', header: 'Date', cell: ({ row }) => date.format(new Date(row.original.workedOn)) },
-  ...matterCol<TimeRow>(),
+const columns = computed<DataColumn<Row>[]>(() => [
+  { accessorKey: 'date', header: 'Date', cell: ({ row }) => date.format(new Date(row.original.date)) },
+  { id: 'type', accessorFn: r => r.type === 'time' ? 'Time' : 'Expense', header: 'Type' },
+  ...(props.matterId
+    ? []
+    : [
+        { accessorKey: 'clientName', header: 'Client' },
+        { accessorKey: 'matterTitle', header: 'Matter' }
+      ] as DataColumn<Row>[]),
   { accessorKey: 'description', header: 'Description' },
-  { accessorKey: 'minutes', header: 'Hours', meta: right, cell: ({ row }) => formatHours(row.original.minutes) },
-  { accessorKey: 'valueCents', header: 'Amount', meta: right }
+  { id: 'minutes', accessorFn: r => r.minutes ?? undefined, header: 'Hours', meta: right, cell: ({ row }) => row.original.minutes === null ? '' : formatHours(row.original.minutes) },
+  { id: 'rate', accessorFn: r => r.rateCents ?? undefined, header: 'Rate', meta: right, hidden: true, cell: ({ row }) => row.original.rateCents ? formatCents(row.original.rateCents) : '' },
+  { accessorKey: 'amountCents', header: 'Amount', meta: right },
+  { accessorKey: 'state', header: 'Status' }
 ])
-const costColumns = computed<TableColumn<CostRow>[]>(() => [
-  { accessorKey: 'incurredOn', header: 'Date', cell: ({ row }) => date.format(new Date(row.original.incurredOn)) },
-  ...matterCol<CostRow>(),
-  { accessorKey: 'description', header: 'Description' },
-  { accessorKey: 'kind', header: 'Type', cell: ({ row }) => row.original.kind === 'hard' ? 'Hard cost' : 'Soft cost' },
-  { accessorKey: 'amountCents', header: 'Amount', meta: right }
-])
+const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an invoice': 'primary', 'Unbilled': 'success' }
 </script>
 
 <template>
@@ -100,10 +209,11 @@ const costColumns = computed<TableColumn<CostRow>[]>(() => [
       </div>
     </div>
 
+
     <div class="flex flex-wrap items-center gap-2">
       <UTabs
-        v-model="tab"
-        :items="[{ label: `Time (${time?.rows.length ?? 0})`, value: 'time' }, { label: `Expenses (${costs?.rows.length ?? 0})`, value: 'expenses' }]"
+        v-model="show"
+        :items="[{ label: `All (${(time?.rows.length ?? 0) + (costs?.rows.length ?? 0)})`, value: 'all' }, { label: `Time (${time?.rows.length ?? 0})`, value: 'time' }, { label: `Expenses (${costs?.rows.length ?? 0})`, value: 'expenses' }]"
         :content="false"
         size="sm"
       />
@@ -113,73 +223,83 @@ const costColumns = computed<TableColumn<CostRow>[]>(() => [
       <UButton icon="i-lucide-plus" label="Add time" @click="editingTime = 'new'" />
     </div>
 
-    <UTable
-      v-if="tab === 'time'"
-      :data="time?.rows ?? []"
-      :columns="timeColumns"
-      :loading="timeStatus === 'pending'"
-      class="border border-default rounded-lg"
-      :ui="{ tr: 'cursor-pointer' }"
-      @select="(_e, row) => editingTime = row.original"
+    <DataTable
+      :name="matterId ? 'entries-matter' : 'entries'"
+      :data="rows"
+      :columns="columns"
+      :loading="timeStatus === 'pending' || costStatus === 'pending'"
+      @select="(_e, row) => edit(row.original)"
     >
-      <template #matterNumber-cell="{ row }">
+      <template #toolbar>
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Search descriptions, clients, matters" class="w-64" aria-label="Search" />
+        <USelectMenu
+          v-if="!matterId"
+          v-model="clientId"
+          :items="clientItems"
+          value-key="id"
+          placeholder="Any client"
+          icon="i-lucide-building-2"
+          clear
+          class="w-52"
+          aria-label="Client"
+        />
+        <USelectMenu
+          v-if="!matterId"
+          v-model="pickedMatter"
+          :items="matterItems"
+          :filter-fields="MATTER_FILTER_FIELDS"
+          value-key="id"
+          placeholder="Any matter"
+          icon="i-lucide-briefcase"
+          clear
+          class="w-60"
+          aria-label="Matter"
+        />
+        <USelect v-model="range" :items="RANGES" icon="i-lucide-calendar" class="w-40" aria-label="Dates" />
+        <template v-if="range === 'custom'">
+          <UInput v-model="customFrom" type="date" aria-label="From date" />
+          <span class="text-muted text-sm">to</span>
+          <UInput v-model="customTo" type="date" aria-label="To date" />
+        </template>
+        <USelect v-model="state" :items="STATES" class="w-40" aria-label="Status" />
+        <UButton v-if="filtered" color="neutral" variant="ghost" size="xs" icon="i-lucide-x" label="Clear filters" @click="clearFilters" />
+      </template>
+      <template #type-cell="{ row }">
+        <span class="inline-flex items-center gap-1.5 text-muted">
+          <UIcon :name="row.original.type === 'time' ? 'i-lucide-clock' : 'i-lucide-receipt'" class="size-4" />
+          {{ row.original.type === 'time' ? 'Time' : 'Expense' }}
+        </span>
+      </template>
+      <template #matterTitle-cell="{ row }">
         <NuxtLink :to="`/matters/${row.original.matterId}`" class="hover:underline" @click.stop>
-          <span class="font-mono text-sm">{{ row.original.matterNumber }}</span>
-          <span class="text-muted"> · {{ row.original.clientName }}</span>
+          {{ row.original.matterTitle }}
         </NuxtLink>
-      </template>
-      <template #description-cell="{ row }">
-        <span class="line-clamp-2 whitespace-normal">{{ row.original.description || 'No description' }}</span>
-      </template>
-      <template #valueCents-cell="{ row }">
-        <UBadge v-if="!row.original.billable" color="neutral" variant="subtle" size="sm" label="Not billable" />
-        <UBadge v-if="row.original.billedInClio" color="neutral" variant="outline" size="sm" label="Billed in Clio" />
-        <UBadge v-if="row.original.invoiceId" color="primary" variant="subtle" size="sm" label="On invoice" />
-        <span v-else-if="row.original.rateCents">{{ formatCents(row.original.valueCents) }}</span>
-        <span v-else class="text-muted">No rate</span>
-      </template>
-      <template #empty>
-        <div class="py-10 text-center text-muted">
-          No time recorded here yet.
+        <div v-if="matterRef({ number: row.original.matterNumber, title: row.original.matterTitle, clientName: row.original.clientName })" class="font-mono text-xs text-muted">
+          {{ row.original.matterNumber }}
         </div>
       </template>
-    </UTable>
-
-    <UTable
-      v-else
-      :data="costs?.rows ?? []"
-      :columns="costColumns"
-      :loading="costStatus === 'pending'"
-      class="border border-default rounded-lg"
-      :ui="{ tr: 'cursor-pointer' }"
-      @select="(_e, row) => editingCost = row.original"
-    >
-      <template #matterNumber-cell="{ row }">
-        <NuxtLink :to="`/matters/${row.original.matterId}`" class="hover:underline" @click.stop>
-          <span class="font-mono text-sm">{{ row.original.matterNumber }}</span>
-          <span class="text-muted"> · {{ row.original.clientName }}</span>
-        </NuxtLink>
-      </template>
       <template #description-cell="{ row }">
-        <div class="whitespace-normal">
-          {{ row.original.description || row.original.category || 'No description' }}
+        <div class="line-clamp-2 whitespace-normal min-w-48">
+          {{ row.original.description || 'No description' }}
         </div>
-        <div v-if="row.original.vendorName || (row.original.description && row.original.category)" class="text-xs text-muted">
-          {{ [row.original.description ? row.original.category : null, row.original.vendorName].filter(Boolean).join(' · ') }}
+        <div v-if="row.original.detail" class="text-xs text-muted">
+          {{ row.original.detail }}
         </div>
       </template>
       <template #amountCents-cell="{ row }">
-        <UBadge v-if="!row.original.billable" color="neutral" variant="subtle" size="sm" label="Not billable" class="mr-2" />
-        <UBadge v-if="row.original.billedInClio" color="neutral" variant="outline" size="sm" label="Billed in Clio" class="mr-2" />
-        <UBadge v-if="row.original.invoiceId" color="primary" variant="subtle" size="sm" label="On invoice" class="mr-2" />
-        {{ formatCents(row.original.amountCents) }}
+        <span v-if="row.original.type === 'time' && !row.original.billable" class="text-muted" />
+        <span v-else-if="row.original.type === 'time' && !row.original.rateCents" class="text-muted">No rate</span>
+        <span v-else>{{ formatCents(row.original.amountCents) }}</span>
+      </template>
+      <template #state-cell="{ row }">
+        <UBadge :color="STATE_COLOR[row.original.state] ?? 'neutral'" :variant="row.original.state === 'Billed in Clio' ? 'outline' : 'subtle'" size="sm" :label="row.original.state" />
       </template>
       <template #empty>
         <div class="py-10 text-center text-muted">
-          No expenses recorded here yet.
+          {{ filtered || range !== 'all' ? 'Nothing matches these filters.' : 'No time or expenses recorded here yet.' }}
         </div>
       </template>
-    </UTable>
+    </DataTable>
 
     <UModal v-model:open="timeOpen" :title="editingTime === 'new' ? 'Add time' : 'Edit time'" description="Time is billed at the matter's hourly rate.">
       <template #body>

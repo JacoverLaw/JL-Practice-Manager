@@ -25,6 +25,7 @@ export default defineEventHandler(async (event) => {
     clientName: contacts.displayName,
     status: matterStatuses.name,
     statusColor: matterStatuses.color,
+    statusClosed: matterStatuses.isClosed,
     practiceArea: matters.practiceArea,
     billingMode: matters.billingMode,
     openedOn: matters.openedOn,

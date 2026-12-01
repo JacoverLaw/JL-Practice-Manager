@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { matterLabel } from '#shared/practice'
+
 /** Shows what a conflict search found, grouped by the name that was searched. */
-interface Involvement { matterId: string, number: string, title: string, role: string }
+interface Involvement { matterId: string, number: string, title: string, clientName: string, role: string }
 interface Match { kind: 'contact' | 'matter', id: string, name: string, score: number, involvements: Involvement[] }
 
 defineProps<{ results: { term: string, matches: Match[] }[] }>()
@@ -30,7 +32,7 @@ defineProps<{ results: { term: string, matches: Match[] }[] }>()
           <ul v-if="m.involvements.length" class="mt-1 ml-6 space-y-0.5 text-muted">
             <li v-for="i in m.involvements" :key="i.matterId + i.role">
               {{ i.role }} on
-              <NuxtLink :to="`/matters/${i.matterId}`" target="_blank" class="hover:underline">{{ i.number }} · {{ i.title }}</NuxtLink>
+              <NuxtLink :to="`/matters/${i.matterId}`" target="_blank" class="hover:underline">{{ matterLabel(i) }}</NuxtLink>
             </li>
           </ul>
           <p v-else-if="m.kind === 'contact'" class="mt-1 ml-6 text-muted">

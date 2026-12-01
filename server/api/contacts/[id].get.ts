@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { asc, desc, eq } from 'drizzle-orm'
+import { asc, desc, eq, sql } from 'drizzle-orm'
 import { contacts, matters, matterContacts, matterStatuses } from '../../db/schema'
 
 const Params = z.object({ id: z.string().uuid() })
@@ -21,7 +21,7 @@ export default defineEventHandler(async (event) => {
         .from(contacts).where(eq(contacts.companyId, id)).orderBy(asc(contacts.displayName))
     : []
 
-  const cols = { id: matters.id, number: matters.number, title: matters.title, status: matterStatuses.name, statusColor: matterStatuses.color, openedOn: matters.openedOn }
+  const cols = { id: matters.id, number: matters.number, title: matters.title, status: matterStatuses.name, statusColor: matterStatuses.color, openedOn: matters.openedOn, clientName: sql<string>`(select c.display_name from contacts c where c.id = ${matters.clientId})` }
   const asClient = await db.select(cols).from(matters)
     .innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId))
     .where(eq(matters.clientId, id)).orderBy(desc(matters.openedOn))

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
-import type { TableColumn } from '@nuxt/ui'
+import type { DataColumn } from '~/utils/table'
+import { matterRef } from '#shared/practice'
 
 definePageMeta({ area: 'practice' })
 
@@ -38,11 +39,13 @@ const tagItems = computed(() => [{ label: 'Any tag', value: 'any' }, ...(options
 
 const BILLING = { hourly: 'Hourly', flat_fee: 'Flat fee', mixed: 'Mixed' }
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
-const columns: TableColumn<Row>[] = [
-  { accessorKey: 'number', header: 'Number' },
-  { accessorKey: 'title', header: 'Matter' },
+const columns: DataColumn<Row>[] = [
   { accessorKey: 'clientName', header: 'Client' },
+  { accessorKey: 'title', header: 'Matter' },
+  { id: 'number', accessorFn: r => matterRef(r) ?? '', header: 'Number', hidden: true },
   { accessorKey: 'status', header: 'Status' },
+  { id: 'practiceArea', accessorFn: r => r.practiceArea ?? '', header: 'Practice area', hidden: true },
+  { id: 'tags', accessorFn: r => r.tags.map(t => t.name).join(', '), header: 'Tags', hidden: true },
   { accessorKey: 'billingMode', header: 'Billing', cell: ({ row }) => BILLING[row.original.billingMode] },
   { accessorKey: 'openedOn', header: 'Opened', cell: ({ row }) => date.format(new Date(row.original.openedOn)) }
 ]
@@ -72,24 +75,24 @@ const columns: TableColumn<Row>[] = [
     </template>
 
     <template #body>
-      <UTable
+      <DataTable
+        name="matters"
         :data="data?.rows ?? []"
         :columns="columns"
         :loading="status === 'pending'"
-        class="border border-default rounded-lg"
-        :ui="{ tr: 'cursor-pointer' }"
+        :default-sort="{ id: 'clientName', desc: false }"
         @select="(_e, row) => navigateTo(`/matters/${row.original.id}`)"
       >
         <template #number-cell="{ row }">
-          <span class="font-mono text-sm">{{ row.original.number }}</span>
+          <span class="font-mono text-sm">{{ matterRef(row.original) }}</span>
         </template>
         <template #title-cell="{ row }">
           <div class="flex items-center gap-2 min-w-0">
             <span class="font-medium text-highlighted truncate">{{ row.original.title }}</span>
             <UBadge v-for="t in row.original.tags" :key="t.id" :color="(t.color as any)" variant="subtle" size="sm" :label="t.name" />
           </div>
-          <div v-if="row.original.practiceArea" class="text-xs text-muted">
-            {{ row.original.practiceArea }}
+          <div v-if="row.original.practiceArea || matterRef(row.original)" class="text-xs text-muted">
+            <span v-if="matterRef(row.original)" class="font-mono">{{ matterRef(row.original) }}</span>{{ matterRef(row.original) && row.original.practiceArea ? ' · ' : '' }}{{ row.original.practiceArea }}
           </div>
         </template>
         <template #status-cell="{ row }">
@@ -100,7 +103,7 @@ const columns: TableColumn<Row>[] = [
             {{ q || statusId !== 'any' || tagId !== 'any' || scope !== 'open' ? 'No matters match these filters.' : 'No open matters. Open your first one with New matter.' }}
           </div>
         </template>
-      </UTable>
+      </DataTable>
     </template>
   </UDashboardPanel>
 </template>

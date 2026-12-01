@@ -47,6 +47,22 @@ export function parseDuration(input: string | number | null | undefined): number
   return minutes >= 1 && minutes <= 1440 ? minutes : null
 }
 
+/**
+ * What someone types to set a timer, in seconds: "1:02:05", "0:45", "45m",
+ * "1.5". Null when it is not a time or is over 24 hours. Zero is allowed.
+ */
+export function parseTimerClock(input: string | null | undefined): number | null {
+  const s = String(input ?? '').trim()
+  const m = s.match(/^(\d{1,2}):([0-5]\d):([0-5]\d)$/)
+  if (m) {
+    const secs = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
+    return secs <= 86400 ? secs : null
+  }
+  if (/^0*(:00){0,2}$/.test(s) && s) return 0
+  const minutes = parseDuration(s)
+  return minutes === null ? null : minutes * 60
+}
+
 /** 90 → "1.5", 6 → "0.1", 15 → "0.25". */
 export function formatHours(minutes: number): string {
   const h = Math.round((minutes / 60) * 100) / 100
@@ -111,9 +127,20 @@ export const ExpenseUpdate = z.object({
   vendorId: z.string().uuid().nullable()
 }).partial()
 
+export const ENTRY_STATES = [
+  { value: 'unbilled', label: 'Unbilled' },
+  { value: 'invoiced', label: 'On an invoice' },
+  { value: 'clio', label: 'Billed in Clio' },
+  { value: 'nonbillable', label: 'Not billable' }
+] as const
+
 export const ListRange = z.object({
   matterId: z.string().uuid().optional(),
+  clientId: z.string().uuid().optional(),
+  /** Matches the description, matter title, client name and (for expenses) category and vendor. */
+  q: z.string().trim().max(200).optional(),
+  state: z.enum(['unbilled', 'invoiced', 'clio', 'nonbillable']).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
-  limit: z.coerce.number().int().min(1).max(2000).default(500)
+  limit: z.coerce.number().int().min(1).max(10000).default(5000)
 })

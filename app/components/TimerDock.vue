@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { billableMinutes, formatHours } from '#shared/time'
+import { billableMinutes, formatClock, formatHours, parseTimerClock } from '#shared/time'
 import type { Timer } from '~/composables/useTimers'
 
 /** Sidebar control for timers: shows the running clock and opens the full list. */
@@ -45,6 +45,23 @@ const setDescription = (t: Timer, description: string) => {
   if (description !== t.description) return guard(() => update(t.id, { description }))
 }
 
+// Changing the time on a timer
+const editingClock = ref<string | null>(null)
+const clockText = ref('')
+const clockError = ref(false)
+function editClock(t: Timer) {
+  editingClock.value = t.id
+  clockText.value = formatClock(seconds(t))
+  clockError.value = false
+}
+function saveClock(t: Timer) {
+  if (editingClock.value !== t.id) return
+  const secs = parseTimerClock(clockText.value)
+  if (secs === null) return void (clockError.value = true)
+  editingClock.value = null
+  if (secs !== seconds(t)) return guard(() => update(t.id, { seconds: secs }))
+}
+
 function logTimer(t: Timer) {
   if (!t.matterId) {
     needsMatter.value = t.id
@@ -53,7 +70,7 @@ function logTimer(t: Timer) {
   const minutes = billableMinutes(seconds(t))
   return guard(async () => {
     await log(t.id, { matterId: t.matterId!, workedOn: today(), description: t.description, billable: true })
-    toast.add({ title: `Logged ${formatHours(minutes)} h to ${t.matterNumber}`, description: 'Edit it any time under Time and expenses.', color: 'success' })
+    toast.add({ title: `Logged ${formatHours(minutes)} h to ${t.matterLabel}`, description: 'Edit it any time under Time and expenses.', color: 'success' })
     // Lets an open Time page pick up the new entry.
     timeChanged.value++
   })
@@ -98,7 +115,7 @@ function logTimer(t: Timer) {
             {{ clock(shown) }}
           </div>
           <div class="text-xs text-muted truncate">
-            {{ shown.matterNumber ? `${shown.matterNumber} · ${shown.matterTitle}` : shown.description || 'No matter yet' }}
+            {{ shown.matterLabel || shown.description || 'No matter yet' }}
           </div>
         </button>
         <UBadge v-if="timers.length > 1" color="neutral" variant="subtle" size="sm" :label="String(timers.length)" class="cursor-pointer" @click="open = true" />
@@ -123,12 +140,38 @@ function logTimer(t: Timer) {
                 :aria-label="t.startedAt ? 'Pause' : 'Start'"
                 @click="toggle(t)"
               />
-              <span class="font-mono text-lg tabular-nums flex-1" :class="t.startedAt ? 'text-primary font-semibold' : ''">{{ clock(t) }}</span>
+              <div v-if="editingClock === t.id" class="flex-1 flex items-center gap-1">
+                <UInput
+                  v-model="clockText"
+                  autofocus
+                  size="sm"
+                  class="w-28 font-mono"
+                  aria-label="Time on this timer"
+                  :color="clockError ? 'error' : undefined"
+                  :highlight="clockError"
+                  @keydown.enter.prevent="saveClock(t)"
+                  @keydown.esc.stop="editingClock = null"
+                />
+                <UButton size="xs" icon="i-lucide-check" aria-label="Save time" @click="saveClock(t)" />
+                <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Cancel" @click="editingClock = null" />
+              </div>
+              <button
+                v-else
+                type="button"
+                class="flex-1 text-left font-mono text-lg tabular-nums group/clock"
+                :class="t.startedAt ? 'text-primary font-semibold' : ''"
+                title="Change the time"
+                @click="editClock(t)"
+              >
+                {{ clock(t) }}
+                <UIcon name="i-lucide-pencil" class="size-3.5 text-muted opacity-50 group-hover/clock:opacity-100" />
+              </button>
               <span class="text-xs text-muted">bills as {{ formatHours(billableMinutes(seconds(t))) }} h</span>
             </div>
             <USelectMenu
               :model-value="t.matterId ?? undefined"
               :items="matterOptions"
+              :filter-fields="MATTER_FILTER_FIELDS"
               value-key="id"
               placeholder="Choose a matter"
               icon="i-lucide-briefcase"
@@ -138,6 +181,9 @@ function logTimer(t: Timer) {
               :highlight="needsMatter === t.id"
               @update:model-value="(v: string | null | undefined) => setMatter(t, v ?? undefined)"
             />
+            <p v-if="editingClock === t.id" class="text-xs" :class="clockError ? 'text-error' : 'text-muted'">
+              Enter a time like 1:15:00, 0:45, 45m or 1.5 (hours), up to 24 hours.
+            </p>
             <p v-if="needsMatter === t.id" class="text-xs text-error">
               Choose a matter before logging this time.
             </p>

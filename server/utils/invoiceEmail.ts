@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, ilike, isNotNull } from 'drizzle-orm'
 import { appSettings, contacts, emailLog, emailTemplates, matterContacts } from '../db/schema'
 import { DEFAULT_TEMPLATES, fillTemplate, parseAddresses, type EmailKind, type InvoiceSettings, type MergeValues } from '#shared/invoiceSettings'
-import { formatCents } from '#shared/practice'
+import { formatCents, matterRef } from '#shared/practice'
 import { loadInvoice } from './billing'
 import type { PdfInvoice } from './invoicePdf'
 import type { SendFn } from './mailer'
@@ -19,7 +19,7 @@ const day = (d: string | null) => d ? longDay.format(new Date(`${d}T00:00:00Z`))
 export function toPdfInvoice(d: Loaded): PdfInvoice {
   return {
     ...d.invoice,
-    matterNumber: d.matterNumber,
+    matterNumber: matterRef({ number: d.matterNumber, title: d.matterTitle, clientName: d.clientName }) ?? '',
     matterTitle: d.matterTitle,
     clientName: d.clientName,
     clientAddress: d.clientAddress,
@@ -66,7 +66,7 @@ export function mergeValues(d: Loaded, settings: InvoiceSettings, today: string)
     balance_due: formatCents(Math.max(0, inv.totalCents - inv.paidCents)),
     days_overdue: String(overdue),
     matter_title: d.matterTitle,
-    matter_number: d.matterNumber,
+    matter_number: matterRef({ number: d.matterNumber, title: d.matterTitle, clientName: d.clientName }) ?? '',
     last_payment_amount: last ? formatCents(last.amountCents) : '',
     last_payment_date: last ? day(last.receivedOn) : '',
     payment_instructions: settings.text.paymentInstructions,

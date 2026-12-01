@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TableColumn } from '@nuxt/ui'
+import type { DataColumn } from '~/utils/table'
 
 definePageMeta({ area: 'settings' })
 
@@ -33,12 +33,12 @@ async function load(more = false) {
 await load()
 
 const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
-const columns: TableColumn<Row>[] = [
+const columns: DataColumn<Row>[] = [
   { accessorKey: 'at', header: 'When', cell: ({ row }) => fmt.format(new Date(row.original.at)) },
   { accessorKey: 'actor', header: 'Who' },
   { accessorKey: 'action', header: 'Action' },
   { accessorKey: 'entity', header: 'Record', cell: ({ row }) => row.original.entityId ? `${row.original.entity} ${row.original.entityId.slice(0, 8)}` : row.original.entity },
-  { accessorKey: 'ip', header: 'IP address' }
+  { id: 'ip', accessorFn: r => r.ip ?? '', header: 'IP address' }
 ]
 </script>
 
@@ -51,7 +51,7 @@ const columns: TableColumn<Row>[] = [
       <p class="text-muted">
         A permanent record of every sign-in and change. Entries cannot be edited or deleted.
       </p>
-      <UTable :data="rows" :columns="columns" :loading="loading" class="border border-default rounded-lg" />
+      <DataTable name="audit" :data="rows" :columns="columns" :loading="loading" />
       <div v-if="nextBefore">
         <UButton color="neutral" variant="outline" label="Load older entries" :loading="loading" @click="load(true)" />
       </div>

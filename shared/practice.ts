@@ -123,3 +123,30 @@ export function parseDollars(input: string | number | null | undefined): number 
   if (!Number.isFinite(n) || n < 0) return null
   return Math.round(n * 100)
 }
+
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+
+/**
+ * A matter's number when it says something the names do not. Matters brought
+ * in from Clio carry a "number" that is just the client and matter name run
+ * together; that comes back as null so it is not shown beside the same words.
+ */
+export function matterRef(m: { number?: string | null, title: string, clientName: string }): string | null {
+  const number = (m.number ?? '').trim()
+  if (!number) return null
+  const known = new Set([...words(m.title), ...words(m.clientName)])
+  const parts = words(number)
+  return parts.length && parts.every(w => known.has(w)) ? null : number
+}
+
+/**
+ * One line naming a matter: "Client · Matter". The client leads because many
+ * matters share a title such as "General IP". The client is not repeated when
+ * the title already contains it.
+ */
+export function matterLabel(m: { title: string, clientName: string }): string {
+  const title = m.title.trim()
+  const client = m.clientName.trim()
+  if (!client || title.toLowerCase().includes(client.toLowerCase())) return title
+  return title ? `${client} · ${title}` : client
+}

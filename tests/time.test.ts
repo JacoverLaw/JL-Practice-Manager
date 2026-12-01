@@ -97,3 +97,20 @@ describe('input rules', () => {
     expect(ExpenseInput.parse({ matterId, incurredOn: '2026-12-01', amountCents: 35000 })).toMatchObject({ kind: 'hard', billable: true, category: null, vendorId: null })
   })
 })
+
+describe('setting the time on a timer', () => {
+  it('reads a clock with seconds, a short clock, and the usual durations', async () => {
+    const { parseTimerClock } = await import('../shared/time')
+    expect(parseTimerClock('1:02:05')).toBe(3725)
+    expect(parseTimerClock('0:45')).toBe(45 * 60)
+    expect(parseTimerClock('45m')).toBe(45 * 60)
+    expect(parseTimerClock('1.5')).toBe(90 * 60)
+    expect(parseTimerClock('0:00:00')).toBe(0)
+    expect(parseTimerClock('0')).toBe(0)
+  })
+
+  it('rejects what is not a time', async () => {
+    const { parseTimerClock } = await import('../shared/time')
+    for (const bad of ['', 'abc', '1:75:00', '30:00:00', '-5', null]) expect(parseTimerClock(bad as any), String(bad)).toBeNull()
+  })
+})
