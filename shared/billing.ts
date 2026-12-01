@@ -78,3 +78,16 @@ export function invoiceState(inv: { status: InvoiceStatus, dueOn: string | null,
   if (inv.sentAt === null) return { label: 'Issued', color: 'info' as const }
   return { label: 'Sent', color: 'info' as const }
 }
+
+/**
+ * How a payment divides between reimbursed costs and fees. Costs are repaid
+ * first: the client's money covers what the firm laid out before it counts
+ * as fee income.
+ *
+ * `costsDueCents` is the invoice's expense lines (never more than its total);
+ * `costsAlreadyCents` is what earlier payments have already put toward them.
+ */
+export function splitPayment(amountCents: number, costsDueCents: number, costsAlreadyCents: number) {
+  const costCents = Math.max(0, Math.min(amountCents, costsDueCents - costsAlreadyCents))
+  return { costCents, feeCents: amountCents - costCents }
+}

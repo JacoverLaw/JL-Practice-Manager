@@ -24,7 +24,7 @@ export default defineEventHandler(async (event) => {
     }
     else {
       const journalEntryId = await postPaymentEntry(tx, {
-        date: input.receivedOn, amountCents: input.amountCents, label: `invoice ${inv.number ?? ''}`.trim(), matterId: inv.matterId, clientId: inv.clientId
+        invoiceId: id, date: input.receivedOn, amountCents: input.amountCents, label: `invoice ${inv.number ?? ''}`.trim(), matterId: inv.matterId, clientId: inv.clientId
       }, user.id)
       ;[payment] = await tx.insert(payments).values({ ...input, invoiceId: id, journalEntryId, createdBy: user.id }).returning()
     }

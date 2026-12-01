@@ -129,7 +129,7 @@ suite('trust ledger', () => {
   it('an ordinary payment is booked and unbooked', async () => {
     const pid = await db.transaction(async (tx) => {
       const [inv] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId))
-      const journalEntryId = await postPaymentEntry(tx, { date: '2026-11-15', amountCents: 15000, label: 'invoice 1001', matterId: inv!.matterId, clientId: inv!.clientId }, userId)
+      const journalEntryId = await postPaymentEntry(tx, { invoiceId, date: '2026-11-15', amountCents: 15000, label: 'invoice 1001', matterId: inv!.matterId, clientId: inv!.clientId }, userId)
       const [p] = await tx.insert(payments).values({ invoiceId, receivedOn: '2026-11-15', amountCents: 15000, method: 'check', journalEntryId }).returning()
       await recalcInvoice(tx, invoiceId)
       return p!.id
