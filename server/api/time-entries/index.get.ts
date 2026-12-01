@@ -16,6 +16,7 @@ export default defineEventHandler(async (event) => {
     minutes: timeEntries.minutes,
     description: timeEntries.description,
     billable: timeEntries.billable,
+    billedInClio: timeEntries.billedInClio,
     rateCents: timeEntries.rateCents
   }).from(timeEntries)
     .innerJoin(matters, eq(matters.id, timeEntries.matterId))
