@@ -429,6 +429,75 @@ export const trustReconciliationItems = pgTable('trust_reconciliation_items', {
   transactionId: uuid('transaction_id').notNull().references(() => trustTransactions.id).unique()
 }, t => [primaryKey({ columns: [t.reconciliationId, t.transactionId] })])
 
+/** A real account at the bank whose transactions are brought in: operating, or the credit card. */
+export const bankAccounts = pgTable('bank_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  /** checking | credit_card */
+  kind: text('kind').notNull(),
+  ledgerAccountId: uuid('ledger_account_id').notNull().references(() => ledgerAccounts.id).unique(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/** One file of transactions brought in from the bank. */
+export const bankImports = pgTable('bank_imports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  fileName: text('file_name').notNull().default(''),
+  rowsRead: integer('rows_read').notNull(),
+  added: integer('added').notNull(),
+  duplicates: integer('duplicates').notNull(),
+  userId: uuid('user_id').references(() => users.id),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/**
+ * A line from the bank. `amountCents` is as the bank reports it: negative is
+ * money out (a payment from checking, a charge on the card), positive is
+ * money in. The line itself never changes; `status` says what was done with it:
+ * 'new' (to review), 'posted' (entered in the books by `journalEntryId`),
+ * 'matched' (tied to entries already in the books), or 'ignored'.
+ */
+export const bankTransactions = pgTable('bank_transactions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  importId: uuid('import_id').references(() => bankImports.id),
+  postedOn: date('posted_on').notNull(),
+  description: text('description').notNull(),
+  amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+  checkNumber: text('check_number'),
+  bankType: text('bank_type'),
+  /** Identifies the line within its account, so bringing the same file in twice adds nothing. */
+  fingerprint: text('fingerprint').notNull(),
+  status: text('status').notNull().default('new'),
+  journalEntryId: uuid('journal_entry_id').references(() => journalEntries.id),
+  /** The category a rule proposes; nothing is posted until a person accepts it. */
+  suggestedAccountId: uuid('suggested_account_id').references(() => ledgerAccounts.id),
+  note: text('note'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('bank_transactions_account_idx').on(t.bankAccountId, t.status, t.postedOn),
+  check('bank_transactions_amount', sql`${t.amountCents} <> 0`),
+  check('bank_transactions_status', sql`${t.status} in ('new', 'posted', 'matched', 'ignored')`)
+])
+
+/** Ties a bank line to a line already in the books. A books line can be claimed by one bank line only. */
+export const bankMatches = pgTable('bank_matches', {
+  bankTransactionId: uuid('bank_transaction_id').notNull().references(() => bankTransactions.id, { onDelete: 'cascade' }),
+  journalLineId: uuid('journal_line_id').notNull().references(() => journalLines.id).unique()
+}, t => [primaryKey({ columns: [t.bankTransactionId, t.journalLineId] })])
+
+/** "When the description contains this text, suggest this account." */
+export const bankRules = pgTable('bank_rules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  contains: text('contains').notNull(),
+  /** Limits the rule to one bank account; null applies it to all. */
+  bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id, { onDelete: 'cascade' }),
+  accountId: uuid('account_id').notNull().references(() => ledgerAccounts.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+})
+
 /**
  * Connections to outside services, one row each (key 'clio', later others).
  * Keys, secrets and tokens live only in `secretsEnc`, encrypted with

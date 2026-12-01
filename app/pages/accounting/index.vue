@@ -8,8 +8,8 @@ definePageMeta({ area: 'accounting' })
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
-const TABS = [{ label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
-const tab = ref<'accounts' | 'journal' | 'reports'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
+const TABS = [{ label: 'Bank', value: 'bank' }, { label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
+const tab = ref<'bank' | 'accounts' | 'journal' | 'reports'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
 watch(tab, t => router.replace({ query: { tab: t } }))
 
 const { data, refresh } = await useFetch('/api/accounting')
@@ -30,7 +30,7 @@ function editAccount(a: AccountRow | null) {
 
 // Journal
 const entryOpen = ref(false)
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank' }
 type Entry = NonNullable<typeof data.value>['entries'][number]
 const reversing = ref<Entry | null>(null)
 const reason = ref('')
@@ -76,7 +76,9 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
     </template>
 
     <template #body>
-      <div v-if="tab === 'accounts'" class="max-w-3xl space-y-6">
+      <BankReview v-if="tab === 'bank'" @changed="refresh()" />
+
+      <div v-else-if="tab === 'accounts'" class="max-w-3xl space-y-6">
         <UCard v-for="g in groups" :key="g.value" :ui="{ body: 'p-0 sm:p-0' }">
           <template #header>
             <h2 class="font-semibold">

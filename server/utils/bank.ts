@@ -1,0 +1,275 @@
+import { createHash } from 'node:crypto'
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { bankAccounts, bankImports, bankMatches, bankRules, bankTransactions, journalEntries, journalLines, ledgerAccounts } from '../db/schema'
+import { parseBankFile } from '#shared/bank'
+import { TRUST_ONLY_ACCOUNTS, ledgerFail, postEntry, reverseEntry } from './ledger'
+
+type Db = ReturnType<typeof useDb>
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
+type BankTxn = typeof bankTransactions.$inferSelect
+
+const fingerprint = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 40)
+
+/** The bank accounts, each with how many lines wait for review and its balance in the books. */
+export async function listBankAccounts(db: Db | Tx) {
+  return await db.select({
+    id: bankAccounts.id,
+    name: bankAccounts.name,
+    kind: bankAccounts.kind,
+    ledgerAccountId: bankAccounts.ledgerAccountId,
+    ledgerCode: ledgerAccounts.code,
+    toReview: sql<number>`(select count(*) from bank_transactions t where t.bank_account_id = "bank_accounts"."id" and t.status = 'new')::int`,
+    latest: sql<string | null>`(select max(t.posted_on) from bank_transactions t where t.bank_account_id = "bank_accounts"."id")::text`,
+    /** Positive is money in the bank; for the card, positive is what is owed. */
+    booksCents: sql<number>`(select coalesce(sum(case when a.type = 'asset' then l.debit_cents - l.credit_cents else l.credit_cents - l.debit_cents end), 0)
+      from journal_lines l join ledger_accounts a on a.id = l.account_id where l.account_id = "bank_accounts"."ledger_account_id")::bigint`.mapWith(Number)
+  }).from(bankAccounts)
+    .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, bankAccounts.ledgerAccountId))
+    .orderBy(asc(bankAccounts.kind), asc(bankAccounts.name))
+}
+
+/**
+ * Reads a bank file and, unless only previewing, saves the lines not already
+ * here. Bringing the same file in again adds nothing.
+ */
+export async function importBankFile(tx: Tx, bankAccountId: string, input: { fileName: string, text: string, flip: boolean, preview: boolean }, userId: string | null) {
+  const [account] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, bankAccountId)).limit(1)
+  if (!account) throw ledgerFail(404, 'Bank account not found')
+  let file
+  try {
+    file = parseBankFile(input.text, { flip: input.flip })
+  }
+  catch (e: any) {
+    throw ledgerFail(400, e.message)
+  }
+  if (!file.rows.length) throw ledgerFail(400, 'No transactions could be read from this file.')
+  const prints = file.rows.map(r => fingerprint(r.key))
+  const existing = new Set((await tx.select({ f: bankTransactions.fingerprint }).from(bankTransactions)
+    .where(and(eq(bankTransactions.bankAccountId, bankAccountId), inArray(bankTransactions.fingerprint, prints)))).map(r => r.f))
+  const fresh = file.rows.map((r, i) => ({ ...r, fingerprint: prints[i]! })).filter(r => !existing.has(r.fingerprint))
+  const summary = {
+    rowsRead: file.rows.length,
+    added: fresh.length,
+    duplicates: file.rows.length - fresh.length,
+    skipped: file.skipped,
+    columns: file.columns,
+    from: file.rows.reduce((d, r) => r.postedOn < d ? r.postedOn : d, file.rows[0]!.postedOn),
+    to: file.rows.reduce((d, r) => r.postedOn > d ? r.postedOn : d, file.rows[0]!.postedOn),
+    moneyInCents: fresh.filter(r => r.amountCents > 0).reduce((n, r) => n + r.amountCents, 0),
+    moneyOutCents: -fresh.filter(r => r.amountCents < 0).reduce((n, r) => n + r.amountCents, 0),
+    sample: fresh.slice(0, 5).map(({ postedOn, description, amountCents }) => ({ postedOn, description, amountCents }))
+  }
+  if (input.preview || !fresh.length) return { saved: false, ...summary }
+  const [imp] = await tx.insert(bankImports).values({ bankAccountId, fileName: input.fileName, rowsRead: summary.rowsRead, added: summary.added, duplicates: summary.duplicates, userId }).returning()
+  for (let i = 0; i < fresh.length; i += 500) {
+    await tx.insert(bankTransactions).values(fresh.slice(i, i + 500).map(r => ({
+      bankAccountId, importId: imp!.id, postedOn: r.postedOn, description: r.description, amountCents: r.amountCents,
+      checkNumber: r.checkNumber, bankType: r.bankType, fingerprint: r.fingerprint
+    })))
+  }
+  await applyRules(tx, bankAccountId)
+  return { saved: true, ...summary }
+}
+
+/** Fills in a suggested account on lines waiting for review, from the saved rules. The longest matching text wins. */
+export async function applyRules(tx: Tx, bankAccountId?: string) {
+  await tx.execute(sql`
+    update bank_transactions t set suggested_account_id = (
+      select r.account_id from bank_rules r
+      join ledger_accounts a on a.id = r.account_id and not a.archived
+      where (r.bank_account_id is null or r.bank_account_id = t.bank_account_id)
+        and position(lower(r.contains) in lower(t.description)) > 0
+      order by length(r.contains) desc, r.created_at desc limit 1)
+    where t.status = 'new' ${bankAccountId ? sql`and t.bank_account_id = ${bankAccountId}` : sql``}`)
+}
+
+async function lockTxn(tx: Tx, id: string) {
+  const [row] = await tx.select().from(bankTransactions).where(eq(bankTransactions.id, id)).for('update').limit(1)
+  if (!row) throw ledgerFail(404, 'Bank transaction not found')
+  const [account] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, row.bankAccountId)).limit(1)
+  return { row, account: account! }
+}
+const mustBeNew = (row: BankTxn) => {
+  if (row.status !== 'new') throw ledgerFail(409, 'This transaction has already been dealt with. Undo it first to change it.')
+}
+
+/**
+ * Enters a bank line in the books under one account, or split across several.
+ * Money out debits the chosen accounts and credits the bank; money in does the reverse.
+ */
+export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null }, userId: string | null) {
+  const { row, account } = await lockTxn(tx, id)
+  mustBeNew(row)
+  const total = Math.abs(row.amountCents)
+  if (input.splits.reduce((n, s) => n + s.amountCents, 0) !== total) throw ledgerFail(400, 'The parts do not add up to the transaction amount.')
+  const ids = [...new Set(input.splits.map(s => s.accountId))]
+  const accounts = await tx.select().from(ledgerAccounts).where(inArray(ledgerAccounts.id, ids))
+  if (accounts.length !== ids.length) throw ledgerFail(400, 'One of the accounts no longer exists.')
+  for (const a of accounts) {
+    if (a.id === account.ledgerAccountId) throw ledgerFail(400, 'Choose a different account from the bank account itself.')
+    if (a.systemKey && TRUST_ONLY_ACCOUNTS.includes(a.systemKey)) throw ledgerFail(409, `"${a.name}" changes only through the Trust screens. Record trust money there.`)
+    if (a.archived) throw ledgerFail(409, `"${a.name}" is archived.`)
+  }
+  const out = row.amountCents < 0
+  const bank = { account: { id: account.ledgerAccountId } }
+  const parts = input.splits.map(s => ({ account: { id: s.accountId }, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
+  const entryId = await postEntry(tx, {
+    date: row.postedOn,
+    memo: input.note ? `${row.description} (${input.note})` : row.description,
+    source: 'bank',
+    userId,
+    lines: out ? [...parts, { ...bank, creditCents: total }] : [{ ...bank, debitCents: total }, ...parts]
+  })
+  const [after] = await tx.update(bankTransactions)
+    .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, updatedAt: new Date() })
+    .where(eq(bankTransactions.id, id)).returning()
+  if (input.remember && input.splits.length === 1) {
+    const [same] = await tx.select({ id: bankRules.id }).from(bankRules)
+      .where(and(sql`lower(${bankRules.contains}) = lower(${input.remember})`, sql`${bankRules.bankAccountId} is not distinct from ${account.id}`)).limit(1)
+    if (same) await tx.update(bankRules).set({ accountId: input.splits[0]!.accountId }).where(eq(bankRules.id, same.id))
+    else await tx.insert(bankRules).values({ contains: input.remember, bankAccountId: account.id, accountId: input.splits[0]!.accountId })
+    await applyRules(tx, account.id)
+  }
+  return after!
+}
+
+export interface MatchCandidate { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number }
+
+/**
+ * Lines already in the books that a bank line could be: on the same bank
+ * account, moving money the same way, not yet claimed by another bank line,
+ * and not the bank side of an entry made from one of this account's own
+ * lines. (The far side of such an entry does count: a card payment entered
+ * from checking is what the payment line on the card statement matches.)
+ * Reversed entries and their reversals never reached the bank, so they are left out.
+ */
+export async function unmatchedBookLines(db: Db | Tx, ledgerAccountId: string): Promise<(MatchCandidate & { in: boolean })[]> {
+  const rows = await db.select({
+    lineId: journalLines.id,
+    entryId: journalEntries.id,
+    date: journalEntries.date,
+    memo: journalEntries.memo,
+    source: journalEntries.source,
+    debitCents: journalLines.debitCents,
+    creditCents: journalLines.creditCents
+  }).from(journalLines)
+    .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+    .leftJoin(bankMatches, eq(bankMatches.journalLineId, journalLines.id))
+    .where(and(
+      eq(journalLines.accountId, ledgerAccountId),
+      isNull(bankMatches.journalLineId),
+      // The bank's own side of an entry made from one of its lines is already accounted for.
+      sql`not exists (select 1 from bank_transactions bt join bank_accounts ba on ba.id = bt.bank_account_id
+        where bt.journal_entry_id = ${journalEntries.id} and ba.ledger_account_id = ${journalLines.accountId})`,
+      isNull(journalEntries.reversesId),
+      sql`not exists (select 1 from journal_entries r where r.reverses_id = ${journalEntries.id})`
+    ))
+    .orderBy(desc(journalEntries.date))
+    .limit(5000)
+  return rows.map(r => ({ lineId: r.lineId, entryId: r.entryId, date: r.date, memo: r.memo, source: r.source, in: r.debitCents > 0, amountCents: r.debitCents || r.creditCents }))
+}
+
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000)
+/** A deposit can reach the bank up to three weeks after it was recorded, and be recorded a few days after. */
+const near = (bankDay: string, bookDay: string) => {
+  const d = daysBetween(bankDay, bookDay)
+  return d >= -5 && d <= 21
+}
+
+/** Candidates for one bank line: same direction and close in date. `exact` marks one whose amount is the whole line. */
+export function candidatesFor(row: { postedOn: string, amountCents: number }, lines: (MatchCandidate & { in: boolean })[]) {
+  return lines
+    .filter(l => l.in === row.amountCents > 0 && l.amountCents <= Math.abs(row.amountCents) && near(row.postedOn, l.date))
+    .map(({ in: _in, ...l }) => ({ ...l, exact: l.amountCents === Math.abs(row.amountCents) }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || Math.abs(daysBetween(row.postedOn, a.date)) - Math.abs(daysBetween(row.postedOn, b.date)))
+    .slice(0, 12)
+}
+
+/** Ties a bank line to one or more lines already in the books, which together must equal it. Nothing new is posted. */
+export async function matchToBooks(tx: Tx, id: string, lineIds: string[]) {
+  const { row, account } = await lockTxn(tx, id)
+  mustBeNew(row)
+  const unique = [...new Set(lineIds)]
+  const open = (await unmatchedBookLines(tx, account.ledgerAccountId)).filter(l => unique.includes(l.lineId))
+  if (open.length !== unique.length) throw ledgerFail(409, 'One of those entries is no longer available to match.')
+  if (open.some(l => l.in !== row.amountCents > 0)) throw ledgerFail(400, 'That entry moves money the other way.')
+  if (open.reduce((n, l) => n + l.amountCents, 0) !== Math.abs(row.amountCents)) throw ledgerFail(400, 'The entries chosen do not add up to the transaction amount.')
+  await tx.insert(bankMatches).values(unique.map(journalLineId => ({ bankTransactionId: id, journalLineId })))
+  const [after] = await tx.update(bankTransactions).set({ status: 'matched', updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  return after!
+}
+
+export async function ignoreTxn(tx: Tx, id: string, note?: string | null) {
+  const { row } = await lockTxn(tx, id)
+  mustBeNew(row)
+  const [after] = await tx.update(bankTransactions).set({ status: 'ignored', note: note ?? null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  return after!
+}
+
+/** Puts a line back in the review list. What it posted is reversed on its own date; what it matched is released. */
+export async function undoTxn(tx: Tx, id: string, userId: string | null) {
+  const { row } = await lockTxn(tx, id)
+  if (row.status === 'new') throw ledgerFail(409, 'There is nothing to undo on this transaction.')
+  if (row.status === 'posted' && row.journalEntryId) {
+    await reverseEntry(tx, row.journalEntryId, { date: row.postedOn, memo: `Undone: ${row.description}`, userId })
+  }
+  if (row.status === 'matched') await tx.delete(bankMatches).where(eq(bankMatches.bankTransactionId, id))
+  const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  await applyRules(tx, row.bankAccountId)
+  return after!
+}
+
+/** Posts each chosen line to the account its rule suggests. Lines without a suggestion are left alone. */
+export async function acceptSuggestions(tx: Tx, ids: string[], userId: string | null) {
+  const rows = await tx.select().from(bankTransactions).where(and(inArray(bankTransactions.id, ids), eq(bankTransactions.status, 'new'))).orderBy(asc(bankTransactions.postedOn))
+  let posted = 0
+  for (const row of rows) {
+    if (!row.suggestedAccountId) continue
+    await categorize(tx, row.id, { splits: [{ accountId: row.suggestedAccountId, amountCents: Math.abs(row.amountCents) }] }, userId)
+    posted++
+  }
+  return { posted, left: ids.length - posted }
+}
+
+/** Bank lines for the review screen, with what each was posted to or what it could be matched with. */
+export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId: string, status: 'new' | 'done' | 'ignored', limit: number }) {
+  const [account] = await db.select().from(bankAccounts).where(eq(bankAccounts.id, filter.bankAccountId)).limit(1)
+  if (!account) throw ledgerFail(404, 'Bank account not found')
+  const statuses = filter.status === 'done' ? ['posted', 'matched'] : [filter.status]
+  const rows = await db.select().from(bankTransactions)
+    .where(and(eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.status, statuses)))
+    .orderBy(desc(bankTransactions.postedOn), desc(bankTransactions.createdAt), asc(bankTransactions.id))
+    .limit(filter.limit)
+  if (filter.status === 'new') {
+    const lines = await unmatchedBookLines(db, account.ledgerAccountId)
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), postedTo: [] as string[] }))
+  }
+  const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
+  const posted = entryIds.length
+    ? await db.select({ entryId: journalLines.entryId, name: ledgerAccounts.name, code: ledgerAccounts.code })
+        .from(journalLines).innerJoin(ledgerAccounts, eq(ledgerAccounts.id, journalLines.accountId))
+        .where(and(inArray(journalLines.entryId, entryIds), sql`${journalLines.accountId} <> ${account.ledgerAccountId}`))
+    : []
+  const matched = rows.some(r => r.status === 'matched')
+    ? await db.select({ bankTransactionId: bankMatches.bankTransactionId, memo: journalEntries.memo })
+        .from(bankMatches).innerJoin(journalLines, eq(journalLines.id, bankMatches.journalLineId)).innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+        .where(inArray(bankMatches.bankTransactionId, rows.filter(r => r.status === 'matched').map(r => r.id)))
+    : []
+  return rows.map(r => ({
+    ...r,
+    candidates: [] as ReturnType<typeof candidatesFor>,
+    postedTo: r.status === 'matched'
+      ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
+      : posted.filter(p => p.entryId === r.journalEntryId).map(p => `${p.code} ${p.name}`)
+  }))
+}
+
+export async function listRules(db: Db | Tx) {
+  return await db.select({
+    id: bankRules.id, contains: bankRules.contains, bankAccountId: bankRules.bankAccountId, bankAccount: bankAccounts.name,
+    accountId: bankRules.accountId, accountCode: ledgerAccounts.code, accountName: ledgerAccounts.name
+  }).from(bankRules)
+    .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, bankRules.accountId))
+    .leftJoin(bankAccounts, eq(bankAccounts.id, bankRules.bankAccountId))
+    .orderBy(asc(bankRules.contains))
+}
