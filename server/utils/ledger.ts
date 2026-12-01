@@ -1,5 +1,5 @@
 import { asc, desc, eq, inArray, sql } from 'drizzle-orm'
-import { bankMatches, journalEntries, journalLines, ledgerAccounts } from '../db/schema'
+import { appSettings, bankMatches, journalEntries, journalLines, ledgerAccounts } from '../db/schema'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -30,6 +30,20 @@ export function firmToday(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date())
 }
 
+/** The date through which the books are closed, or null while everything is open. */
+export async function lockedThrough(db: Db | Tx): Promise<string | null> {
+  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, 'books')).limit(1)
+  return (row?.value as { lockedThrough?: string | null } | undefined)?.lockedThrough ?? null
+}
+
+const longDate = (d: string) => new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`))
+
+/** Refuses anything dated inside a closed period. */
+export async function mustBeOpen(tx: Tx, date: string) {
+  const lock = await lockedThrough(tx)
+  if (lock && date <= lock) throw ledgerFail(409, `The books are closed through ${longDate(lock)}, so nothing dated on or before then can change. Use a later date, or reopen the period under Accounting.`)
+}
+
 /**
  * Writes one balanced entry to the books and returns its id. The database
  * checks the balance again when the transaction commits.
@@ -38,6 +52,7 @@ export async function postEntry(tx: Tx, input: { date: string, memo: string, sou
   const debit = input.lines.reduce((n, l) => n + (l.debitCents ?? 0), 0)
   const credit = input.lines.reduce((n, l) => n + (l.creditCents ?? 0), 0)
   if (debit !== credit || debit <= 0) throw ledgerFail(500, 'The entry does not balance, so nothing was saved.')
+  await mustBeOpen(tx, input.date)
   const keys = [...new Set(input.lines.map(l => l.account).filter((a): a is SystemAccount => typeof a === 'string'))]
   const accounts = keys.length
     ? await tx.select({ id: ledgerAccounts.id, key: ledgerAccounts.systemKey }).from(ledgerAccounts).where(inArray(ledgerAccounts.systemKey, keys))
@@ -58,6 +73,7 @@ export async function reverseEntry(tx: Tx, entryId: string, input: { date: strin
   if (!original) throw ledgerFail(404, 'Entry not found')
   const [already] = await tx.select({ id: journalEntries.id }).from(journalEntries).where(eq(journalEntries.reversesId, entryId)).limit(1)
   if (already) throw ledgerFail(409, 'This entry has already been reversed.')
+  await mustBeOpen(tx, input.date)
   const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, entryId))
   // A line tied to a bank transaction is what says that money really moved; release the tie first.
   const [tied] = await tx.select({ id: bankMatches.journalLineId }).from(bankMatches).where(inArray(bankMatches.journalLineId, lines.map(l => l.id))).limit(1)

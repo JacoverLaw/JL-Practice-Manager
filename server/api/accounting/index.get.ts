@@ -7,6 +7,7 @@ export default defineEventHandler(async (event) => {
     accounts,
     debitCents: accounts.reduce((n, a) => n + a.debitCents, 0),
     creditCents: accounts.reduce((n, a) => n + a.creditCents, 0),
-    entries: await listEntries(db, { limit: 300 })
+    entries: await listEntries(db, { limit: 300 }),
+    lockedThrough: await lockedThrough(db)
   }
 })

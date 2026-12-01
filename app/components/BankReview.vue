@@ -72,6 +72,10 @@ async function imported(added: number) {
   toast.add({ title: `${added} transaction${added === 1 ? '' : 's'} brought in`, color: 'success' })
   await reload()
 }
+const reconcileOpen = ref(false)
+function reconciled() {
+  toast.add({ title: 'Reconciliation recorded', color: 'success' })
+}
 const lineOpen = ref(false)
 const current = ref<BankLine | null>(null)
 const start = ref<'split' | 'match'>('split')
@@ -123,6 +127,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
       <UTabs v-model="view" :items="VIEWS" :content="false" size="xs" />
       <span class="flex-1" />
       <UButton v-if="suggested.length" color="neutral" variant="subtle" icon="i-lucide-check-check" :label="`Accept ${suggested.length} suggestion${suggested.length === 1 ? '' : 's'}`" :loading="busy === 'all'" @click="acceptAll" />
+      <UButton color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
       <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" @click="importOpen = true" />
     </div>
 
@@ -174,6 +179,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
     </UCard>
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
+    <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
     <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :start="start" @done="lineDone" />
   </div>
 </template>

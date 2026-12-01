@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { bankAccounts, bankImports, bankMatches, bankRules, bankTransactions, journalEntries, journalLines, ledgerAccounts } from '../db/schema'
-import { parseBankFile } from '#shared/bank'
-import { TRUST_ONLY_ACCOUNTS, ledgerFail, postEntry, reverseEntry } from './ledger'
+import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, journalEntries, journalLines, ledgerAccounts, users } from '../db/schema'
+import { parseBankFile, type BankReconcileView, type ReconcileItem } from '#shared/bank'
+import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -272,4 +272,86 @@ export async function listRules(db: Db | Tx) {
     .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, bankRules.accountId))
     .leftJoin(bankAccounts, eq(bankAccounts.id, bankRules.bankAccountId))
     .orderBy(asc(bankRules.contains))
+}
+
+/**
+ * Checks a bank account against its statement. Because the bank's own lines
+ * are brought in, nothing needs ticking: the statement should equal the books,
+ * less what the books hold that had not reached the bank by that date, plus
+ * what the bank shows that the books did not yet hold. For the card, the
+ * statement and books figures are the amount owed.
+ */
+export async function reconcileBank(db: Db | Tx, bankAccountId: string, input: { date: string, balanceCents: number }): Promise<BankReconcileView> {
+  const [account] = await db.select().from(bankAccounts).where(eq(bankAccounts.id, bankAccountId)).limit(1)
+  if (!account) throw ledgerFail(404, 'Bank account not found')
+  if (input.date > firmToday()) throw ledgerFail(400, 'The statement date cannot be in the future.')
+  const D = input.date
+  // +1 for checking, where a positive balance is money in the bank; -1 for the card, where it is money owed.
+  const sign = account.kind === 'credit_card' ? -1 : 1
+  const lines = [...await db.execute<{ date: string, memo: string, amount: string, reverses: string | null, reversed_on: string | null, opening: boolean, cleared_on: string | null }>(sql`
+    select e.date::text as date, e.memo, (l.debit_cents - l.credit_cents)::text as amount, e.reverses_id::text as reverses,
+      (select r.date::text from journal_entries r where r.reverses_id = e.id limit 1) as reversed_on,
+      exists (select 1 from journal_lines o join ledger_accounts oa on oa.id = o.account_id where o.entry_id = e.id and oa.system_key = 'opening_balances') as opening,
+      coalesce(
+        (select bt.posted_on::text from bank_matches m join bank_transactions bt on bt.id = m.bank_transaction_id where m.journal_line_id = l.id limit 1),
+        (select bt.posted_on::text from bank_transactions bt where bt.journal_entry_id = e.id and bt.bank_account_id = ${account.id} limit 1)
+      ) as cleared_on
+    from journal_lines l join journal_entries e on e.id = l.entry_id
+    where l.account_id = ${account.ledgerAccountId}
+    order by e.date, e.created_at`)].map(r => ({ ...r, amount: Number(r.amount) }))
+  const books = lines.filter(l => l.date <= D).reduce((n, l) => n + l.amount, 0)
+  const items: ReconcileItem[] = []
+  for (const l of lines) {
+    if (l.opening || l.reverses) continue
+    if (l.date <= D && !(l.reversed_on && l.reversed_on <= D) && (!l.cleared_on || l.cleared_on > D)) {
+      items.push({ date: l.date, label: l.memo, amountCents: l.amount, kind: 'books_only' })
+    }
+    else if (l.date > D && l.cleared_on && l.cleared_on <= D && !l.reversed_on) {
+      items.push({ date: l.cleared_on, label: l.memo, amountCents: l.amount, kind: 'bank_only' })
+    }
+  }
+  const waiting = await db.select().from(bankTransactions)
+    .where(and(eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.status, ['new', 'ignored']), sql`${bankTransactions.postedOn} <= ${D}`))
+    .orderBy(asc(bankTransactions.postedOn))
+  for (const t of waiting) {
+    items.push({ date: t.postedOn, label: t.status === 'ignored' ? `${t.description} (left out of the books)` : `${t.description} (waiting for review)`, amountCents: t.amountCents, kind: 'bank_only' })
+  }
+  const booksOnly = items.filter(i => i.kind === 'books_only').reduce((n, i) => n + i.amountCents, 0)
+  const bankOnly = items.filter(i => i.kind === 'bank_only').reduce((n, i) => n + i.amountCents, 0)
+  const expectedCents = sign * (books - booksOnly + bankOnly)
+  return {
+    date: D,
+    kind: account.kind,
+    statementCents: input.balanceCents,
+    booksCents: sign * books,
+    expectedCents,
+    differenceCents: input.balanceCents - expectedCents,
+    agrees: input.balanceCents === expectedCents,
+    items: items.sort((a, b) => a.date.localeCompare(b.date)),
+    toReview: waiting.filter(t => t.status === 'new').length
+  }
+}
+
+/** Saves a reconciliation as a fixed record. Only one that agrees can be saved. */
+export async function completeBankReconciliation(tx: Tx, bankAccountId: string, input: { date: string, balanceCents: number }, userId: string | null) {
+  const view = await reconcileBank(tx, bankAccountId, input)
+  if (!view.agrees) throw ledgerFail(409, 'The statement and the books do not agree yet, so this cannot be recorded.')
+  const [row] = await tx.insert(bankReconciliations).values({
+    bankAccountId, statementDate: input.date, statementBalanceCents: input.balanceCents, result: view, completedBy: userId
+  }).returning()
+  return row!
+}
+
+export async function listBankReconciliations(db: Db | Tx, bankAccountId: string) {
+  return await db.select({
+    id: bankReconciliations.id,
+    statementDate: bankReconciliations.statementDate,
+    statementBalanceCents: bankReconciliations.statementBalanceCents,
+    completedAt: bankReconciliations.completedAt,
+    by: users.name
+  }).from(bankReconciliations)
+    .leftJoin(users, eq(users.id, bankReconciliations.completedBy))
+    .where(eq(bankReconciliations.bankAccountId, bankAccountId))
+    .orderBy(desc(bankReconciliations.statementDate), desc(bankReconciliations.completedAt))
+    .limit(36)
 }
