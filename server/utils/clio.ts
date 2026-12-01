@@ -59,9 +59,13 @@ export async function clioToken(secrets: ClioSecrets, grant: { code: string } | 
   }
 }
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
 /**
  * Calls the Clio API as the connected user, refreshing the access token first
- * when it has run out. `path` is relative to /api/v4, e.g. "/users/who_am_i.json".
+ * when it has run out. `path` is relative to /api/v4, e.g. "/users/who_am_i.json",
+ * or a full address Clio handed back for the next page of a list. When Clio
+ * says to slow down, waits as long as it asks and tries again.
  */
 export async function clioFetch<T>(path: string, query: Record<string, string | number> = {}): Promise<T> {
   let { secrets } = await loadClio()
@@ -73,10 +77,28 @@ export async function clioFetch<T>(path: string, query: Record<string, string | 
     await saveClio(secrets)
   }
 
-  const url = new URL(`${clioSettings().baseUrl}/api/v4${path}`)
+  const { baseUrl } = clioSettings()
+  const url = new URL(/^https?:/.test(path) ? path : `${baseUrl}/api/v4${path}`)
+  // The token must only ever be sent to Clio itself, whatever a response points at.
+  if (url.origin !== new URL(baseUrl).origin) throw createError({ statusCode: 502, statusMessage: 'Clio pointed to an unexpected address' })
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v))
-  const res = await fetch(url, { headers: { authorization: `Bearer ${secrets.accessToken}` } })
-  if (res.status === 401) throw createError({ statusCode: 409, statusMessage: 'Clio no longer accepts this connection. Connect again.' })
-  if (!res.ok) throw createError({ statusCode: 502, statusMessage: `Clio returned an error (status ${res.status})` })
-  return await res.json() as T
+
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { headers: { authorization: `Bearer ${secrets.accessToken}` } })
+    if (res.status === 429 && attempt < 4) {
+      const wait = Number(res.headers.get('retry-after')) || 15
+      await sleep(Math.min(wait, 65) * 1000)
+      continue
+    }
+    if (res.status === 401) throw createError({ statusCode: 409, statusMessage: 'Clio no longer accepts this connection. Connect again.' })
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: { message?: string } } | null
+      throw createError({
+        statusCode: 502,
+        statusMessage: `Clio returned an error (status ${res.status})`,
+        data: { clioStatus: res.status, clioMessage: String(body?.error?.message ?? '').slice(0, 300) }
+      })
+    }
+    return await res.json() as T
+  }
 }

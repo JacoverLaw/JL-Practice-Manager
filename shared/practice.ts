@@ -70,7 +70,8 @@ const MatterFields = {
   tagIds: z.array(z.string().uuid()).max(50),
   parties: z.array(z.object({
     contactId: z.string().uuid(),
-    role: z.enum(MATTER_ROLES)
+    // Free text so roles copied from Clio survive an edit; the forms offer MATTER_ROLES.
+    role: z.string().trim().min(1).max(80)
   })).max(100)
 }
 
