@@ -160,6 +160,22 @@ function openPay() {
   payForm.amount = (balance.value / 100).toFixed(2)
   payForm.reference = ''
   paying.value = true
+  loadTrust()
+}
+// What the matter holds in trust, shown when paying from trust.
+const trustCents = ref<number | null>(null)
+async function loadTrust() {
+  trustCents.value = null
+  try {
+    trustCents.value = (await $fetch('/api/trust/transactions', { query: { matterId: inv.value.matterId, limit: 1 } })).balanceCents
+  }
+  catch {
+    // Without access to trust the payment form still works for other methods.
+  }
+}
+function payFromTrust() {
+  payForm.method = 'trust'
+  payForm.amount = (Math.min(balance.value, trustCents.value ?? 0) / 100).toFixed(2)
 }
 async function savePay() {
   const amountCents = parseDollars(payForm.amount)
@@ -481,6 +497,17 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
       <UModal v-model:open="paying" title="Record payment" :description="`Balance due ${formatCents(balance)}`">
         <template #body>
           <form class="space-y-4" @submit.prevent="savePay">
+            <UAlert
+              v-if="trustCents"
+              color="info"
+              variant="subtle"
+              icon="i-lucide-shield"
+              :title="`This matter holds ${formatCents(trustCents)} in trust.`"
+              :actions="payForm.method === 'trust' ? [] : [{ label: 'Pay from trust', color: 'neutral', variant: 'outline', onClick: payFromTrust }]"
+            />
+            <p v-if="payForm.method === 'trust'" class="text-sm text-muted">
+              {{ trustCents ? 'The amount moves from the matter\'s trust money to the operating account.' : 'This matter holds no money in trust.' }}
+            </p>
             <div class="grid grid-cols-2 gap-3">
               <UFormField label="Received on">
                 <UInput v-model="payForm.receivedOn" type="date" class="w-full" />

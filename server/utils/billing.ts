@@ -10,7 +10,7 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 const fail = (statusCode: number, statusMessage: string) => {
   // Outside the server (tests) there is no createError; a plain Error carries the same message.
   const make = (globalThis as any).createError as undefined | ((o: object) => Error)
-  return make ? make({ statusCode, statusMessage }) : Object.assign(new Error(statusMessage), { statusCode })
+  return make ? make({ statusCode, statusMessage }) : Object.assign(new Error(statusMessage), { statusCode, statusMessage })
 }
 
 /** First invoice number when none has been issued yet. */

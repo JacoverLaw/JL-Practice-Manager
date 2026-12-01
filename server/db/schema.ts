@@ -314,11 +314,94 @@ export const payments = pgTable('payments', {
   notes: text('notes'),
   /** The amount Clio showed as paid on a copied bill. Replaced when the bill is imported again. */
   fromClio: boolean('from_clio').notNull().default(false),
+  /** The trust withdrawal that paid this, when the money came from the client's trust funds. */
+  trustTransactionId: uuid('trust_transaction_id').references((): AnyPgColumn => trustTransactions.id),
+  /** The entry in the books for this receipt. Amounts copied from Clio have none. */
+  journalEntryId: uuid('journal_entry_id').references((): AnyPgColumn => journalEntries.id),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
   index('payments_invoice_idx').on(t.invoiceId),
   check('payments_amount_positive', sql`${t.amountCents} > 0`)
+])
+
+export const accountType = pgEnum('account_type', ['asset', 'liability', 'equity', 'income', 'expense'])
+
+/**
+ * The chart of accounts. Accounts the app posts to by itself carry a
+ * `systemKey` ('operating_bank', 'trust_bank', 'client_trust_funds',
+ * 'fee_income') and cannot be removed.
+ */
+export const ledgerAccounts = pgTable('ledger_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  type: accountType('type').notNull(),
+  systemKey: text('system_key').unique(),
+  archived: boolean('archived').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/**
+ * One balanced entry in the books. Entries are never edited or deleted: a
+ * mistake is undone by a second entry that reverses the first (`reversesId`).
+ * The database refuses an entry whose debits and credits differ.
+ */
+export const journalEntries = pgTable('journal_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  date: date('date').notNull(),
+  memo: text('memo').notNull().default(''),
+  /** What made the entry: 'trust' | 'payment' | 'manual'. */
+  source: text('source').notNull(),
+  reversesId: uuid('reverses_id').references((): AnyPgColumn => journalEntries.id).unique(),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('journal_entries_date_idx').on(t.date)])
+
+export const journalLines = pgTable('journal_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  entryId: uuid('entry_id').notNull().references(() => journalEntries.id),
+  accountId: uuid('account_id').notNull().references(() => ledgerAccounts.id),
+  debitCents: bigint('debit_cents', { mode: 'number' }).notNull().default(0),
+  creditCents: bigint('credit_cents', { mode: 'number' }).notNull().default(0),
+  matterId: uuid('matter_id').references(() => matters.id),
+  clientId: uuid('client_id').references(() => contacts.id)
+}, t => [
+  index('journal_lines_entry_idx').on(t.entryId),
+  index('journal_lines_account_idx').on(t.accountId),
+  check('journal_lines_one_side', sql`(${t.debitCents} > 0 and ${t.creditCents} = 0) or (${t.creditCents} > 0 and ${t.debitCents} = 0)`)
+])
+
+export const trustKind = pgEnum('trust_kind', ['deposit', 'disbursement', 'invoice_payment', 'reversal'])
+
+/**
+ * Money moving in or out of the trust (IOLTA) account for one client matter.
+ * `amountCents` is positive for money in and negative for money out. Rows are
+ * never edited or deleted; a mistake is undone by a 'reversal' row. The
+ * database refuses any row that would take a matter's balance below zero on
+ * any day.
+ */
+export const trustTransactions = pgTable('trust_transactions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id),
+  clientId: uuid('client_id').notNull().references(() => contacts.id),
+  kind: trustKind('kind').notNull(),
+  date: date('date').notNull(),
+  amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+  /** Who paid the money in, or who it was paid out to. */
+  party: text('party').notNull().default(''),
+  method: text('method'),
+  reference: text('reference'),
+  memo: text('memo').notNull().default(''),
+  invoiceId: uuid('invoice_id').references(() => invoices.id),
+  reversesId: uuid('reverses_id').references((): AnyPgColumn => trustTransactions.id).unique(),
+  journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('trust_transactions_matter_idx').on(t.matterId, t.date),
+  index('trust_transactions_client_idx').on(t.clientId),
+  check('trust_transactions_sign', sql`${t.amountCents} <> 0 and (${t.kind} = 'reversal' or (${t.kind} = 'deposit') = (${t.amountCents} > 0))`)
 ])
 
 /**

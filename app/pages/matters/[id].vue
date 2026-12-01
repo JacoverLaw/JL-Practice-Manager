@@ -207,6 +207,15 @@ function removeParty(p: { contactId: string, role: string }) {
             <TimeExpensePanel :matter-id="matter.id" />
           </UCard>
 
+          <UCard id="trust">
+            <template #header>
+              <h2 class="font-semibold">
+                Trust
+              </h2>
+            </template>
+            <TrustLedger :matter-id="matter.id" />
+          </UCard>
+
           <UCard>
             <template #header>
               <div class="flex items-center justify-between gap-3">
