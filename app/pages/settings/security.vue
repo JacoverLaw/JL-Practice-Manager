@@ -38,6 +38,30 @@ async function confirm() {
     busy.value = false
   }
 }
+
+const pw = reactive({ current: '', next: '', again: '' })
+const pwBusy = ref(false)
+const pwError = ref('')
+
+async function changePassword() {
+  pwError.value = ''
+  if (pw.next !== pw.again) {
+    pwError.value = 'The two new passwords do not match'
+    return
+  }
+  pwBusy.value = true
+  try {
+    await $fetch('/api/auth/password', { method: 'POST', body: { current: pw.current, next: pw.next } })
+    Object.assign(pw, { current: '', next: '', again: '' })
+    toast.add({ title: 'Password changed', color: 'success' })
+  }
+  catch (e: any) {
+    pwError.value = e?.data?.data?.issues?.[0]?.message || e?.data?.statusMessage || 'Could not change the password'
+  }
+  finally {
+    pwBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -81,6 +105,27 @@ async function confirm() {
         </form>
 
         <UAlert v-if="error" color="error" variant="subtle" :title="error" class="mt-4" />
+      </UCard>
+
+      <UCard class="max-w-xl">
+        <template #header>
+          <h2 class="font-semibold">
+            Password
+          </h2>
+        </template>
+        <form class="space-y-4" @submit.prevent="changePassword">
+          <UFormField label="Current password">
+            <UInput v-model="pw.current" type="password" autocomplete="current-password" required class="w-full" />
+          </UFormField>
+          <UFormField label="New password" hint="At least 12 characters">
+            <UInput v-model="pw.next" type="password" autocomplete="new-password" required minlength="12" class="w-full" />
+          </UFormField>
+          <UFormField label="New password again">
+            <UInput v-model="pw.again" type="password" autocomplete="new-password" required class="w-full" />
+          </UFormField>
+          <UAlert v-if="pwError" color="error" variant="subtle" :title="pwError" />
+          <UButton type="submit" label="Change password" :loading="pwBusy" />
+        </form>
       </UCard>
     </template>
   </UDashboardPanel>

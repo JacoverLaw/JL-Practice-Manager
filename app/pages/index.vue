@@ -19,7 +19,7 @@ const upcoming = computed(() => nav.value.filter(e => e.phase))
             Welcome, {{ user?.name }}
           </h1>
           <p class="text-muted">
-            The foundation is in place. Modules appear here as each phase ships.
+            Matters and contacts are live. More modules appear here as each phase ships.
           </p>
         </div>
 
@@ -32,6 +32,12 @@ const upcoming = computed(() => nav.value.filter(e => e.phase))
           description="Add an authenticator app before any client or financial data is stored here."
           :actions="[{ label: 'Set up', to: '/settings/security' }]"
         />
+
+        <div class="flex gap-2">
+          <UButton icon="i-lucide-plus" label="New matter" to="/matters/new" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-briefcase" label="Matters" to="/matters" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-users" label="Contacts" to="/contacts" />
+        </div>
 
         <UCard>
           <template #header>

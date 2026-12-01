@@ -1,4 +1,5 @@
-import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, index } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, index, integer, date, primaryKey, type AnyPgColumn } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -38,3 +39,105 @@ export const auditLog = pgTable('audit_log', {
 
 export type User = typeof users.$inferSelect
 export type AuditEntry = typeof auditLog.$inferSelect
+
+// ── Practice: contacts and matters ─────────────────────────────────────────
+
+export const contactType = pgEnum('contact_type', ['person', 'company'])
+export const billingMode = pgEnum('billing_mode', ['hourly', 'flat_fee', 'mixed'])
+
+export const contacts = pgTable('contacts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  type: contactType('type').notNull(),
+  firstName: text('first_name'),
+  lastName: text('last_name'),
+  companyName: text('company_name'),
+  /** "First Last" for a person, the company name for a company. Kept for search. */
+  displayName: text('display_name').notNull(),
+  /** For a person: the company they belong to, if it is also a contact. */
+  companyId: uuid('company_id').references((): AnyPgColumn => contacts.id, { onDelete: 'set null' }),
+  jobTitle: text('job_title'),
+  email: text('email'),
+  phone: text('phone'),
+  address: text('address'),
+  notes: text('notes'),
+  archived: boolean('archived').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('contacts_display_name_trgm').using('gin', sql`${t.displayName} gin_trgm_ops`)
+])
+
+export const matterStatuses = pgTable('matter_statuses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull().unique(),
+  color: text('color').notNull().default('neutral'),
+  /** Closed statuses drop the matter out of default lists. */
+  isClosed: boolean('is_closed').notNull().default(false),
+  sort: integer('sort').notNull().default(0)
+})
+
+export const tags = pgTable('tags', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull().unique(),
+  color: text('color').notNull().default('neutral')
+})
+
+export const matters = pgTable('matters', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** Human-readable number, YYYY-NNNN, assigned on creation and never reused. */
+  number: text('number').notNull().unique(),
+  title: text('title').notNull(),
+  clientId: uuid('client_id').notNull().references(() => contacts.id),
+  statusId: uuid('status_id').notNull().references(() => matterStatuses.id),
+  practiceArea: text('practice_area'),
+  description: text('description'),
+  billingMode: billingMode('billing_mode').notNull().default('hourly'),
+  /** Money is stored as whole cents. */
+  hourlyRateCents: integer('hourly_rate_cents'),
+  flatFeeCents: integer('flat_fee_cents'),
+  responsibleUserId: uuid('responsible_user_id').references(() => users.id),
+  openedOn: date('opened_on').notNull(),
+  closedOn: date('closed_on'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('matters_client_idx').on(t.clientId),
+  index('matters_title_trgm').using('gin', sql`${t.title} gin_trgm_ops`)
+])
+
+/** One row per year; hands out the next matter number inside a transaction. */
+export const matterCounters = pgTable('matter_counters', {
+  year: integer('year').primaryKey(),
+  last: integer('last').notNull()
+})
+
+export const matterTags = pgTable('matter_tags', {
+  matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),
+  tagId: uuid('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' })
+}, t => [primaryKey({ columns: [t.matterId, t.tagId] })])
+
+/** People and companies connected to a matter other than as its client. */
+export const matterContacts = pgTable('matter_contacts', {
+  matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').notNull().references(() => contacts.id),
+  role: text('role').notNull()
+}, t => [
+  primaryKey({ columns: [t.matterId, t.contactId, t.role] }),
+  index('matter_contacts_contact_idx').on(t.contactId)
+])
+
+/** The conflict search run when a matter was opened, kept as a permanent record. */
+export const conflictChecks = pgTable('conflict_checks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'cascade' }),
+  terms: jsonb('terms').$type<string[]>().notNull(),
+  /** Snapshot of what the search returned at the time. */
+  results: jsonb('results').notNull(),
+  matchCount: integer('match_count').notNull(),
+  notes: text('notes'),
+  performedBy: uuid('performed_by').references(() => users.id),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow()
+})
+
+export type Contact = typeof contacts.$inferSelect
+export type Matter = typeof matters.$inferSelect

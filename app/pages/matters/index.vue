@@ -1,0 +1,106 @@
+<script setup lang="ts">
+import { watchDebounced } from '@vueuse/core'
+import type { TableColumn } from '@nuxt/ui'
+
+definePageMeta({ area: 'practice' })
+
+interface Row {
+  id: string
+  number: string
+  title: string
+  clientId: string
+  clientName: string
+  status: string
+  statusColor: string
+  practiceArea: string | null
+  billingMode: 'hourly' | 'flat_fee' | 'mixed'
+  openedOn: string
+  tags: { id: string, name: string, color: string }[]
+}
+
+const { data: options } = await useFetch('/api/practice/options')
+
+const q = ref('')
+const scope = ref<'open' | 'closed' | 'all'>('open')
+const statusId = ref<string>('any')
+const tagId = ref<string>('any')
+const query = computed(() => ({
+  q: q.value || undefined,
+  scope: statusId.value === 'any' ? scope.value : 'all',
+  statusId: statusId.value === 'any' ? undefined : statusId.value,
+  tagId: tagId.value === 'any' ? undefined : tagId.value
+}))
+const { data, status, refresh } = await useFetch<{ rows: Row[] }>('/api/matters', { query, watch: false })
+watchDebounced(query, () => refresh(), { debounce: 200 })
+
+const statusItems = computed(() => [{ label: 'Any status', value: 'any' }, ...(options.value?.statuses ?? []).map(s => ({ label: s.name, value: s.id }))])
+const tagItems = computed(() => [{ label: 'Any tag', value: 'any' }, ...(options.value?.tags ?? []).map(t => ({ label: t.name, value: t.id }))])
+
+const BILLING = { hourly: 'Hourly', flat_fee: 'Flat fee', mixed: 'Mixed' }
+const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
+const columns: TableColumn<Row>[] = [
+  { accessorKey: 'number', header: 'Number' },
+  { accessorKey: 'title', header: 'Matter' },
+  { accessorKey: 'clientName', header: 'Client' },
+  { accessorKey: 'status', header: 'Status' },
+  { accessorKey: 'billingMode', header: 'Billing', cell: ({ row }) => BILLING[row.original.billingMode] },
+  { accessorKey: 'openedOn', header: 'Opened', cell: ({ row }) => date.format(new Date(row.original.openedOn)) }
+]
+</script>
+
+<template>
+  <UDashboardPanel>
+    <template #header>
+      <UDashboardNavbar title="Matters">
+        <template #right>
+          <UButton icon="i-lucide-plus" label="New matter" to="/matters/new" />
+        </template>
+      </UDashboardNavbar>
+      <UDashboardToolbar>
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by title, number or client" class="w-72" />
+        <UTabs
+          v-model="scope"
+          :items="[{ label: 'Open', value: 'open' }, { label: 'Closed', value: 'closed' }, { label: 'All', value: 'all' }]"
+          :content="false"
+          size="xs"
+          :class="{ 'opacity-50 pointer-events-none': statusId !== 'any' }"
+        />
+        <USelect v-model="statusId" :items="statusItems" class="w-40" />
+        <USelect v-model="tagId" :items="tagItems" class="w-40" />
+        <span class="ml-auto text-sm text-muted">{{ data?.rows.length ?? 0 }} shown</span>
+      </UDashboardToolbar>
+    </template>
+
+    <template #body>
+      <UTable
+        :data="data?.rows ?? []"
+        :columns="columns"
+        :loading="status === 'pending'"
+        class="border border-default rounded-lg"
+        :ui="{ tr: 'cursor-pointer' }"
+        @select="(_e, row) => navigateTo(`/matters/${row.original.id}`)"
+      >
+        <template #number-cell="{ row }">
+          <span class="font-mono text-sm">{{ row.original.number }}</span>
+        </template>
+        <template #title-cell="{ row }">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="font-medium text-highlighted truncate">{{ row.original.title }}</span>
+            <UBadge v-for="t in row.original.tags" :key="t.id" :color="(t.color as any)" variant="subtle" size="sm" :label="t.name" />
+          </div>
+          <div v-if="row.original.practiceArea" class="text-xs text-muted">
+            {{ row.original.practiceArea }}
+          </div>
+        </template>
+        <template #status-cell="{ row }">
+          <UBadge :color="(row.original.statusColor as any)" variant="subtle" :label="row.original.status" />
+        </template>
+        <template #empty>
+          <div class="py-10 text-center text-muted">
+            {{ q || statusId !== 'any' || tagId !== 'any' || scope !== 'open' ? 'No matters match these filters.' : 'No open matters. Open your first one with New matter.' }}
+          </div>
+        </template>
+      </UTable>
+    </template>
+  </UDashboardPanel>
+</template>
