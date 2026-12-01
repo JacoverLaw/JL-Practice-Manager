@@ -6,7 +6,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, expenses, matterContacts, matters, timeEntries, users } from '../server/db/schema'
+import { contacts, expenses, invoiceLines, invoices, matterContacts, matters, timeEntries, users } from '../server/db/schema'
+import { createDraft, issueInvoice } from '../server/utils/billing'
 import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
 
 describe('reading a Clio contact', () => {
@@ -181,7 +182,7 @@ suite('importing from Clio', () => {
     }
     const plan = await planImport(db, withWork)
     expect(plan.summary.time).toEqual({ inClio: 6, create: 3, update: 0, unchanged: 0, skip: 3, addHours: 2.1, addUnbilledHours: 0.5, addUnbilledCents: 22500 })
-    expect(plan.summary.expenses).toEqual({ inClio: 3, create: 2, update: 0, unchanged: 0, skip: 1, addCents: 36825, addUnbilledCents: 1825 })
+    expect(plan.summary.expenses).toEqual({ inClio: 3, create: 2, update: 0, unchanged: 0, skip: 1, addCents: 36825, addUnbilledCents: 1825, fromTime: 0 })
     expect(plan.summary.timekeepers).toBe(2)
     expect(plan.summary.problems.filter(p => p.kind === 'time').map(p => p.reason)).toEqual([
       'It is a flat fee with no time recorded. Flat fees come across with bills.', 'It is not on a matter in Clio.', 'Its matter is not being copied.'
@@ -213,5 +214,53 @@ suite('importing from Clio', () => {
     const [t902] = await db.select().from(timeEntries).where(eq(timeEntries.clioId, 902))
     expect(t902!.billedInClio).toBe(true)
     expect(await db.$count(timeEntries)).toBe(3)
+  })
+  it('treats every kind of Clio cost as an expense, and moves ones an earlier import filed as time', async () => {
+    const [user] = await db.select().from(users).limit(1)
+    const [m501] = await db.select().from(matters).where(eq(matters.clioId, 501))
+    const [m502] = await db.select().from(matters).where(eq(matters.clioId, 502))
+    await db.update(matters).set({ billingMode: 'hourly' }).where(eq(matters.id, m501!.id))
+    // What the earlier import left behind: costs sitting among the time entries.
+    const wrong = { userId: user!.id, minutes: 60, description: 'USPTO fee', billable: true }
+    await db.insert(timeEntries).values([
+      { ...wrong, matterId: m501!.id, workedOn: '2026-02-01', rateCents: 35000, clioId: 931 },
+      { ...wrong, matterId: m501!.id, workedOn: '2026-02-02', rateCents: 2500, clioId: 932 },
+      { ...wrong, matterId: m502!.id, workedOn: '2026-02-03', rateCents: 10000, clioId: 933 }
+    ])
+    const draft = await db.transaction(tx => createDraft(tx, { matterId: m501!.id }, user!.id))
+    const other = await db.transaction(tx => createDraft(tx, { matterId: m502!.id }, user!.id))
+    const issued = await db.transaction(tx => issueInvoice(tx, other.id, '2026-02-10'))
+    const before = draft.totalCents
+    const issuedLines = (await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, issued.id))).length
+
+    const T = '2026-01-05T10:00:00Z'
+    const cost = { quantity: 1, quantity_in_hours: 1, updated_at: T, billed: false }
+    const data: ClioData = {
+      ...clio,
+      activities: [
+        { ...cost, id: 931, type: 'HardCostEntry', date: '2026-02-01', price: 350, total: 350, note: 'USPTO fee', matter: { id: 501 } },
+        { ...cost, id: 932, type: 'SoftCostEntry', date: '2026-02-02', price: 25, total: 25, note: 'Copies', matter: { id: 501 } },
+        { ...cost, id: 933, type: 'HardCostEntry', date: '2026-02-03', price: 100, total: 100, note: 'On an issued invoice', matter: { id: 502 } },
+        { ...cost, id: 934, type: 'HardCostEntry', date: '2026-02-04', price: 60, total: 60, note: 'New cost', matter: { id: 501 } }
+      ]
+    }
+    const plan = await planImport(db, data)
+    expect(plan.summary.time.inClio).toBe(0)
+    expect(plan.summary.expenses).toMatchObject({ inClio: 4, create: 3, skip: 1, fromTime: 2, addCents: 43500 })
+    expect(plan.summary.problems.find(p => p.kind === 'expense')!.reason).toMatch(/issued invoice/)
+
+    await db.transaction(tx => applyImport(tx, plan, user!.id))
+    const moved = await db.select().from(expenses).where(eq(expenses.matterId, m501!.id)).orderBy(expenses.clioId)
+    expect(moved.filter(e => [931, 932, 934].includes(e.clioId!)).map(e => [e.clioId, e.amountCents, e.kind])).toEqual([[931, 35000, 'hard'], [932, 2500, 'soft'], [934, 6000, 'hard']])
+    expect(await db.select().from(timeEntries).where(eq(timeEntries.clioId, 931))).toEqual([])
+    expect(await db.select().from(timeEntries).where(eq(timeEntries.clioId, 932))).toEqual([])
+    // The draft lost the two mistaken lines; the issued invoice is untouched.
+    const [draftNow] = await db.select().from(invoices).where(eq(invoices.id, draft.id))
+    expect(draftNow!.totalCents).toBe(before - 35000 - 2500)
+    expect(await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, issued.id))).toHaveLength(issuedLines)
+    expect(await db.select().from(timeEntries).where(eq(timeEntries.clioId, 933))).toHaveLength(1)
+
+    const again = await planImport(db, data)
+    expect(again.summary.expenses).toMatchObject({ create: 0, unchanged: 3, fromTime: 0 })
   })
 })

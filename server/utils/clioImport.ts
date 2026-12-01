@@ -1,5 +1,6 @@
-import { eq, isNotNull, sql } from 'drizzle-orm'
-import { contacts, expenses, matterContacts, matterStatuses, matters, timeEntries } from '../db/schema'
+import { eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { contacts, expenses, invoiceLines, invoices, matterContacts, matterStatuses, matters, timeEntries } from '../db/schema'
+import { recalcInvoice } from './billing'
 import { contactDisplayName } from '#shared/practice'
 
 /**
@@ -52,6 +53,7 @@ export interface ClioRelationship {
 /** A time entry or an expense; Clio keeps both in one list. */
 export interface ClioActivity {
   id: number
+  /** TimeEntry, or one of the cost kinds: ExpenseEntry, HardCostEntry, SoftCostEntry. */
   type?: string | null
   date?: string | null
   /** Seconds, for time entries. */
@@ -233,17 +235,20 @@ interface ExpenseStep {
   amountCents: number
   description: string
   category: string | null
+  kind: 'hard' | 'soft'
   billable: boolean
   vendorClioId: number | null
   billedInClio: boolean
   clioUpdatedAt: Date | null
+  /** A time entry an earlier import made from this expense by mistake; it is removed. */
+  replacesTimeId?: string
 }
 
 interface EntryCounts { inClio: number, create: number, update: number, unchanged: number, skip: number }
 
 export interface ImportSummary {
   time: EntryCounts & { addHours: number, addUnbilledHours: number, addUnbilledCents: number }
-  expenses: EntryCounts & { addCents: number, addUnbilledCents: number }
+  expenses: EntryCounts & { addCents: number, addUnbilledCents: number, /** Expenses an earlier import filed as time, now moved. */ fromTime?: number }
   /** How many different Clio users the time belongs to; all of it is filed under the person importing. */
   timekeepers: number
   contacts: { inClio: number, create: number, link: number, update: number, unchanged: number, skip: number }
@@ -430,7 +435,8 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
     const n = typeof v === 'string' ? Number(v) : typeof v === 'number' ? v : NaN
     return Number.isFinite(n) ? Math.round(n * 100) : null
   }
-  const existingTime = new Map((await db.select({ id: timeEntries.id, clioId: timeEntries.clioId, clioUpdatedAt: timeEntries.clioUpdatedAt }).from(timeEntries).where(isNotNull(timeEntries.clioId))).map(e => [e.clioId!, e]))
+  const existingTime = new Map((await db.select({ id: timeEntries.id, clioId: timeEntries.clioId, clioUpdatedAt: timeEntries.clioUpdatedAt, invoiceStatus: invoices.status })
+    .from(timeEntries).leftJoin(invoices, eq(invoices.id, timeEntries.invoiceId)).where(isNotNull(timeEntries.clioId))).map(e => [e.clioId!, e]))
   const existingExpenses = new Map((await db.select({ id: expenses.id, clioId: expenses.clioId, clioUpdatedAt: expenses.clioUpdatedAt }).from(expenses).where(isNotNull(expenses.clioId))).map(e => [e.clioId!, e]))
   const timeSteps: TimeStep[] = []
   const expenseSteps: ExpenseStep[] = []
@@ -438,7 +444,10 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   let timeInClio = 0
   let expensesInClio = 0
   for (const a of data.activities ?? []) {
-    const isExpense = String(a.type ?? '').toLowerCase().startsWith('expense')
+    // Clio has one kind of time entry and several kinds of cost (ExpenseEntry, HardCostEntry,
+    // SoftCostEntry), so anything that is not time is an expense.
+    const type = String(a.type ?? '').toLowerCase()
+    const isExpense = type !== '' && !type.startsWith('time')
     const kind = isExpense ? 'expense' as const : 'time' as const
     if (isExpense) expensesInClio++
     else timeInClio++
@@ -458,6 +467,11 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       const amountCents = cents(a.total) ?? cents(a.price)
       if (!amountCents || amountCents <= 0) { skip('It has no amount.'); continue }
       const linked = existingExpenses.get(a.id)
+      const misfiled = existingTime.get(a.id)
+      if (misfiled && (misfiled.invoiceStatus === 'issued' || misfiled.invoiceStatus === 'paid')) {
+        skip('An earlier import filed it as time and it is on an issued invoice. Void that invoice, then import again.')
+        continue
+      }
       expenseSteps.push({
         clioId: a.id,
         action: !linked ? 'create' : isNewer(clioUpdatedAt, linked.clioUpdatedAt) ? 'update' : 'unchanged',
@@ -467,10 +481,12 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
         amountCents,
         description,
         category: clean(a.expense_category?.name),
+        kind: type.startsWith('soft') ? 'soft' : 'hard',
         billable,
         vendorClioId: a.vendor?.id && known.has(a.vendor.id) ? a.vendor.id : null,
         billedInClio,
-        clioUpdatedAt
+        clioUpdatedAt,
+        replacesTimeId: misfiled?.id
       })
       continue
     }
@@ -521,7 +537,8 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       unchanged: count(expenseSteps, 'unchanged'),
       skip: problems.filter(p => p.kind === 'expense').length,
       addCents: sum(newExpenses, s => s.amountCents),
-      addUnbilledCents: sum(newExpenses.filter(unbilled), s => s.amountCents)
+      addUnbilledCents: sum(newExpenses.filter(unbilled), s => s.amountCents),
+      fromTime: expenseSteps.filter(s => s.replacesTimeId).length
     },
     timekeepers: timekeepers.size,
     contacts: {
@@ -670,12 +687,21 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     await tx.update(timeEntries).set({ ...timeRow(s), updatedAt: now }).where(eq(timeEntries.id, s.existingId!))
   }
 
+  // Expenses that an earlier import filed as time: take the time entries away, off any draft invoice too.
+  const misfiled = plan.expenses.map(s => s.replacesTimeId).filter((id): id is string => !!id)
+  for (const ids of chunks(misfiled)) {
+    const lines = await tx.delete(invoiceLines).where(inArray(invoiceLines.timeEntryId, ids)).returning({ invoiceId: invoiceLines.invoiceId })
+    await tx.delete(timeEntries).where(inArray(timeEntries.id, ids))
+    for (const invoiceId of new Set(lines.map(l => l.invoiceId))) await recalcInvoice(tx, invoiceId)
+  }
+
   const expenseRow = (s: ImportPlan['expenses'][number]) => ({
     matterId: matterId.get(s.matterClioId)!,
     incurredOn: s.incurredOn,
     amountCents: s.amountCents,
     description: s.description,
     category: s.category,
+    kind: s.kind,
     billable: s.billable,
     vendorId: s.vendorClioId ? contactId.get(s.vendorClioId) ?? null : null,
     billedInClio: s.billedInClio,
