@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { EMAIL_KINDS, MERGE_FIELDS, unknownFields, type EmailKind, type EmailSettings } from '#shared/invoiceSettings'
+import { TEMPLATE_KINDS, MERGE_FIELDS, unknownFields, type TemplateKind, type EmailSettings } from '#shared/invoiceSettings'
 
 definePageMeta({ area: 'settings' })
 
@@ -66,15 +66,15 @@ async function sendTest() {
 
 // ── Templates ────────────────────────────────────────────────────────────
 type Template = NonNullable<typeof templates.value>[number]
-const byKind = computed(() => EMAIL_KINDS.map(k => ({ ...k, items: (templates.value ?? []).filter(t => t.kind === k.value) })))
+const byKind = computed(() => TEMPLATE_KINDS.map(k => ({ ...k, items: (templates.value ?? []).filter(t => t.kind === k.value) })))
 
 const editing = ref<{ id: string | null } | null>(null)
-const draft = reactive({ kind: 'invoice' as EmailKind, name: '', subject: '', body: '', isDefault: false })
+const draft = reactive({ kind: 'invoice' as TemplateKind, name: '', subject: '', body: '', isDefault: false })
 const bodyBox = ref<{ textareaRef?: HTMLTextAreaElement } | null>(null)
-function openTemplate(t: Template | null, kind: EmailKind = 'invoice') {
+function openTemplate(t: Template | null, kind: TemplateKind = 'invoice') {
   editing.value = { id: t?.id ?? null }
   Object.assign(draft, t
-    ? { kind: t.kind as EmailKind, name: t.name, subject: t.subject, body: t.body, isDefault: t.isDefault }
+    ? { kind: t.kind as TemplateKind, name: t.name, subject: t.subject, body: t.body, isDefault: t.isDefault }
     : { kind, name: '', subject: '', body: '', isDefault: false })
 }
 function insertField(key: string) {
@@ -251,7 +251,7 @@ async function deleteTemplate() {
           <form class="space-y-4" @submit.prevent="saveTemplate">
             <div class="grid sm:grid-cols-3 gap-4">
               <UFormField label="Used for">
-                <USelect v-model="draft.kind" :items="EMAIL_KINDS.map(k => ({ label: k.label, value: k.value }))" class="w-full" />
+                <USelect v-model="draft.kind" :items="TEMPLATE_KINDS.map(k => ({ label: k.label, value: k.value }))" class="w-full" />
               </UFormField>
               <UFormField label="Name" class="sm:col-span-2" hint="Only you see this">
                 <UInput v-model="draft.name" class="w-full" placeholder="Second notice" />

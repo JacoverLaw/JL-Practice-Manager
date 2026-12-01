@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ilike, isNotNull } from 'drizzle-orm'
 import { appSettings, contacts, emailLog, emailTemplates, matterContacts } from '../db/schema'
-import { DEFAULT_TEMPLATES, fillTemplate, parseAddresses, type EmailKind, type InvoiceSettings, type MergeValues } from '#shared/invoiceSettings'
+import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, fillTemplate, parseAddresses, type EmailKind, type InvoiceSettings, type MergeValues, type TemplateKind } from '#shared/invoiceSettings'
 import { formatCents, matterRef } from '#shared/practice'
 import { loadInvoice } from './billing'
 import type { PdfInvoice } from './invoicePdf'
@@ -33,10 +33,12 @@ export async function ensureTemplates(db: Db) {
   await db.transaction(async (tx) => {
     const inserted = await tx.insert(appSettings).values({ key: 'email_templates_seeded', value: true }).onConflictDoNothing().returning()
     if (inserted.length) await tx.insert(emailTemplates).values(DEFAULT_TEMPLATES)
+    const combined = await tx.insert(appSettings).values({ key: 'email_templates_seeded_statement', value: true }).onConflictDoNothing().returning()
+    if (combined.length) await tx.insert(emailTemplates).values(STATEMENT_TEMPLATE)
   })
 }
 
-export async function listTemplates(db: Db, kind?: EmailKind) {
+export async function listTemplates(db: Db, kind?: TemplateKind) {
   await ensureTemplates(db)
   return await db.select().from(emailTemplates)
     .where(kind ? eq(emailTemplates.kind, kind) : undefined)
@@ -46,6 +48,14 @@ export async function listTemplates(db: Db, kind?: EmailKind) {
 /** Only one template of a kind is the default. */
 export async function clearDefault(tx: Tx, kind: string) {
   await tx.update(emailTemplates).set({ isDefault: false }).where(and(eq(emailTemplates.kind, kind), eq(emailTemplates.isDefault, true)))
+}
+
+const shortDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' })
+/** One line of {{invoice_list}}. */
+export function invoiceListLine(d: Loaded): string {
+  const inv = d.invoice
+  const due = inv.dueOn ? `, due ${shortDay.format(new Date(`${inv.dueOn}T00:00:00Z`))}` : ''
+  return `Invoice ${inv.number ?? ''} (${d.matterTitle})${due}: ${formatCents(Math.max(0, inv.totalCents - inv.paidCents))}`
 }
 
 /** What each {{placeholder}} becomes for this invoice. */
@@ -65,6 +75,9 @@ export function mergeValues(d: Loaded, settings: InvoiceSettings, today: string)
     amount_paid: formatCents(inv.paidCents),
     balance_due: formatCents(Math.max(0, inv.totalCents - inv.paidCents)),
     days_overdue: String(overdue),
+    invoice_list: invoiceListLine(d),
+    invoice_count: '1',
+    total_due: formatCents(Math.max(0, inv.totalCents - inv.paidCents)),
     matter_title: d.matterTitle,
     matter_number: matterRef({ number: d.matterNumber, title: d.matterTitle, clientName: d.clientName }) ?? '',
     last_payment_amount: last ? formatCents(last.amountCents) : '',
@@ -116,6 +129,9 @@ export async function draftEmail(db: Db, invoiceId: string, kind: EmailKind, tem
 
 export interface SendOne {
   invoiceId: string
+  /** Other invoices the same message covers; each gets its own line in the record. */
+  moreInvoiceIds?: string[]
+  moreAttachments?: { filename: string, content: Buffer }[]
   kind: EmailKind
   templateName: string | null
   to: string[]
@@ -129,31 +145,32 @@ export interface SendOne {
 /** Sends one message and records it, whether it went or not. */
 export async function sendAndLog(db: Db, send: SendFn, m: SendOne) {
   let error: string | null = null
+  const files = [...(m.attachment ? [m.attachment] : []), ...(m.moreAttachments ?? [])]
   try {
     await send({
       to: m.to,
       cc: m.cc,
       subject: m.subject,
       text: m.body,
-      attachments: m.attachment ? [{ ...m.attachment, contentType: 'application/pdf' }] : undefined
+      attachments: files.length ? files.map(f => ({ ...f, contentType: 'application/pdf' })) : undefined
     })
   }
   catch (e) {
     error = mailError(e)
   }
-  const [row] = await db.insert(emailLog).values({
-    invoiceId: m.invoiceId,
+  const [row] = await db.insert(emailLog).values([m.invoiceId, ...(m.moreInvoiceIds ?? [])].map(invoiceId => ({
+    invoiceId,
     kind: m.kind,
     templateName: m.templateName,
     toAddresses: m.to.join(', '),
     ccAddresses: m.cc.length ? m.cc.join(', ') : null,
     subject: m.subject,
     body: m.body,
-    attachment: m.attachment?.filename ?? null,
+    attachment: files.map(f => f.filename).join(', ') || null,
     status: error ? 'failed' : 'sent',
     error,
     sentBy: m.userId
-  }).returning()
+  }))).returning()
   return row!
 }
 
