@@ -1,5 +1,6 @@
 # Runs the app and its database on the Mac Mini. See docs/DEPLOY.md.
-# Both services listen on this machine only; remote access is through Tailscale.
+# By default both services listen on this machine only. JLPM_BIND in deploy/.env
+# can open the app (never the database) to the local network.
 services:
   db:
     image: postgres:17
@@ -29,8 +30,9 @@ services:
       DATABASE_URL: postgres://jlpm:${POSTGRES_PASSWORD}@db:5432/jlpm
       NUXT_APP_SECRET: ${NUXT_APP_SECRET:?set NUXT_APP_SECRET in deploy/.env}
       NUXT_SECRETS_KEY: ${NUXT_SECRETS_KEY:?set NUXT_SECRETS_KEY in deploy/.env}
+      NUXT_SESSION_COOKIE_SECURE: ${JLPM_COOKIE_SECURE:-true}
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${JLPM_BIND:-127.0.0.1}:3000:3000"
 
 volumes:
   pgdata:

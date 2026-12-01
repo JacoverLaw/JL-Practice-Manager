@@ -12,7 +12,9 @@ export default defineNuxtConfig({
     secretsKey: '',
     session: {
       maxAge: 60 * 60 * 12,
-      cookie: { sameSite: 'lax', httpOnly: true }
+      // `secure` can be turned off with NUXT_SESSION_COOKIE_SECURE=false when the
+      // app is served over plain http on a trusted network. See docs/DEPLOY.md.
+      cookie: { sameSite: 'lax', httpOnly: true, secure: true }
     }
   },
   app: {
