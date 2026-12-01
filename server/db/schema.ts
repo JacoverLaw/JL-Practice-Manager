@@ -133,7 +133,7 @@ export const matters = pgTable('matters', {
   index('matters_title_trgm').using('gin', sql`${t.title} gin_trgm_ops`)
 ])
 
-/** One row per year; hands out the next matter number inside a transaction. */
+/** Hands out the next matter number inside a transaction. Only row 0 is used: numbers no longer restart each year. */
 export const matterCounters = pgTable('matter_counters', {
   year: integer('year').primaryKey(),
   last: integer('last').notNull()

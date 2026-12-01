@@ -8,7 +8,7 @@ import { sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { contacts, matterContacts, matterStatuses, matters } from '../server/db/schema'
-import { countMatches, nextMatterNumber, searchConflicts, templateValues } from '../server/utils/practice'
+import { countMatches, nextMatterNumber, reserveMatterNumbers, searchConflicts, templateValues } from '../server/utils/practice'
 import { ContactInput, MatterCreateInput, MatterTemplateInput, MatterUpdateInput, contactDisplayName, parseDollars } from '../shared/practice'
 
 describe('contact and matter input', () => {
@@ -98,27 +98,24 @@ suite('matter numbers and conflict search', () => {
     await db.$client.end()
   })
 
-  it('numbers matters in order within a year and restarts each year', async () => {
-    const got = await db.transaction(async tx => [
-      await nextMatterNumber(tx, 2026),
-      await nextMatterNumber(tx, 2026),
-      await nextMatterNumber(tx, 2027)
-    ])
-    expect(got).toEqual(['2026-0001', '2026-0002', '2027-0001'])
+  it('numbers matters 1, 2, 3 and can set several aside at once', async () => {
+    const got = await db.transaction(async tx => [await nextMatterNumber(tx), await nextMatterNumber(tx), ...await reserveMatterNumbers(tx, 3)])
+    expect(got).toEqual(['1', '2', '3', '4', '5'])
+    expect(await db.transaction(tx => reserveMatterNumbers(tx, 0))).toEqual([])
   })
 
   it('does not use up a number when the matter is rolled back', async () => {
     await expect(db.transaction(async (tx) => {
-      await nextMatterNumber(tx, 2026)
+      await nextMatterNumber(tx)
       throw new Error('abandon')
     })).rejects.toThrow('abandon')
-    expect(await db.transaction(tx => nextMatterNumber(tx, 2026))).toBe('2026-0003')
+    expect(await db.transaction(tx => nextMatterNumber(tx))).toBe('6')
   })
 
   it('never hands two simultaneous matters the same number', async () => {
-    const got = await Promise.all(Array.from({ length: 8 }, () => db.transaction(tx => nextMatterNumber(tx, 2030))))
+    const got = await Promise.all(Array.from({ length: 8 }, () => db.transaction(tx => nextMatterNumber(tx))))
     expect(new Set(got).size).toBe(8)
-    expect([...got].sort().at(-1)).toBe('2030-0008')
+    expect(Math.max(...got.map(Number))).toBe(14)
   })
 
   it('finds a near-miss spelling and shows how the contact is involved', async () => {

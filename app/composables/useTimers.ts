@@ -1,5 +1,5 @@
 import { formatClock } from '#shared/time'
-import { matterLabel, matterRef } from '#shared/practice'
+import { matterLabel } from '#shared/practice'
 
 export interface Timer {
   id: string
@@ -71,7 +71,7 @@ export function useMatterOptions() {
   async function load() {
     const res = await $fetch<{ rows: { id: string, number: string, title: string, clientId: string, clientName: string, statusClosed: boolean }[] }>('/api/matters', { query: { scope: 'all', limit: 2000 } })
     options.value = res.rows
-      .map(m => ({ id: m.id, label: matterLabel(m), number: matterRef(m) ?? '', clientId: m.clientId, clientName: m.clientName, title: m.title, closed: m.statusClosed }))
+      .map(m => ({ id: m.id, label: matterLabel(m), number: m.number, clientId: m.clientId, clientName: m.clientName, title: m.title, closed: m.statusClosed }))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }))
   }
   return { options, load }

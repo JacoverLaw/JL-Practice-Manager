@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DataColumn } from '~/utils/table'
-import { formatCents, matterRef } from '#shared/practice'
+import { formatCents } from '#shared/practice'
 import { formatHours } from '#shared/time'
 import { invoiceState } from '#shared/billing'
 
@@ -112,9 +112,6 @@ const invoiceColumns: DataColumn<Row>[] = [
         <DataTable v-if="ready?.rows.length" name="billing-ready" :data="ready.rows" :columns="readyColumns" :default-sort="{ id: 'clientName', desc: false }">
           <template #title-cell="{ row }">
             <NuxtLink :to="`/matters/${row.original.matterId}`" class="font-medium text-highlighted hover:underline">{{ row.original.title }}</NuxtLink>
-            <div v-if="matterRef(row.original)" class="text-xs text-muted font-mono">
-              {{ matterRef(row.original) }}
-            </div>
           </template>
           <template #fees-cell="{ row }">
             {{ row.original.timeCents + row.original.flatFeeCents ? formatCents(row.original.timeCents + row.original.flatFeeCents) : '' }}

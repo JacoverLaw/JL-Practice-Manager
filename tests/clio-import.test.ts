@@ -9,6 +9,7 @@ import { runMigrations } from '../server/utils/migrate'
 import { contacts, expenses, invoiceLines, invoices, matterContacts, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice } from '../server/utils/billing'
 import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
+import { nextMatterNumber } from '../server/utils/practice'
 
 describe('reading a Clio contact', () => {
   it('maps people and companies', () => {
@@ -103,7 +104,7 @@ suite('importing from Clio', () => {
     expect(plan.summary.problems.map(p => p.reason)).toEqual([
       'It has no name.', 'It has no client in Clio.', 'Its client (Someone Hidden) is not among the contacts Clio sent.'
     ])
-    expect(plan.summary.samples.matters[0]).toEqual({ number: '00012-Halcyon', title: 'HALCYON word mark', client: 'Halcyon Robotics, Inc.', status: 'Open' })
+    expect(plan.summary.samples.matters[0]).toEqual({ title: 'HALCYON word mark', client: 'Halcyon Robotics, Inc.', status: 'Open' })
     expect(await db.$count(contacts)).toBe(1)
     expect(await db.$count(matters)).toBe(0)
   })
@@ -120,8 +121,9 @@ suite('importing from Clio', () => {
 
     const ms = await db.select().from(matters).orderBy(matters.number)
     expect(ms.map(m => [m.number, m.title, m.billingMode, m.openedOn, m.closedOn, m.practiceArea])).toEqual([
-      ['00012-Halcyon', 'HALCYON word mark', 'flat_fee', '2025-03-01', null, 'Trademark'],
-      ['00013-Halcyon', 'Opposition v. Brightline', 'hourly', '2024-06-01', '2025-02-01', null]
+      // Clio's name-as-number is dropped; matters are numbered here, oldest first.
+      ['1', 'Opposition v. Brightline', 'hourly', '2024-06-01', '2025-02-01', null],
+      ['2', 'HALCYON word mark', 'flat_fee', '2025-03-01', null, 'Trademark']
     ])
     expect(ms.every(m => m.clientId === halcyon.id)).toBe(true)
     const parties = await db.select().from(matterContacts)
@@ -155,12 +157,18 @@ suite('importing from Clio', () => {
     expect(await db.$count(matters)).toBe(2)
   })
 
-  it('leaves out a Clio matter whose number is already used here', async () => {
+  it('numbers a later Clio matter after the ones opened here, and keeps numbers when importing again', async () => {
     const [client] = await db.select().from(contacts).where(eq(contacts.clioId, 101))
     const [first] = await db.select().from(matters).limit(1)
-    await db.insert(matters).values({ number: '00020', title: 'Typed in by hand', clientId: client!.id, statusId: first!.statusId, openedOn: '2026-01-01' })
-    const plan = await planImport(db, { ...clio, matters: [...clio.matters, { id: 505, display_number: '00020', description: 'Clash', status: 'open', client: { id: 101 } }] })
-    expect(plan.summary.problems.at(-1)).toMatchObject({ label: '00020 · Clash', reason: 'A matter with this number already exists here.' })
+    const number = await db.transaction(tx => nextMatterNumber(tx))
+    await db.insert(matters).values({ number, title: 'Typed in by hand', clientId: client!.id, statusId: first!.statusId, openedOn: '2026-01-01' })
+    const more = { ...clio, matters: [...clio.matters, { id: 505, display_number: 'Halcyon Robotics, Inc.-General IP', description: 'General IP', status: 'open', client: { id: 101 } }] }
+    const plan = await planImport(db, more)
+    expect(plan.summary.matters).toMatchObject({ create: 1 })
+    await db.transaction(tx => applyImport(tx, plan))
+    await db.transaction(async tx => applyImport(tx, await planImport(tx, { ...more, matters: more.matters.map(m => ({ ...m, updated_at: '2026-06-01T00:00:00Z' })) })))
+    const all = await db.select({ number: matters.number, title: matters.title }).from(matters)
+    expect(all.sort((a, b) => Number(a.number) - Number(b.number)).map(m => `${m.number} ${m.title}`)).toEqual(['1 Opposition v. Brightline', '2 HALCYON word mark', '3 Typed in by hand', '4 General IP'])
   })
 
   it('copies time and expenses, keeping what was already billed apart', async () => {

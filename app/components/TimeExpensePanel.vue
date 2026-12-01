@@ -2,7 +2,7 @@
 import { watchDebounced } from '@vueuse/core'
 import type { DataColumn } from '~/utils/table'
 import { ENTRY_STATES, formatHours } from '#shared/time'
-import { formatCents, matterRef } from '#shared/practice'
+import { formatCents } from '#shared/practice'
 import type { TimeEntryRow } from '~/components/TimeEntryForm.vue'
 import type { ExpenseRow } from '~/components/ExpenseForm.vue'
 
@@ -274,9 +274,6 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
         <NuxtLink :to="`/matters/${row.original.matterId}`" class="hover:underline" @click.stop>
           {{ row.original.matterTitle }}
         </NuxtLink>
-        <div v-if="matterRef({ number: row.original.matterNumber, title: row.original.matterTitle, clientName: row.original.clientName })" class="font-mono text-xs text-muted">
-          {{ row.original.matterNumber }}
-        </div>
       </template>
       <template #description-cell="{ row }">
         <div class="line-clamp-2 whitespace-normal min-w-48">

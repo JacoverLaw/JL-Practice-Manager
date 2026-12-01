@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatCents, matterRef, parseDollars } from '#shared/practice'
+import { formatCents, parseDollars } from '#shared/practice'
 import { formatHours, parseDuration } from '#shared/time'
 import { PAYMENT_METHODS, invoiceState } from '#shared/billing'
 import type { EmailKind } from '#shared/invoiceSettings'
@@ -379,8 +379,8 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                   <ULink :to="`/matters/${inv.matterId}`" class="text-primary">
                     {{ data!.matterTitle }}
                   </ULink>
-                  <div v-if="matterRef({ number: data!.matterNumber, title: data!.matterTitle, clientName: data!.clientName })" class="font-mono text-xs text-muted">
-                    {{ data!.matterNumber }}
+                  <div class="font-mono text-xs text-muted">
+                    #{{ data!.matterNumber }}
                   </div>
                 </dd>
               </div>

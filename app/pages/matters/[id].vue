@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MATTER_ROLES, formatCents, matterRef, parseDollars } from '#shared/practice'
+import { MATTER_ROLES, formatCents, parseDollars } from '#shared/practice'
 import type { MatterForm } from '~/components/MatterFields.vue'
 
 definePageMeta({ area: 'practice' })
@@ -107,7 +107,7 @@ function removeParty(p: { contactId: string, role: string }) {
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/matters" aria-label="Back to matters" />
         </template>
         <template #trailing>
-          <span v-if="matterRef({ number: matter.number, title: matter.title, clientName: data!.client.displayName })" class="font-mono text-sm text-muted">{{ matter.number }}</span>
+          <span class="font-mono text-sm text-muted" title="Matter number">#{{ matter.number }}</span>
           <UDropdownMenu :items="statusMenu">
             <UButton :color="(data!.status.color as any)" variant="subtle" size="xs" :label="data!.status.name" trailing-icon="i-lucide-chevron-down" />
           </UDropdownMenu>

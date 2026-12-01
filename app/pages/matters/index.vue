@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
 import type { DataColumn } from '~/utils/table'
-import { matterRef } from '#shared/practice'
 
 definePageMeta({ area: 'practice' })
 
@@ -42,7 +41,7 @@ const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone:
 const columns: DataColumn<Row>[] = [
   { accessorKey: 'clientName', header: 'Client' },
   { accessorKey: 'title', header: 'Matter' },
-  { id: 'number', accessorFn: r => matterRef(r) ?? '', header: 'Number', hidden: true },
+  { id: 'number', accessorFn: r => Number(r.number) || 0, header: 'No.', hidden: true },
   { accessorKey: 'status', header: 'Status' },
   { id: 'practiceArea', accessorFn: r => r.practiceArea ?? '', header: 'Practice area', hidden: true },
   { id: 'tags', accessorFn: r => r.tags.map(t => t.name).join(', '), header: 'Tags', hidden: true },
@@ -60,7 +59,7 @@ const columns: DataColumn<Row>[] = [
         </template>
       </UDashboardNavbar>
       <UDashboardToolbar>
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by title, number or client" class="w-72" />
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by client, matter or number" class="w-72" />
         <UTabs
           v-model="scope"
           :items="[{ label: 'Open', value: 'open' }, { label: 'Closed', value: 'closed' }, { label: 'All', value: 'all' }]"
@@ -84,15 +83,15 @@ const columns: DataColumn<Row>[] = [
         @select="(_e, row) => navigateTo(`/matters/${row.original.id}`)"
       >
         <template #number-cell="{ row }">
-          <span class="font-mono text-sm">{{ matterRef(row.original) }}</span>
+          <span class="font-mono text-sm text-muted">{{ row.original.number }}</span>
         </template>
         <template #title-cell="{ row }">
           <div class="flex items-center gap-2 min-w-0">
             <span class="font-medium text-highlighted truncate">{{ row.original.title }}</span>
             <UBadge v-for="t in row.original.tags" :key="t.id" :color="(t.color as any)" variant="subtle" size="sm" :label="t.name" />
           </div>
-          <div v-if="row.original.practiceArea || matterRef(row.original)" class="text-xs text-muted">
-            <span v-if="matterRef(row.original)" class="font-mono">{{ matterRef(row.original) }}</span>{{ matterRef(row.original) && row.original.practiceArea ? ' · ' : '' }}{{ row.original.practiceArea }}
+          <div v-if="row.original.practiceArea" class="text-xs text-muted">
+            {{ row.original.practiceArea }}
           </div>
         </template>
         <template #status-cell="{ row }">

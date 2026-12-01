@@ -6,17 +6,22 @@ type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 /**
- * Hands out the next matter number for the year, e.g. 2026-0142. Runs inside
- * the caller's transaction so a rolled-back matter does not burn a number, and
- * the row lock keeps two simultaneous matters from getting the same one.
+ * Sets aside the next `count` matter numbers and returns them in order.
+ * Matters are numbered 1, 2, 3 and so on, for good. This runs inside the
+ * caller's transaction so a rolled-back matter does not burn a number, and the
+ * row lock keeps two simultaneous matters from getting the same one.
  */
-export async function nextMatterNumber(tx: Tx, year: number): Promise<string> {
+export async function reserveMatterNumbers(tx: Tx, count: number): Promise<string[]> {
+  if (count <= 0) return []
+  // The counter table is keyed by "year" from when numbers restarted each year; row 0 is the single counter now.
   const [row] = await tx.insert(matterCounters)
-    .values({ year, last: 1 })
-    .onConflictDoUpdate({ target: matterCounters.year, set: { last: sql`${matterCounters.last} + 1` } })
+    .values({ year: 0, last: count })
+    .onConflictDoUpdate({ target: matterCounters.year, set: { last: sql`${matterCounters.last} + ${count}` } })
     .returning()
-  return `${year}-${String(row!.last).padStart(4, '0')}`
+  return Array.from({ length: count }, (_, i) => String(row!.last - count + 1 + i))
 }
+
+export const nextMatterNumber = async (tx: Tx) => (await reserveMatterNumbers(tx, 1))[0]!
 
 export interface ConflictInvolvement {
   matterId: string
