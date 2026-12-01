@@ -336,5 +336,43 @@ export const clioImports = pgTable('clio_imports', {
   summary: jsonb('summary').notNull()
 })
 
+/** Firm-wide settings, one JSON value per key ('invoice', 'invoice_logo', 'email'). Nothing secret. */
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/** Wording for emails to clients. Several may exist for each kind of message. */
+export const emailTemplates = pgTable('email_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** invoice | reminder | receipt */
+  kind: text('kind').notNull(),
+  name: text('name').notNull(),
+  subject: text('subject').notNull(),
+  body: text('body').notNull(),
+  isDefault: boolean('is_default').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('email_templates_kind_idx').on(t.kind)])
+
+/** Every email the app sent or tried to send, exactly as it went out. */
+export const emailLog = pgTable('email_log', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+  kind: text('kind').notNull(),
+  templateName: text('template_name'),
+  toAddresses: text('to_addresses').notNull(),
+  ccAddresses: text('cc_addresses'),
+  subject: text('subject').notNull(),
+  body: text('body').notNull(),
+  attachment: text('attachment'),
+  /** sent | failed */
+  status: text('status').notNull(),
+  error: text('error'),
+  sentBy: uuid('sent_by').references(() => users.id),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('email_log_invoice_idx').on(t.invoiceId, t.at)])
+
 export type Contact = typeof contacts.$inferSelect
 export type Matter = typeof matters.$inferSelect

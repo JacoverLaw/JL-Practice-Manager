@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
-import { contacts, expenses, invoiceCounters, invoiceLines, invoices, matters, payments, timeEntries } from '../db/schema'
-import { DEFAULT_TERMS_DAYS, addDays, invoiceTotals } from '#shared/billing'
+import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { contacts, emailLog, expenses, invoiceCounters, invoiceLines, invoices, matters, payments, timeEntries } from '../db/schema'
+import { addDays, invoiceTotals } from '#shared/billing'
+import { loadInvoiceSettings } from './settings'
 import { timeValueCents } from '#shared/time'
 
 type Db = ReturnType<typeof useDb>
@@ -21,6 +22,20 @@ export async function nextInvoiceNumber(tx: Tx): Promise<string> {
     .onConflictDoUpdate({ target: invoiceCounters.key, set: { last: sql`${invoiceCounters.last} + 1` } })
     .returning()
   return String(row!.last)
+}
+
+/** The number the next issued invoice will get. */
+export async function peekNextInvoiceNumber(db: Db | Tx): Promise<number> {
+  const [row] = await db.select().from(invoiceCounters).where(eq(invoiceCounters.key, 'invoice')).limit(1)
+  return row ? row.last + 1 : FIRST_INVOICE_NUMBER
+}
+
+/** Sets where numbering continues from. Refuses a number at or below one already used. */
+export async function setNextInvoiceNumber(tx: Tx, next: number) {
+  const [used] = await tx.select({ max: sql<number | null>`max(${invoices.number}::bigint) filter (where ${invoices.number} ~ '^[0-9]+$')` }).from(invoices)
+  if (used?.max != null && next <= Number(used.max)) throw fail(409, `Invoice ${used.max} already exists, so the next number must be higher than that.`)
+  await tx.insert(invoiceCounters).values({ key: 'invoice', last: next - 1 })
+    .onConflictDoUpdate({ target: invoiceCounters.key, set: { last: next - 1 } })
 }
 
 /**
@@ -171,11 +186,12 @@ export async function issueInvoice(tx: Tx, id: string, today: string) {
   const [line] = await tx.select({ id: invoiceLines.id }).from(invoiceLines).where(eq(invoiceLines.invoiceId, id)).limit(1)
   if (!line) throw fail(409, 'This invoice has no lines.')
   const issuedOn = inv.issuedOn ?? today
+  const { termsDays } = await loadInvoiceSettings(tx)
   await tx.update(invoices).set({
     status: 'issued',
     number: await nextInvoiceNumber(tx),
     issuedOn,
-    dueOn: inv.dueOn ?? addDays(issuedOn, DEFAULT_TERMS_DAYS)
+    dueOn: inv.dueOn ?? addDays(issuedOn, termsDays)
   }).where(eq(invoices.id, id))
   return await recalcInvoice(tx, id)
 }
@@ -246,7 +262,9 @@ export async function loadInvoice(db: Db | Tx, id: string) {
     matterTitle: matters.title,
     clientName: contacts.displayName,
     clientAddress: contacts.address,
-    clientEmail: contacts.email
+    clientEmail: contacts.email,
+    clientType: contacts.type,
+    clientFirstName: contacts.firstName
   }).from(invoices)
     .innerJoin(matters, eq(matters.id, invoices.matterId))
     .innerJoin(contacts, eq(contacts.id, invoices.clientId))
@@ -255,5 +273,6 @@ export async function loadInvoice(db: Db | Tx, id: string) {
   const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, id))
     .orderBy(sql`case ${invoiceLines.kind} when 'flat_fee' then 0 when 'time' then 1 when 'expense' then 2 else 3 end`, asc(invoiceLines.date), asc(invoiceLines.createdAt))
   const paid = await db.select().from(payments).where(eq(payments.invoiceId, id)).orderBy(asc(payments.receivedOn), asc(payments.createdAt))
-  return { ...row, lines, payments: paid }
+  const emails = await db.select().from(emailLog).where(eq(emailLog.invoiceId, id)).orderBy(desc(emailLog.at))
+  return { ...row, lines, payments: paid, emails }
 }

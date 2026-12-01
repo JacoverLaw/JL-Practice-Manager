@@ -28,6 +28,31 @@ async function start(matterId: string) {
   }
 }
 
+// Choosing invoices to email together
+const picked = ref<string[]>([])
+watch(filter, () => picked.value = [])
+type Row = NonNullable<typeof list.value>['rows'][number]
+const canEmail = (r: Row) => r.status === 'issued' || r.status === 'paid'
+const emailable = computed(() => (list.value?.rows ?? []).filter(canEmail))
+const pickedRows = computed(() => emailable.value.filter(r => picked.value.includes(r.id)))
+const toggle = (id: string, on: boolean) => picked.value = on ? [...picked.value, id] : picked.value.filter(p => p !== id)
+const pickOnly = (rows: Row[]) => picked.value = rows.map(r => r.id)
+const unsent = computed(() => emailable.value.filter(r => r.status === 'issued' && !r.sentAt))
+const overdue = computed(() => emailable.value.filter(r => r.status === 'issued' && r.dueOn && r.dueOn < now))
+const allPicked = computed(() => emailable.value.length > 0 && picked.value.length === emailable.value.length)
+
+const bulkOpen = ref(false)
+const bulkKind = ref<'invoice' | 'reminder'>('invoice')
+function openBulk(kind: 'invoice' | 'reminder') {
+  bulkKind.value = kind
+  bulkOpen.value = true
+}
+async function bulkDone() {
+  await refreshList()
+  picked.value = []
+}
+const ago = (at: string | null) => at ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(at)) : ''
+
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : ''
 const now = today()
@@ -136,10 +161,26 @@ const now = today()
             Outstanding <span class="font-medium text-highlighted tabular-nums">{{ formatCents(list?.totals.outstandingCents ?? 0) }}</span>
           </span>
         </div>
+        <div v-if="emailable.length" class="flex flex-wrap items-center gap-2 mb-3 text-sm">
+          <template v-if="picked.length">
+            <span class="font-medium">{{ picked.length }} selected</span>
+            <UButton size="xs" icon="i-lucide-send" label="Email invoices" @click="openBulk('invoice')" />
+            <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-bell" label="Send reminders" @click="openBulk('reminder')" />
+            <UButton size="xs" color="neutral" variant="ghost" label="Clear" @click="picked = []" />
+          </template>
+          <template v-else>
+            <span class="text-muted">Tick invoices to email several at once, or choose:</span>
+            <UButton v-if="unsent.length" size="xs" color="neutral" variant="outline" :label="`Not yet emailed (${unsent.length})`" @click="pickOnly(unsent)" />
+            <UButton v-if="overdue.length" size="xs" color="neutral" variant="outline" :label="`Overdue (${overdue.length})`" @click="pickOnly(overdue)" />
+          </template>
+        </div>
         <UCard v-if="list?.rows.length" :ui="{ body: 'p-0 sm:p-0' }">
           <table class="w-full text-sm">
             <thead class="text-left text-muted border-b border-default">
               <tr>
+                <th class="pl-4 w-8">
+                  <UCheckbox v-if="emailable.length" :model-value="allPicked" aria-label="Select all" @update:model-value="v => pickOnly(v ? emailable : [])" />
+                </th>
                 <th class="px-4 py-2.5 font-medium">
                   Invoice
                 </th>
@@ -165,6 +206,9 @@ const now = today()
             </thead>
             <tbody class="divide-y divide-default">
               <tr v-for="r in list.rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" @click="navigateTo(`/billing/${r.id}`)">
+                <td class="pl-4" @click.stop>
+                  <UCheckbox v-if="canEmail(r)" :model-value="picked.includes(r.id)" :aria-label="`Select invoice ${r.number}`" @update:model-value="v => toggle(r.id, v === true)" />
+                </td>
                 <td class="px-4 py-2.5 font-mono">
                   <NuxtLink :to="`/billing/${r.id}`" class="hover:underline">{{ r.number ?? 'Draft' }}</NuxtLink>
                 </td>
@@ -188,6 +232,9 @@ const now = today()
                 </td>
                 <td class="px-4 py-2.5">
                   <UBadge :color="invoiceState(r, now).color" variant="subtle" :label="invoiceState(r, now).label" />
+                  <div v-if="canEmail(r) && (r.sentAt || r.remindedAt)" class="text-xs text-muted mt-0.5 whitespace-nowrap">
+                    <span v-if="r.sentAt">Emailed {{ ago(r.sentAt) }}</span><span v-if="r.remindedAt">{{ r.sentAt ? ', ' : '' }}{{ r.reminders > 1 ? `${r.reminders} reminders, last` : 'reminded' }} {{ ago(r.remindedAt) }}</span>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -196,6 +243,7 @@ const now = today()
         <p v-else class="text-muted py-16 text-center">
           No invoices here yet.
         </p>
+        <BulkEmailModal v-model:open="bulkOpen" :invoice-ids="pickedRows.map(r => r.id)" :kind="bulkKind" @done="bulkDone" />
       </template>
     </template>
   </UDashboardPanel>

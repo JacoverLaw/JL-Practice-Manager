@@ -12,7 +12,7 @@ export const PAYMENT_METHODS = [
   { value: 'other', label: 'Other' }
 ] as const
 
-/** Days from the invoice date to the due date unless changed on the invoice. */
+/** Days from the invoice date to the due date until Invoice settings says otherwise. */
 export const DEFAULT_TERMS_DAYS = 30
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-01')
@@ -68,11 +68,13 @@ export function addDays(day: string, days: number): string {
 }
 
 /** What to show for an invoice, taking the due date into account. */
-export function invoiceState(inv: { status: InvoiceStatus, dueOn: string | null, totalCents: number, paidCents: number }, today: string) {
+export function invoiceState(inv: { status: InvoiceStatus, dueOn: string | null, totalCents: number, paidCents: number, sentAt?: string | Date | null }, today: string) {
   if (inv.status === 'draft') return { label: 'Draft', color: 'neutral' as const }
   if (inv.status === 'void') return { label: 'Void', color: 'neutral' as const }
   if (inv.status === 'paid') return { label: 'Paid', color: 'success' as const }
   if (inv.dueOn && inv.dueOn < today) return { label: 'Overdue', color: 'error' as const }
   if (inv.paidCents > 0) return { label: 'Part paid', color: 'warning' as const }
+  // `sentAt` is null when the app knows the invoice was never emailed.
+  if (inv.sentAt === null) return { label: 'Issued', color: 'info' as const }
   return { label: 'Sent', color: 'info' as const }
 }
