@@ -36,6 +36,13 @@
       "when": 1796146711219,
       "tag": "0004_time_expenses",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796147159965,
+      "tag": "0005_matter_templates",
+      "breakpoints": true
     }
   ]
 }

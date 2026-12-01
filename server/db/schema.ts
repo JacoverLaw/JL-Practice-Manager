@@ -82,6 +82,27 @@ export const tags = pgTable('tags', {
   color: text('color').notNull().default('neutral')
 })
 
+/**
+ * A standard package of work, such as a one-class trademark application for a
+ * flat fee. Choosing one when opening a matter fills in the matter's details
+ * and billing; the matter can still be changed afterwards.
+ */
+export const matterTemplates = pgTable('matter_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  /** Suggested matter title, e.g. "[MARK] word mark application". */
+  titleHint: text('title_hint'),
+  practiceArea: text('practice_area'),
+  description: text('description'),
+  billingMode: billingMode('billing_mode').notNull().default('flat_fee'),
+  hourlyRateCents: integer('hourly_rate_cents'),
+  flatFeeCents: integer('flat_fee_cents'),
+  tagIds: jsonb('tag_ids').$type<string[]>().notNull().default([]),
+  archived: boolean('archived').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+})
+
 export const matters = pgTable('matters', {
   id: uuid('id').primaryKey().defaultRandom(),
   /** Human-readable number, YYYY-NNNN, assigned on creation and never reused. */
@@ -96,6 +117,8 @@ export const matters = pgTable('matters', {
   hourlyRateCents: integer('hourly_rate_cents'),
   flatFeeCents: integer('flat_fee_cents'),
   responsibleUserId: uuid('responsible_user_id').references(() => users.id),
+  /** The package this matter was opened from, kept for reporting. */
+  templateId: uuid('template_id').references(() => matterTemplates.id, { onDelete: 'set null' }),
   openedOn: date('opened_on').notNull(),
   closedOn: date('closed_on'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

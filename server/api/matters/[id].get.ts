@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { asc, desc, eq } from 'drizzle-orm'
-import { conflictChecks, contacts, matterContacts, matterStatuses, matterTags, matters, tags, users } from '../../db/schema'
+import { conflictChecks, contacts, matterContacts, matterStatuses, matterTags, matterTemplates, matters, tags, users } from '../../db/schema'
 
 const Params = z.object({ id: z.string().uuid() })
 
@@ -13,11 +13,13 @@ export default defineEventHandler(async (event) => {
     matter: matters,
     client: { id: contacts.id, displayName: contacts.displayName, email: contacts.email, phone: contacts.phone },
     status: matterStatuses,
-    responsible: users.name
+    responsible: users.name,
+    templateName: matterTemplates.name
   }).from(matters)
     .innerJoin(contacts, eq(contacts.id, matters.clientId))
     .innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId))
     .leftJoin(users, eq(users.id, matters.responsibleUserId))
+    .leftJoin(matterTemplates, eq(matterTemplates.id, matters.templateId))
     .where(eq(matters.id, id)).limit(1)
   if (!row) throw createError({ statusCode: 404, statusMessage: 'Matter not found' })
 

@@ -74,8 +74,21 @@ const MatterFields = {
   })).max(100)
 }
 
+export const MatterTemplateInput = z.object({
+  name: z.string().trim().min(1, 'Enter a name').max(120),
+  titleHint: optionalText,
+  practiceArea: optionalText,
+  description: z.string().trim().max(20000).optional().nullable().transform(v => v || null),
+  billingMode: z.enum(['hourly', 'flat_fee', 'mixed']),
+  hourlyRateCents: cents,
+  flatFeeCents: cents,
+  tagIds: z.array(z.string().uuid()).max(50).default([])
+})
+export type MatterTemplateInput = z.infer<typeof MatterTemplateInput>
+
 export const MatterCreateInput = z.object({
   ...MatterFields,
+  templateId: z.string().uuid().optional().nullable().transform(v => v || null),
   tagIds: MatterFields.tagIds.default([]),
   parties: MatterFields.parties.default([]),
   /** The conflict search the user ran and reviewed before opening the matter. */

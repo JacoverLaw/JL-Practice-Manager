@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { conflictChecks, matterContacts, matterStatuses, matterTags, matters } from '../../db/schema'
+import { conflictChecks, matterContacts, matterStatuses, matterTags, matterTemplates, matters } from '../../db/schema'
 import { MatterCreateInput } from '#shared/practice'
 
 /**
@@ -15,6 +15,10 @@ export default defineEventHandler(async (event) => {
   await assertContactsExist(db, [input.clientId, ...partyIds])
   const [status] = await db.select().from(matterStatuses).where(eq(matterStatuses.id, input.statusId)).limit(1)
   if (!status) throw createError({ statusCode: 400, statusMessage: 'Unknown status' })
+  if (input.templateId) {
+    const [template] = await db.select({ id: matterTemplates.id }).from(matterTemplates).where(eq(matterTemplates.id, input.templateId)).limit(1)
+    if (!template) throw createError({ statusCode: 400, statusMessage: 'That package no longer exists' })
+  }
 
   return await db.transaction(async (tx) => {
     // The search is re-run here so the stored record reflects the database at
@@ -33,6 +37,7 @@ export default defineEventHandler(async (event) => {
       hourlyRateCents: input.billingMode === 'flat_fee' ? null : input.hourlyRateCents,
       flatFeeCents: input.billingMode === 'hourly' ? null : input.flatFeeCents,
       responsibleUserId: user.id,
+      templateId: input.templateId,
       openedOn: input.openedOn
     }).returning()
 
