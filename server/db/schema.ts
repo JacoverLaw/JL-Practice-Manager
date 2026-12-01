@@ -405,6 +405,31 @@ export const trustTransactions = pgTable('trust_transactions', {
 ])
 
 /**
+ * One reconciliation of the trust account against a bank statement. While
+ * 'draft' its ticks can change; once 'completed' it is a fixed record, and
+ * the figures saved on it are what was true on that day.
+ */
+export const trustReconciliations = pgTable('trust_reconciliations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  statementDate: date('statement_date').notNull(),
+  statementBalanceCents: bigint('statement_balance_cents', { mode: 'number' }).notNull(),
+  /** draft | completed */
+  status: text('status').notNull().default('draft'),
+  notes: text('notes'),
+  /** The figures at completion: { bookCents, ledgerCents, booksCents, outstandingInCents, outstandingOutCents, adjustedBankCents, matters: [...] }. */
+  result: jsonb('result'),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('trust_reconciliations_date_idx').on(t.statementDate)])
+
+/** A trust entry ticked as having appeared on the bank statement. An entry clears once. */
+export const trustReconciliationItems = pgTable('trust_reconciliation_items', {
+  reconciliationId: uuid('reconciliation_id').notNull().references(() => trustReconciliations.id, { onDelete: 'cascade' }),
+  transactionId: uuid('transaction_id').notNull().references(() => trustTransactions.id).unique()
+}, t => [primaryKey({ columns: [t.reconciliationId, t.transactionId] })])
+
+/**
  * Connections to outside services, one row each (key 'clio', later others).
  * Keys, secrets and tokens live only in `secretsEnc`, encrypted with
  * NUXT_SECRETS_KEY; the other columns are safe to show on screen.

@@ -63,6 +63,7 @@ defineExpose({ refresh })
         </div>
       </div>
       <div class="ml-auto flex gap-2">
+        <UButton v-if="data?.rows.length" size="sm" color="neutral" variant="ghost" icon="i-lucide-printer" label="Ledger" :to="`/api/trust/ledger/${matterId}/pdf`" target="_blank" external />
         <UButton size="sm" icon="i-lucide-arrow-down-to-line" label="Deposit" @click="add('deposit')" />
         <UButton size="sm" color="neutral" variant="outline" icon="i-lucide-arrow-up-from-line" label="Pay out" :disabled="!(data?.balanceCents)" @click="add('disbursement')" />
       </div>

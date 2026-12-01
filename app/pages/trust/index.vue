@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { DataColumn } from '~/utils/table'
-import { formatCents } from '#shared/practice'
+import { formatCents, parseDollars } from '#shared/practice'
 import { TRUST_KIND_LABEL } from '#shared/trust'
 
 definePageMeta({ area: 'trust' })
 
-const tab = ref<'balances' | 'entries'>('balances')
+const route = useRoute()
+const toast = useToast()
+const tab = ref<'balances' | 'entries' | 'reconcile'>(route.query.tab === 'reconcile' ? 'reconcile' : 'balances')
 const showEmpty = ref(false)
 const { data, refresh: refreshSummary } = await useFetch('/api/trust')
 const { data: entries, refresh: refreshEntries } = await useFetch('/api/trust/transactions', { query: { limit: 2000 } })
@@ -24,6 +26,29 @@ const kind = ref<'deposit' | 'disbursement'>('deposit')
 function add(k: 'deposit' | 'disbursement') {
   kind.value = k
   adding.value = true
+}
+
+// Reconciliations
+const { data: recs } = await useFetch('/api/trust/reconciliations')
+const openRec = computed(() => recs.value?.rows.find(r => r.status === 'draft'))
+const lastRec = computed(() => recs.value?.rows.find(r => r.status === 'completed'))
+const recForm = reactive({ statementDate: '', balance: '' })
+const starting = ref(false)
+async function startRec() {
+  const statementBalanceCents = parseDollars(recForm.balance)
+  if (!recForm.statementDate) return toast.add({ title: 'Enter the statement ending date', color: 'error' })
+  if (statementBalanceCents === null || statementBalanceCents < 0) return toast.add({ title: 'Enter the ending balance from the statement', color: 'error' })
+  starting.value = true
+  try {
+    const rec = await $fetch('/api/trust/reconciliations', { method: 'POST', body: { statementDate: recForm.statementDate, statementBalanceCents } })
+    await navigateTo(`/trust/reconcile/${rec.id}`)
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not start the reconciliation', color: 'error' })
+  }
+  finally {
+    starting.value = false
+  }
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
@@ -60,7 +85,7 @@ const entryColumns: DataColumn<Entry>[] = [
         </template>
       </UDashboardNavbar>
       <UDashboardToolbar>
-        <UTabs v-model="tab" :items="[{ label: 'Balances', value: 'balances' }, { label: 'All entries', value: 'entries' }]" :content="false" size="xs" />
+        <UTabs v-model="tab" :items="[{ label: 'Balances', value: 'balances' }, { label: 'All entries', value: 'entries' }, { label: 'Reconciliation', value: 'reconcile' }]" :content="false" size="xs" />
         <USwitch v-if="tab === 'balances'" v-model="showEmpty" label="Show matters at zero" size="sm" />
       </UDashboardToolbar>
     </template>
@@ -113,7 +138,7 @@ const entryColumns: DataColumn<Entry>[] = [
       </DataTable>
 
       <DataTable
-        v-else
+        v-else-if="tab === 'entries'"
         name="trust-entries"
         :data="entries?.rows ?? []"
         :columns="entryColumns"
@@ -133,6 +158,67 @@ const entryColumns: DataColumn<Entry>[] = [
           </div>
         </template>
       </DataTable>
+
+      <div v-if="tab === 'reconcile'" class="space-y-6 max-w-3xl">
+        <UCard v-if="openRec">
+          <div class="flex flex-wrap items-center gap-3">
+            <div class="flex-1">
+              <div class="font-medium">
+                A reconciliation for the statement ending {{ date(openRec.statementDate) }} is in progress.
+              </div>
+              <div class="text-sm text-muted">
+                Statement balance {{ formatCents(openRec.statementBalanceCents) }}.
+              </div>
+            </div>
+            <UButton label="Continue" trailing-icon="i-lucide-arrow-right" :to="`/trust/reconcile/${openRec.id}`" />
+          </div>
+        </UCard>
+        <UCard v-else>
+          <template #header>
+            <h2 class="font-semibold">
+              Reconcile against a bank statement
+            </h2>
+            <p class="text-sm text-muted">
+              {{ lastRec ? `Reconciled through ${date(lastRec.statementDate)}.` : 'The trust account has not been reconciled here yet.' }}
+              Enter the ending date and balance from the IOLTA statement.
+            </p>
+          </template>
+          <form class="flex flex-wrap items-end gap-3" @submit.prevent="startRec">
+            <UFormField label="Statement ending date">
+              <UInput v-model="recForm.statementDate" type="date" :max="today()" />
+            </UFormField>
+            <UFormField label="Ending balance on the statement">
+              <UInput v-model="recForm.balance" inputmode="decimal" placeholder="0.00">
+                <template #leading>
+                  <span class="text-muted">$</span>
+                </template>
+              </UInput>
+            </UFormField>
+            <UButton type="submit" label="Start" :loading="starting" />
+          </form>
+        </UCard>
+
+        <UCard :ui="{ body: 'p-0 sm:p-0' }">
+          <template #header>
+            <h2 class="font-semibold">
+              Past reconciliations
+            </h2>
+          </template>
+          <ul v-if="recs?.rows.some(r => r.status === 'completed')" class="divide-y divide-default text-sm">
+            <li v-for="r in recs!.rows.filter(r => r.status === 'completed')" :key="r.id">
+              <NuxtLink :to="`/trust/reconcile/${r.id}`" class="flex items-center gap-3 px-4 py-3 hover:bg-elevated/50">
+                <UIcon name="i-lucide-circle-check" class="size-4 text-success" />
+                <span class="flex-1 font-medium">Statement ending {{ date(r.statementDate) }}</span>
+                <span class="tabular-nums">{{ formatCents(r.statementBalanceCents) }}</span>
+                <UIcon name="i-lucide-chevron-right" class="size-4 text-muted" />
+              </NuxtLink>
+            </li>
+          </ul>
+          <p v-else class="px-4 py-4 text-sm text-muted">
+            None yet.
+          </p>
+        </UCard>
+      </div>
 
       <TrustEntryModal v-model:open="adding" :kind="kind" @saved="refresh" />
     </template>
