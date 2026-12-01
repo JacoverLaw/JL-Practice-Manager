@@ -160,6 +160,10 @@ export const BankCategorizeInput = z.object({
     amountCents: z.number().int().min(1).max(100_000_000_00)
   })).min(1, 'Choose an account').max(50),
   note: z.string().trim().max(300).nullish(),
+  /** Who was paid (or who paid): a contact. */
+  payeeId: z.string().uuid().nullish(),
+  /** Also put the charge on a matter as a client cost, so it is billed on the next invoice. Money out, one account only. */
+  matterExpense: z.object({ matterId: z.string().uuid(), description: z.string().trim().max(300).nullish() }).nullish(),
   /** Also suggest this account whenever a description contains this text. */
   remember: z.string().trim().min(3, 'Use at least three characters').max(120).nullish()
 })

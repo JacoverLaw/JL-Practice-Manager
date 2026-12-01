@@ -93,6 +93,8 @@ async function removeRule(id: string) {
   await reload()
 }
 
+const payeeName = (id: string | null) => id ? setup.value?.payees.find(p => p.id === id)?.label : undefined
+
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
 const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'done' }, { label: 'Left out', value: 'ignored' }]
@@ -152,7 +154,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
           </template>
           <template v-else>
             <span class="w-full sm:w-auto sm:min-w-72 flex-1 truncate text-muted">
-              <UBadge v-if="l.status === 'matched'" color="neutral" variant="outline" size="sm" label="Matched" class="mr-1" />{{ l.postedTo.join(', ') }}{{ l.note ? ` (${l.note})` : '' }}
+              <UBadge v-if="l.status === 'matched'" color="neutral" variant="outline" size="sm" label="Matched" class="mr-1" />{{ l.postedTo.join(', ') }}{{ payeeName(l.payeeId) ? ` · ${payeeName(l.payeeId)}` : '' }}{{ l.expenseId ? ' · on a matter' : '' }}{{ l.note ? ` (${l.note})` : '' }}
             </span>
             <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Undo" :loading="busy === l.id" @click="act(l.id, 'undo', {}, 'Back in the review list')" />
           </template>
@@ -172,6 +174,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
       <ul class="divide-y divide-default text-sm">
         <li v-for="r in setup.rules" :key="r.id" class="flex items-center gap-3 px-4 py-2">
           <span class="flex-1">Description contains <span class="font-medium">"{{ r.contains }}"</span><span v-if="r.bankAccount" class="text-muted"> on {{ r.bankAccount }}</span></span>
+          <span v-if="r.payee" class="text-muted">{{ r.payee }}</span>
           <span class="text-muted">{{ r.accountCode }} {{ r.accountName }}</span>
           <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="`Forget ${r.contains}`" @click="removeRule(r.id)" />
         </li>
@@ -180,6 +183,6 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
-    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :start="start" @done="lineDone" />
+    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" @done="lineDone" />
   </div>
 </template>

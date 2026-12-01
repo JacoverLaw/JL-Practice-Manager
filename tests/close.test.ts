@@ -1,11 +1,12 @@
 /** Closing the loop: reconciling a bank account against its statement, and closing a period. */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankTransactions, ledgerAccounts, users } from '../server/db/schema'
+import { bankAccounts, bankTransactions, contacts, expenses, invoices, journalLines, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
+import { createDraft } from '../server/utils/billing'
 import { postManualEntry, reverseManualEntry } from '../server/utils/accounting'
-import { categorize, completeBankReconciliation, ignoreTxn, importBankFile, listBankReconciliations, listBankTransactions, matchToBooks, reconcileBank, undoTxn } from '../server/utils/bank'
+import { categorize, completeBankReconciliation, ignoreTxn, importBankFile, listBankReconciliations, listBankTransactions, matchToBooks, payeeTotals, reconcileBank, undoTxn } from '../server/utils/bank'
 import { lockedThrough } from '../server/utils/ledger'
 import { putSetting } from '../server/utils/settings'
 
@@ -130,5 +131,76 @@ suite('reconciling and closing', () => {
     await entry('2026-11-01', 'Fine', [['6400', 100, 0], ['1000', 0, 100]])
     await putSetting(db, 'books', { lockedThrough: null })
     await post((await line('LATE ARRIVAL')).id, '6900', 1000)
+  })
+})
+
+suite('payees and client costs from the bank', () => {
+  let db: ReturnType<typeof createDb>
+  let userId: string
+  let checking: string
+  let card: string
+  let vendor: string
+  let matterId: string
+  const acct: Record<string, string> = {}
+  const line = async (like: string) => (await db.select().from(bankTransactions).where(sql`${bankTransactions.description} ilike ${`%${like}%`}`).orderBy(bankTransactions.postedOn))[0]!
+
+  beforeAll(async () => {
+    db = createDb(url!)
+    await db.execute(sql`drop schema if exists public cascade`)
+    await db.execute(sql`drop schema if exists drizzle cascade`)
+    await db.execute(sql`create schema public`)
+    await runMigrations(url!)
+    const [user] = await db.insert(users).values({ email: 'o@example.com', name: 'Owner', role: 'owner', passwordHash: 'x' }).returning()
+    userId = user!.id
+    for (const a of await db.select().from(ledgerAccounts)) acct[a.code] = a.id
+    const banks = await db.select().from(bankAccounts)
+    checking = banks.find(b => b.kind === 'checking')!.id
+    card = banks.find(b => b.kind === 'credit_card')!.id
+    const [v] = await db.insert(contacts).values({ type: 'person', displayName: 'Dana Reyes', firstName: 'Dana', lastName: 'Reyes' }).returning()
+    vendor = v!.id
+    const [client] = await db.insert(contacts).values({ type: 'company', displayName: 'Halcyon', companyName: 'Halcyon' }).returning()
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [matter] = await db.insert(matters).values({ clientId: client!.id, statusId: status!.id, openedOn: '2026-10-01', number: '1', title: 'HALCYON word mark', billingMode: 'hourly', hourlyRateCents: 40000 }).returning()
+    matterId = matter!.id
+    const bring = (id: string, text: string) => db.transaction(tx => importBankFile(tx, id, { fileName: 'a.csv', text, flip: false, preview: false }, userId))
+    await bring(checking, 'Posting Date,Description,Amount\n10/05/2026,ZELLE TO DANA REYES,-900.00\n11/05/2026,ZELLE TO DANA REYES,-450.00\n')
+    await bring(card, 'Post Date,Description,Amount\n10/07/2026,USPTO TEAS,-350.00\n10/09/2026,DANA REYES DESIGN,-120.00\n')
+  })
+  afterAll(async () => {
+    await db.$client.end()
+  })
+
+  it('remembers who is paid along with the account, and totals payments by payee', async () => {
+    const first = await line('ZELLE')
+    await db.transaction(tx => categorize(tx, first.id, { splits: [{ accountId: acct['6100']!, amountCents: 90000 }], payeeId: vendor, remember: 'zelle to dana' }, userId))
+    const second = (await db.select().from(bankTransactions).where(sql`${bankTransactions.status} = 'new' and ${bankTransactions.description} like 'ZELLE%'`))[0]!
+    expect(second).toMatchObject({ suggestedAccountId: acct['6100'], payeeId: vendor })
+    // Entering it from the row, with no payee given, keeps the remembered one.
+    await db.transaction(tx => categorize(tx, second.id, { splits: [{ accountId: acct['6100']!, amountCents: 45000 }] }, userId))
+    await db.transaction(async tx => categorize(tx, (await line('DANA REYES DESIGN')).id, { splits: [{ accountId: acct['6100']!, amountCents: 12000 }], payeeId: vendor }, userId))
+    expect(await payeeTotals(db, 2026)).toEqual([{ id: vendor, name: 'Dana Reyes', vendor1099: false, address: null, bankCents: 135000, cardCents: 12000, count: 3 }])
+    expect(await payeeTotals(db, 2025)).toEqual([])
+    await expect(db.transaction(async tx => categorize(tx, (await line('USPTO')).id, { splits: [{ accountId: acct['6750']!, amountCents: 35000 }], payeeId: '00000000-0000-4000-8000-000000000009' }, userId))).rejects.toThrow(/payee/)
+  })
+
+  it('puts a card charge on a matter as a billable cost, and takes it back on undo', async () => {
+    const fee = await line('USPTO')
+    const done = await db.transaction(tx => categorize(tx, fee.id, { splits: [{ accountId: acct['6750']!, amountCents: 35000 }], matterExpense: { matterId, description: 'USPTO filing fee, one class' } }, userId))
+    const [cost] = await db.select().from(expenses).where(eq(expenses.id, done.expenseId!))
+    expect(cost).toMatchObject({ matterId, amountCents: 35000, incurredOn: '2026-10-07', kind: 'hard', billable: true, description: 'USPTO filing fee, one class', invoiceId: null })
+    const tagged = await db.select().from(journalLines).where(eq(journalLines.entryId, done.journalEntryId!))
+    expect(tagged.find(l => l.debitCents > 0)!.matterId).toBe(matterId)
+
+    // Once billed, the charge cannot be pulled out from under the invoice.
+    const invoiceId = await db.transaction(async tx => (await createDraft(tx, { matterId }, userId)).id)
+    await expect(db.transaction(tx => undoTxn(tx, fee.id, userId))).rejects.toThrow(/on an invoice/)
+    await db.update(expenses).set({ invoiceId: null }).where(eq(expenses.id, cost!.id))
+    await db.delete(invoices).where(eq(invoices.id, invoiceId))
+    await db.transaction(tx => undoTxn(tx, fee.id, userId))
+    expect(await db.$count(expenses)).toBe(0)
+    expect((await line('USPTO')).expenseId).toBeNull()
+
+    // Money in, or a split, cannot be a matter cost.
+    await expect(db.transaction(tx => categorize(tx, fee.id, { splits: [{ accountId: acct['6750']!, amountCents: 30000 }, { accountId: acct['6400']!, amountCents: 5000 }], matterExpense: { matterId } }, userId))).rejects.toThrow(/its own line/)
   })
 })

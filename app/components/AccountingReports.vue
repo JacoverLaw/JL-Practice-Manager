@@ -2,11 +2,12 @@
 import { formatCents } from '#shared/practice'
 
 /** Profit and loss, balance sheet and trial balance for a chosen period, each downloadable. */
-const report = ref<'profit-and-loss' | 'balance-sheet' | 'trial-balance'>('profit-and-loss')
+const report = ref<'profit-and-loss' | 'balance-sheet' | 'trial-balance' | 'payees'>('profit-and-loss')
 const REPORTS = [
   { label: 'Profit and loss', value: 'profit-and-loss' },
   { label: 'Balance sheet', value: 'balance-sheet' },
-  { label: 'Trial balance', value: 'trial-balance' }
+  { label: 'Trial balance', value: 'trial-balance' },
+  { label: 'Payees (1099)', value: 'payees' }
 ]
 const { period, customFrom, customTo, range, periods } = useReportPeriod('this_year')
 // A balance sheet or trial balance is as of a day; a future period end means "as of today".
@@ -17,7 +18,16 @@ const { data: pl } = await useFetch('/api/accounting/reports/profit-and-loss', {
 const { data: bs } = await useFetch('/api/accounting/reports/balance-sheet', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 const { data: tb } = await useFetch('/api/accounting/reports/trial-balance', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 
+// Payees are counted by calendar year: the year the chosen period ends in.
+const payeeYear = computed(() => Number(range.value.to.slice(0, 4)))
+const { data: payees, refresh: refreshPayees } = await useFetch('/api/accounting/reports/payees', { query: computed(() => ({ year: payeeYear.value })), transform: r => r as Exclude<typeof r, string> })
+async function mark1099(id: string, vendor1099: boolean) {
+  await $fetch(`/api/accounting/payees/${id}`, { method: 'PUT', body: { vendor1099 } })
+  await refreshPayees()
+}
+
 const exportUrl = computed(() => {
+  if (report.value === 'payees') return `/api/accounting/reports/payees?format=csv&year=${payeeYear.value}`
   const q = new URLSearchParams({ format: 'csv' })
   for (const [k, v] of Object.entries(query.value)) if (v) q.set(k, v)
   return `/api/accounting/reports/${report.value}?${q}`
@@ -256,6 +266,59 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
           </tr>
         </tbody>
       </table>
+    </UCard>
+
+    <UCard v-if="report === 'payees' && payees" :ui="{ body: 'p-0 sm:p-0' }">
+      <template #header>
+        <h2 class="font-semibold">
+          Payments by payee
+        </h2>
+        <p class="text-sm text-muted">
+          Calendar year {{ payees.year }} · from bank and card lines that name who was paid
+        </p>
+      </template>
+      <table v-if="payees.rows.length" class="w-full text-sm">
+        <thead class="bg-elevated/50 text-muted">
+          <tr>
+            <th class="px-4 py-2 text-left font-medium">
+              Payee
+            </th>
+            <th class="px-4 py-2 text-right font-medium">
+              From the bank account
+            </th>
+            <th class="px-4 py-2 text-right font-medium">
+              By card
+            </th>
+            <th class="px-4 py-2 text-right font-medium">
+              Gets a 1099
+            </th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-default">
+          <tr v-for="r in payees.rows" :key="r.id">
+            <td class="px-4 py-2">
+              {{ r.name }} <span class="text-muted">· {{ r.count }} payment{{ r.count === 1 ? '' : 's' }}</span>
+            </td>
+            <td class="px-4 py-2 text-right tabular-nums font-medium">
+              {{ money(r.bankCents) }}
+            </td>
+            <td class="px-4 py-2 text-right tabular-nums text-muted">
+              {{ money(r.cardCents) }}
+            </td>
+            <td class="px-4 py-2">
+              <USwitch :model-value="r.vendor1099" size="sm" class="justify-end" :aria-label="`${r.name} gets a 1099`" @update:model-value="v => mark1099(r.id, v)" />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="px-4 py-6 text-sm text-muted">
+        No payments name a payee in {{ payees.year }} yet. Choose "Paid to" when entering a bank line, and it will be counted here.
+      </p>
+      <template #footer>
+        <p class="text-sm text-muted">
+          A 1099 counts what was paid from the bank account. Card payments are reported by the card company, so they are shown apart. Check the filing threshold and who qualifies with your accountant.
+        </p>
+      </template>
     </UCard>
   </div>
 </template>
