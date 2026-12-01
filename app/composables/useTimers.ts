@@ -1,10 +1,12 @@
 import { formatClock } from '#shared/time'
+import { matterLabel, matterRef } from '#shared/practice'
 
 export interface Timer {
   id: string
   matterId: string | null
   matterNumber: string | null
   matterTitle: string | null
+  matterLabel: string | null
   description: string
   accumulatedSeconds: number
   startedAt: string | null
@@ -42,7 +44,7 @@ export function useTimers() {
     await load()
     return row.id
   }
-  async function update(id: string, body: { action?: 'start' | 'pause', matterId?: string | null, description?: string }) {
+  async function update(id: string, body: { action?: 'start' | 'pause', matterId?: string | null, description?: string, seconds?: number }) {
     await $fetch(`/api/timers/${id}`, { method: 'PATCH', body })
     await load()
   }
@@ -58,15 +60,24 @@ export function useTimers() {
   return { timers, loaded, running, tick, load, seconds, clock, create, update, discard, log }
 }
 
-/** Matters for pickers, labelled "2026-0001 · Title". */
+export interface MatterOption { id: string, label: string, number: string, clientId: string, clientName: string, title: string, closed: boolean }
+
+/**
+ * Matters for pickers, labelled "Client · Matter" and sorted so one client's
+ * matters sit together. Typing matches the client, the title or the number.
+ */
 export function useMatterOptions() {
-  const options = useState<{ id: string, label: string, clientName: string }[]>('matter-options', () => [])
+  const options = useState<MatterOption[]>('matter-options', () => [])
   async function load() {
-    const res = await $fetch<{ rows: { id: string, number: string, title: string, clientName: string }[] }>('/api/matters', { query: { scope: 'all', limit: 2000 } })
-    options.value = res.rows.map(m => ({ id: m.id, label: `${m.number} · ${m.title}`, clientName: m.clientName }))
+    const res = await $fetch<{ rows: { id: string, number: string, title: string, clientId: string, clientName: string, statusClosed: boolean }[] }>('/api/matters', { query: { scope: 'all', limit: 2000 } })
+    options.value = res.rows
+      .map(m => ({ id: m.id, label: matterLabel(m), number: matterRef(m) ?? '', clientId: m.clientId, clientName: m.clientName, title: m.title, closed: m.statusClosed }))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }))
   }
   return { options, load }
 }
+/** Fields a matter picker searches. */
+export const MATTER_FILTER_FIELDS = ['label', 'number']
 
 /** Today's date in the browser's own time zone, as YYYY-MM-DD. */
 export function today(): string {

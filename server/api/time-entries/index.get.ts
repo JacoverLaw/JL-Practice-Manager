@@ -1,16 +1,18 @@
-import { and, desc, eq, gte, lte } from 'drizzle-orm'
+import { and, desc, eq, gte, ilike, isNotNull, isNull, lte, or } from 'drizzle-orm'
 import { contacts, matters, timeEntries } from '../../db/schema'
 import { ListRange, timeValueCents } from '#shared/time'
 
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'practice')
   const q = await getValidatedQuery(event, ListRange.parse)
+  const like = q.q ? `%${q.q.replace(/[\\%_]/g, m => `\\${m}`)}%` : null
 
   const rows = await useDb().select({
     id: timeEntries.id,
     matterId: timeEntries.matterId,
     matterNumber: matters.number,
     matterTitle: matters.title,
+    clientId: matters.clientId,
     clientName: contacts.displayName,
     workedOn: timeEntries.workedOn,
     minutes: timeEntries.minutes,
@@ -24,6 +26,12 @@ export default defineEventHandler(async (event) => {
     .innerJoin(contacts, eq(contacts.id, matters.clientId))
     .where(and(
       q.matterId ? eq(timeEntries.matterId, q.matterId) : undefined,
+      q.clientId ? eq(matters.clientId, q.clientId) : undefined,
+      like ? or(ilike(timeEntries.description, like), ilike(matters.title, like), ilike(contacts.displayName, like)) : undefined,
+      q.state === 'unbilled' ? and(eq(timeEntries.billable, true), eq(timeEntries.billedInClio, false), isNull(timeEntries.invoiceId)) : undefined,
+      q.state === 'invoiced' ? isNotNull(timeEntries.invoiceId) : undefined,
+      q.state === 'clio' ? eq(timeEntries.billedInClio, true) : undefined,
+      q.state === 'nonbillable' ? eq(timeEntries.billable, false) : undefined,
       q.from ? gte(timeEntries.workedOn, q.from) : undefined,
       q.to ? lte(timeEntries.workedOn, q.to) : undefined
     ))

@@ -174,7 +174,7 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
   const meta: [string, string][] = []
   if (inv.issuedOn) meta.push(['Date', at(inv.issuedOn)])
   if (inv.dueOn) meta.push(['Due', at(inv.dueOn)])
-  if (layout.showMatterNumber) meta.push(['Matter', inv.matterNumber])
+  if (layout.showMatterNumber && inv.matterNumber) meta.push(['Matter', inv.matterNumber])
   let my = y
   for (const [label, value] of meta) {
     put(label, right - metaW, my, 60, { color: GREY })

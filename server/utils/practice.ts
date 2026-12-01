@@ -1,4 +1,5 @@
 import { sql, eq, inArray } from 'drizzle-orm'
+import { matterLabel } from '#shared/practice'
 import { contacts, matters, matterContacts, matterCounters } from '../db/schema'
 
 type Db = ReturnType<typeof useDb>
@@ -21,6 +22,7 @@ export interface ConflictInvolvement {
   matterId: string
   number: string
   title: string
+  clientName: string
   role: string
 }
 export interface ConflictMatch {
@@ -63,25 +65,26 @@ export async function searchConflicts(db: Db | Tx, terms: string[], selfContactI
       limit 25`)
     const candidates = [...contactRows]
 
-    const matterRows = await db.execute<{ id: string, number: string, title: string, score: number }>(sql`
-      select id, number, title,
-             greatest(similarity(title, ${term}), word_similarity(${term}, title)) as score
-      from matters
-      where title ilike ${like} or word_similarity(${term}, title) > 0.6
+    const matterRows = await db.execute<{ id: string, number: string, title: string, client: string, score: number }>(sql`
+      select m.id, m.number, m.title, c.display_name as client,
+             greatest(similarity(m.title, ${term}), word_similarity(${term}, m.title)) as score
+      from matters m join contacts c on c.id = m.client_id
+      where m.title ilike ${like} or word_similarity(${term}, m.title) > 0.6
       order by score desc
       limit 25`)
 
     const ids = candidates.map(r => r.id)
     const involvement = new Map<string, ConflictInvolvement[]>()
     if (ids.length) {
-      const asClient = await db.select({ contactId: matters.clientId, matterId: matters.id, number: matters.number, title: matters.title })
+      const clientName = sql<string>`(select c.display_name from contacts c where c.id = ${matters.clientId})`
+      const asClient = await db.select({ contactId: matters.clientId, matterId: matters.id, number: matters.number, title: matters.title, clientName })
         .from(matters).where(inArray(matters.clientId, ids))
-      const asParty = await db.select({ contactId: matterContacts.contactId, matterId: matters.id, number: matters.number, title: matters.title, role: matterContacts.role })
+      const asParty = await db.select({ contactId: matterContacts.contactId, matterId: matters.id, number: matters.number, title: matters.title, clientName, role: matterContacts.role })
         .from(matterContacts).innerJoin(matters, eq(matters.id, matterContacts.matterId))
         .where(inArray(matterContacts.contactId, ids))
       for (const r of [...asClient.map(r => ({ ...r, role: 'Client' })), ...asParty]) {
         const list = involvement.get(r.contactId) ?? []
-        list.push({ matterId: r.matterId, number: r.number, title: r.title, role: r.role })
+        list.push({ matterId: r.matterId, number: r.number, title: r.title, clientName: r.clientName, role: r.role })
         involvement.set(r.contactId, list)
       }
     }
@@ -92,7 +95,7 @@ export async function searchConflicts(db: Db | Tx, terms: string[], selfContactI
       term,
       matches: [
         ...found.map(r => ({ kind: 'contact' as const, id: r.id, name: r.name, score: Number(r.score), involvements: involvement.get(r.id) ?? [] })),
-        ...[...matterRows].map(r => ({ kind: 'matter' as const, id: r.id, name: `${r.number} · ${r.title}`, score: Number(r.score), involvements: [] }))
+        ...[...matterRows].map(r => ({ kind: 'matter' as const, id: r.id, name: matterLabel({ title: r.title, clientName: r.client }), score: Number(r.score), involvements: [] }))
       ]
     })
   }

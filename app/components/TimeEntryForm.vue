@@ -75,7 +75,7 @@ async function remove() {
 <template>
   <form class="space-y-4" @submit.prevent="save">
     <UFormField label="Matter">
-      <USelectMenu v-model="form.matterId" :items="matterOptions" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
+      <USelectMenu v-model="form.matterId" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
     </UFormField>
     <div class="grid grid-cols-2 gap-3">
       <UFormField label="Date">

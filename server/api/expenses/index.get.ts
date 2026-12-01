@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lte } from 'drizzle-orm'
+import { and, desc, eq, gte, ilike, isNotNull, isNull, lte, or } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { contacts, expenses, matters } from '../../db/schema'
 import { ListRange } from '#shared/time'
@@ -6,6 +6,7 @@ import { ListRange } from '#shared/time'
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'practice')
   const q = await getValidatedQuery(event, ListRange.parse)
+  const like = q.q ? `%${q.q.replace(/[\\%_]/g, m => `\\${m}`)}%` : null
   const vendor = alias(contacts, 'vendor')
 
   const rows = await useDb().select({
@@ -13,6 +14,7 @@ export default defineEventHandler(async (event) => {
     matterId: expenses.matterId,
     matterNumber: matters.number,
     matterTitle: matters.title,
+    clientId: matters.clientId,
     clientName: contacts.displayName,
     incurredOn: expenses.incurredOn,
     amountCents: expenses.amountCents,
@@ -30,6 +32,12 @@ export default defineEventHandler(async (event) => {
     .leftJoin(vendor, eq(vendor.id, expenses.vendorId))
     .where(and(
       q.matterId ? eq(expenses.matterId, q.matterId) : undefined,
+      q.clientId ? eq(matters.clientId, q.clientId) : undefined,
+      like ? or(ilike(expenses.description, like), ilike(expenses.category, like), ilike(vendor.displayName, like), ilike(matters.title, like), ilike(contacts.displayName, like)) : undefined,
+      q.state === 'unbilled' ? and(eq(expenses.billable, true), eq(expenses.billedInClio, false), isNull(expenses.invoiceId)) : undefined,
+      q.state === 'invoiced' ? isNotNull(expenses.invoiceId) : undefined,
+      q.state === 'clio' ? eq(expenses.billedInClio, true) : undefined,
+      q.state === 'nonbillable' ? eq(expenses.billable, false) : undefined,
       q.from ? gte(expenses.incurredOn, q.from) : undefined,
       q.to ? lte(expenses.incurredOn, q.to) : undefined
     ))

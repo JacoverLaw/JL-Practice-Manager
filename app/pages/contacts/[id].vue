@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { matterLabel, matterRef } from '#shared/practice'
 definePageMeta({ area: 'practice' })
 
 const route = useRoute()
@@ -110,8 +111,8 @@ async function setArchived(archived: boolean) {
             <ul v-if="data!.matters.length" class="divide-y divide-default">
               <li v-for="m in data!.matters" :key="m.id + m.role">
                 <NuxtLink :to="`/matters/${m.id}`" class="flex items-center gap-3 px-4 py-3 hover:bg-elevated/50">
-                  <span class="font-mono text-sm text-muted">{{ m.number }}</span>
-                  <span class="flex-1 truncate font-medium text-highlighted">{{ m.title }}</span>
+                  <span v-if="matterRef(m)" class="font-mono text-sm text-muted">{{ m.number }}</span>
+                  <span class="flex-1 truncate font-medium text-highlighted">{{ m.role === 'Client' ? m.title : matterLabel(m) }}</span>
                   <UBadge color="neutral" variant="outline" :label="m.role" />
                   <UBadge :color="(m.statusColor as any)" variant="subtle" :label="m.status" />
                 </NuxtLink>

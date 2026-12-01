@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { formatCents } from '#shared/practice'
+import type { DataColumn } from '~/utils/table'
+import { formatCents, matterRef } from '#shared/practice'
 import { formatHours } from '#shared/time'
 import { invoiceState } from '#shared/billing'
 
@@ -56,6 +57,34 @@ const ago = (at: string | null) => at ? new Intl.DateTimeFormat(undefined, { mon
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : ''
 const now = today()
+
+const right = { class: { th: 'text-right', td: 'text-right tabular-nums' } }
+type Ready = NonNullable<typeof ready.value>['rows'][number]
+const readyColumns: DataColumn<Ready>[] = [
+  { accessorKey: 'clientName', header: 'Client' },
+  { accessorKey: 'title', header: 'Matter' },
+  { accessorKey: 'minutes', header: 'Hours', meta: right, cell: ({ row }) => row.original.minutes ? formatHours(row.original.minutes) : '' },
+  { id: 'fees', accessorFn: r => r.timeCents + r.flatFeeCents, header: 'Fees', meta: right },
+  { accessorKey: 'expenseCents', header: 'Expenses', meta: right, cell: ({ row }) => row.original.expenseCents ? formatCents(row.original.expenseCents) : '' },
+  { accessorKey: 'totalCents', header: 'Total', meta: { class: { th: 'text-right', td: 'text-right tabular-nums font-medium text-highlighted' } }, cell: ({ row }) => formatCents(row.original.totalCents) },
+  { id: 'oldest', accessorFn: r => r.oldest ?? '', header: 'Oldest', cell: ({ row }) => date(row.original.oldest) },
+  { id: 'action', header: '', label: 'Action', sortable: false, fixed: true, meta: { class: { th: 'w-0', td: 'text-right' } } }
+]
+const invoiceColumns: DataColumn<Row>[] = [
+  { id: 'pick', header: '', label: 'Select', sortable: false, fixed: true, meta: { class: { th: 'w-8', td: 'w-8' } } },
+  { id: 'number', accessorFn: r => r.number ?? '', header: 'Invoice' },
+  { accessorKey: 'clientName', header: 'Client' },
+  { accessorKey: 'matterTitle', header: 'Matter' },
+  { id: 'issuedOn', accessorFn: r => r.issuedOn ?? '', header: 'Date', cell: ({ row }) => date(row.original.issuedOn) },
+  { id: 'dueOn', accessorFn: r => r.dueOn ?? '', header: 'Due', cell: ({ row }) => date(row.original.dueOn) },
+  { accessorKey: 'totalCents', header: 'Total', meta: right, cell: ({ row }) => formatCents(row.original.totalCents) },
+  { id: 'paid', accessorFn: r => r.paidCents, header: 'Paid', meta: right, hidden: true, cell: ({ row }) => row.original.paidCents ? formatCents(row.original.paidCents) : '' },
+  { id: 'balance', accessorFn: r => r.status === 'issued' ? r.totalCents - r.paidCents : 0, header: 'Balance', meta: right, cell: ({ row }) => row.original.status === 'issued' ? formatCents(row.original.totalCents - row.original.paidCents) : '' },
+  { id: 'state', accessorFn: r => invoiceState(r, now).label, header: 'Status' },
+  { id: 'clientEmail', accessorFn: r => r.clientEmail ?? '', header: 'Client email', hidden: true },
+  { id: 'sentAt', accessorFn: r => r.sentAt ?? '', header: 'Emailed', hidden: true, cell: ({ row }) => ago(row.original.sentAt) },
+  { id: 'remindedAt', accessorFn: r => r.remindedAt ?? '', header: 'Last reminder', hidden: true, cell: ({ row }) => ago(row.original.remindedAt) }
+]
 </script>
 
 <template>
@@ -79,65 +108,24 @@ const now = today()
           <span class="text-2xl font-semibold tabular-nums">{{ formatCents(ready?.totalCents ?? 0) }}</span>
           <span class="text-muted">unbilled across {{ ready?.rows.length ?? 0 }} {{ ready?.rows.length === 1 ? 'matter' : 'matters' }}</span>
         </div>
-        <UCard v-if="ready?.rows.length" :ui="{ body: 'p-0 sm:p-0' }">
-          <table class="w-full text-sm">
-            <thead class="text-left text-muted border-b border-default">
-              <tr>
-                <th class="px-4 py-2.5 font-medium">
-                  Matter
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Hours
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Fees
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Expenses
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Total
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Oldest
-                </th>
-                <th class="px-4 py-2.5" />
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-default">
-              <tr v-for="r in ready.rows" :key="r.matterId">
-                <td class="px-4 py-2.5">
-                  <NuxtLink :to="`/matters/${r.matterId}`" class="font-medium text-highlighted hover:underline">{{ r.title }}</NuxtLink>
-                  <div class="text-xs text-muted">
-                    <span class="font-mono">{{ r.number }}</span> · {{ r.clientName }}
-                  </div>
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">
-                  {{ r.minutes ? formatHours(r.minutes) : '' }}
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">
-                  {{ r.timeCents + r.flatFeeCents ? formatCents(r.timeCents + r.flatFeeCents) : '' }}
-                  <div v-if="r.flatFeeCents" class="text-xs text-muted">
-                    flat fee
-                  </div>
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">
-                  {{ r.expenseCents ? formatCents(r.expenseCents) : '' }}
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums font-medium text-highlighted">
-                  {{ formatCents(r.totalCents) }}
-                </td>
-                <td class="px-4 py-2.5 text-muted whitespace-nowrap">
-                  {{ date(r.oldest) }}
-                </td>
-                <td class="px-4 py-2.5 text-right whitespace-nowrap">
-                  <UButton v-if="r.draftId" color="neutral" variant="outline" size="xs" label="Open draft" :to="`/billing/${r.draftId}`" />
-                  <UButton v-else size="xs" label="Start invoice" :loading="starting === r.matterId" @click="start(r.matterId)" />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </UCard>
+        <DataTable v-if="ready?.rows.length" name="billing-ready" :data="ready.rows" :columns="readyColumns" :default-sort="{ id: 'clientName', desc: false }">
+          <template #title-cell="{ row }">
+            <NuxtLink :to="`/matters/${row.original.matterId}`" class="font-medium text-highlighted hover:underline">{{ row.original.title }}</NuxtLink>
+            <div v-if="matterRef(row.original)" class="text-xs text-muted font-mono">
+              {{ matterRef(row.original) }}
+            </div>
+          </template>
+          <template #fees-cell="{ row }">
+            {{ row.original.timeCents + row.original.flatFeeCents ? formatCents(row.original.timeCents + row.original.flatFeeCents) : '' }}
+            <div v-if="row.original.flatFeeCents" class="text-xs text-muted">
+              flat fee
+            </div>
+          </template>
+          <template #action-cell="{ row }">
+            <UButton v-if="row.original.draftId" color="neutral" variant="outline" size="xs" label="Open draft" :to="`/billing/${row.original.draftId}`" />
+            <UButton v-else size="xs" label="Start invoice" :loading="starting === row.original.matterId" @click="start(row.original.matterId)" />
+          </template>
+        </DataTable>
         <div v-else class="flex flex-col items-center text-center gap-2 py-20">
           <UIcon name="i-lucide-circle-check" class="size-9 text-success" />
           <p class="font-medium">
@@ -174,72 +162,34 @@ const now = today()
             <UButton v-if="overdue.length" size="xs" color="neutral" variant="outline" :label="`Overdue (${overdue.length})`" @click="pickOnly(overdue)" />
           </template>
         </div>
-        <UCard v-if="list?.rows.length" :ui="{ body: 'p-0 sm:p-0' }">
-          <table class="w-full text-sm">
-            <thead class="text-left text-muted border-b border-default">
-              <tr>
-                <th class="pl-4 w-8">
-                  <UCheckbox v-if="emailable.length" :model-value="allPicked" aria-label="Select all" @update:model-value="v => pickOnly(v ? emailable : [])" />
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Invoice
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Matter
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Date
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Due
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Total
-                </th>
-                <th class="px-4 py-2.5 font-medium text-right">
-                  Balance
-                </th>
-                <th class="px-4 py-2.5 font-medium">
-                  Status
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-default">
-              <tr v-for="r in list.rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" @click="navigateTo(`/billing/${r.id}`)">
-                <td class="pl-4" @click.stop>
-                  <UCheckbox v-if="canEmail(r)" :model-value="picked.includes(r.id)" :aria-label="`Select invoice ${r.number}`" @update:model-value="v => toggle(r.id, v === true)" />
-                </td>
-                <td class="px-4 py-2.5 font-mono">
-                  <NuxtLink :to="`/billing/${r.id}`" class="hover:underline">{{ r.number ?? 'Draft' }}</NuxtLink>
-                </td>
-                <td class="px-4 py-2.5">
-                  <span class="font-medium text-highlighted">{{ r.matterTitle }}</span>
-                  <div class="text-xs text-muted">
-                    {{ r.clientName }}
-                  </div>
-                </td>
-                <td class="px-4 py-2.5 whitespace-nowrap">
-                  {{ date(r.issuedOn) }}
-                </td>
-                <td class="px-4 py-2.5 whitespace-nowrap">
-                  {{ date(r.dueOn) }}
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">
-                  {{ formatCents(r.totalCents) }}
-                </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">
-                  {{ r.status === 'issued' ? formatCents(r.totalCents - r.paidCents) : '' }}
-                </td>
-                <td class="px-4 py-2.5">
-                  <UBadge :color="invoiceState(r, now).color" variant="subtle" :label="invoiceState(r, now).label" />
-                  <div v-if="canEmail(r) && (r.sentAt || r.remindedAt)" class="text-xs text-muted mt-0.5 whitespace-nowrap">
-                    <span v-if="r.sentAt">Emailed {{ ago(r.sentAt) }}</span><span v-if="r.remindedAt">{{ r.sentAt ? ', ' : '' }}{{ r.reminders > 1 ? `${r.reminders} reminders, last` : 'reminded' }} {{ ago(r.remindedAt) }}</span>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </UCard>
+        <DataTable
+          v-if="list?.rows.length"
+          name="billing-invoices"
+          :data="list.rows"
+          :columns="invoiceColumns"
+          @select="(_e, row) => navigateTo(`/billing/${row.original.id}`)"
+        >
+          <template #pick-header>
+            <UCheckbox v-if="emailable.length" :model-value="allPicked" aria-label="Select all" @update:model-value="v => pickOnly(v ? emailable : [])" />
+          </template>
+          <template #pick-cell="{ row }">
+            <span @click.stop>
+              <UCheckbox v-if="canEmail(row.original)" :model-value="picked.includes(row.original.id)" :aria-label="`Select invoice ${row.original.number}`" @update:model-value="v => toggle(row.original.id, v === true)" />
+            </span>
+          </template>
+          <template #number-cell="{ row }">
+            <NuxtLink :to="`/billing/${row.original.id}`" class="font-mono hover:underline">{{ row.original.number ?? 'Draft' }}</NuxtLink>
+          </template>
+          <template #clientName-cell="{ row }">
+            <span class="font-medium text-highlighted">{{ row.original.clientName }}</span>
+          </template>
+          <template #state-cell="{ row }">
+            <UBadge :color="invoiceState(row.original, now).color" variant="subtle" :label="invoiceState(row.original, now).label" />
+            <div v-if="canEmail(row.original) && (row.original.sentAt || row.original.remindedAt)" class="text-xs text-muted mt-0.5 whitespace-nowrap">
+              <span v-if="row.original.sentAt">Emailed {{ ago(row.original.sentAt) }}</span><span v-if="row.original.remindedAt">{{ row.original.sentAt ? ', ' : '' }}{{ row.original.reminders > 1 ? `${row.original.reminders} reminders, last` : 'reminded' }} {{ ago(row.original.remindedAt) }}</span>
+            </div>
+          </template>
+        </DataTable>
         <p v-else class="text-muted py-16 text-center">
           No invoices here yet.
         </p>

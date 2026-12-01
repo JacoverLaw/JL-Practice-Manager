@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
-import type { TableColumn } from '@nuxt/ui'
+import type { DataColumn } from '~/utils/table'
 
 definePageMeta({ area: 'practice' })
 
@@ -26,10 +26,12 @@ const { data, status, refresh } = await useFetch<{ rows: Row[] }>('/api/contacts
 watchDebounced(query, () => refresh(), { debounce: 200 })
 
 const adding = ref(false)
-const columns: TableColumn<Row>[] = [
+const columns: DataColumn<Row>[] = [
   { accessorKey: 'displayName', header: 'Name' },
-  { accessorKey: 'email', header: 'Email' },
-  { accessorKey: 'phone', header: 'Phone' },
+  { id: 'type', accessorFn: r => r.type === 'company' ? 'Company' : 'Person', header: 'Type', hidden: true },
+  { id: 'jobTitle', accessorFn: r => r.jobTitle ?? '', header: 'Job title', hidden: true },
+  { id: 'email', accessorFn: r => r.email ?? '', header: 'Email' },
+  { id: 'phone', accessorFn: r => r.phone ?? '', header: 'Phone' },
   { accessorKey: 'matterCount', header: 'Matters as client', meta: { class: { th: 'text-right', td: 'text-right tabular-nums' } } }
 ]
 
@@ -60,12 +62,11 @@ async function onSaved(c: { id: string }) {
     </template>
 
     <template #body>
-      <UTable
+      <DataTable
+        name="contacts"
         :data="data?.rows ?? []"
         :columns="columns"
         :loading="status === 'pending'"
-        class="border border-default rounded-lg"
-        :ui="{ tr: 'cursor-pointer' }"
         @select="(_e, row) => navigateTo(`/contacts/${row.original.id}`)"
       >
         <template #displayName-cell="{ row }">
@@ -80,7 +81,7 @@ async function onSaved(c: { id: string }) {
             {{ q || type !== 'all' || archived ? 'No contacts match these filters.' : 'No contacts yet. Add your first one to get started.' }}
           </div>
         </template>
-      </UTable>
+      </DataTable>
 
       <UModal v-model:open="adding" title="New contact" description="Add a person or a company.">
         <template #body>
