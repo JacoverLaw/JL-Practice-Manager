@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, expenses, invoiceLines, invoices, matterContacts, matters, timeEntries, users } from '../server/db/schema'
+import { contacts, expenses, invoiceLines, invoices, matterContacts, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice } from '../server/utils/billing'
 import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
 
@@ -262,5 +262,68 @@ suite('importing from Clio', () => {
 
     const again = await planImport(db, data)
     expect(again.summary.expenses).toMatchObject({ create: 0, unchanged: 3, fromTime: 0 })
+  })
+
+  it('copies issued invoices with what was paid and what is still owed', async () => {
+    const [user] = await db.select().from(users).limit(1)
+    const [taken] = await db.select().from(invoices).where(eq(invoices.status, 'issued'))
+    const T = '2026-01-05T10:00:00Z'
+    const data: ClioData = {
+      ...clio,
+      activities: [
+        { id: 901, type: 'TimeEntry', date: '2025-03-04', quantity_in_hours: 1.4, rounded_quantity_in_hours: 1.4, price: 425, total: 595, note: 'Draft application', billed: true, matter: { id: 501 }, bill: { id: 7001 }, updated_at: T },
+        { id: 904, type: 'TimeEntry', date: '2025-03-07', quantity_in_hours: 0, flat_rate: true, price: 1850, total: 1850, note: 'Filing, flat fee', billed: true, matter: { id: 501 }, bill: { id: 7001 }, updated_at: T },
+        { id: 911, type: 'ExpenseEntry', date: '2025-03-04', price: 350, total: 350, note: 'USPTO filing fee', billed: true, matter: { id: 501 }, bill: { id: 7001 }, updated_at: T }
+      ],
+      bills: [
+        // Itemized, part paid, with a $100 discount that only shows in the total. No matter named: found from its entries.
+        { id: 7001, number: taken!.number, state: 'awaiting_payment', issued_at: '2025-03-31', due_at: '2025-04-30', total: 2695, paid: 500, balance: 2195, client: { id: 101 }, updated_at: T },
+        { id: 7002, number: '4002', state: 'paid', issued_at: '2025-01-15', due_at: '2025-02-14', paid_at: '2025-02-01T12:00:00Z', total: '300.0', paid: '300.0', balance: 0, client: { id: 101 }, matters: [{ id: 502 }], updated_at: T },
+        { id: 7003, number: '4003', state: 'draft', total: 80, balance: 80, client: { id: 101 }, matters: [{ id: 501 }] },
+        { id: 7004, number: '4004', state: 'void', issued_at: '2025-01-20', total: 100, balance: 0, client: { id: 101 }, matters: [{ id: 502 }], updated_at: T },
+        { id: 7005, number: '4005', state: 'awaiting_payment', issued_at: '2025-05-01', total: 50, balance: 50, client: { id: 101, name: 'Halcyon Robotics, Inc.' }, updated_at: T }
+      ]
+    }
+    const plan = await planImport(db, data)
+    expect(plan.summary.invoices).toEqual({ inClio: 5, create: 3, update: 0, unchanged: 0, skip: 1, notIssued: 1, unpaid: 1, outstandingCents: 219500, paid: 1, void: 1 })
+    expect(plan.summary.problems.find(p => p.kind === 'invoice')).toMatchObject({ label: 'Invoice 4005 · Halcyon Robotics, Inc.', reason: 'Clio does not say which of the client\'s matters it is for.' })
+    await db.transaction(tx => applyImport(tx, plan, user!.id))
+
+    const [m501] = await db.select().from(matters).where(eq(matters.clioId, 501))
+    const copied = await db.select().from(invoices).where(sql`${invoices.clioId} is not null`).orderBy(invoices.clioId)
+    // The number was already used here, so the Clio one is kept apart.
+    expect(copied.map(i => [i.number, i.status, i.totalCents, i.paidCents, i.issuedOn, i.dueOn])).toEqual([
+      [`${taken!.number}-C`, 'issued', 269500, 50000, '2025-03-31', '2025-04-30'],
+      ['4002', 'paid', 30000, 30000, '2025-01-15', '2025-02-14'],
+      ['4004', 'void', 10000, 0, '2025-01-20', null]
+    ])
+    expect(copied[0]!.matterId).toBe(m501!.id)
+    const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, copied[0]!.id)).orderBy(invoiceLines.date, invoiceLines.amountCents)
+    expect(lines.map(l => [l.kind, l.amountCents, l.minutes, !!l.timeEntryId, !!l.expenseId, l.clioBalancing])).toEqual([
+      ['expense', 35000, null, false, true, false],
+      ['time', 59500, 84, true, false, false],
+      ['flat_fee', 185000, null, false, false, false],
+      ['adjustment', -10000, null, false, false, true]
+    ])
+    const [t901] = await db.select().from(timeEntries).where(eq(timeEntries.clioId, 901))
+    expect(t901!.invoiceId).toBe(copied[0]!.id)
+    const paid = await db.select().from(payments).where(eq(payments.fromClio, true)).orderBy(payments.amountCents)
+    expect(paid.map(p => [p.amountCents, p.receivedOn])).toEqual([[30000, '2025-02-01'], [50000, '2026-01-05']])
+
+    // Nothing changes on a second run; a payment made in Clio since then comes across on a third.
+    expect((await planImport(db, data)).summary.invoices).toMatchObject({ create: 0, update: 0, unchanged: 3 })
+    const later = { ...data, bills: data.bills!.map(b => b.id === 7001 ? { ...b, state: 'paid', paid: 2695, balance: 0, paid_at: '2026-02-02T09:00:00Z', updated_at: '2026-02-02T09:00:00Z' } : b) }
+    const next = await planImport(db, later)
+    expect(next.summary.invoices).toMatchObject({ create: 0, update: 1, unchanged: 2, paid: 1 })
+    await db.transaction(tx => applyImport(tx, next, user!.id))
+    const [now7001] = await db.select().from(invoices).where(eq(invoices.clioId, 7001))
+    expect(now7001).toMatchObject({ status: 'paid', paidCents: 269500, totalCents: 269500 })
+    expect(await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, now7001!.id))).toHaveLength(4)
+
+    // Once a payment is recorded here, Clio no longer overrides the invoice.
+    const [i4002] = await db.select().from(invoices).where(eq(invoices.clioId, 7002))
+    await db.insert(payments).values({ invoiceId: i4002!.id, receivedOn: '2026-03-01', amountCents: 100, method: 'check' })
+    const kept = await planImport(db, { ...data, bills: data.bills!.map(b => b.id === 7002 ? { ...b, updated_at: '2026-04-01T00:00:00Z' } : b) })
+    expect(kept.invoices.find(s => s.clioId === 7002)!.action).toBe('kept')
   })
 })

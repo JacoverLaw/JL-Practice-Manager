@@ -264,6 +264,9 @@ export const invoices = pgTable('invoices', {
   totalCents: integer('total_cents').notNull().default(0),
   paidCents: integer('paid_cents').notNull().default(0),
   voidReason: text('void_reason'),
+  /** Set on a bill copied from Clio, so importing again updates it rather than duplicating it. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -289,6 +292,8 @@ export const invoiceLines = pgTable('invoice_lines', {
   rateCents: integer('rate_cents'),
   /** May be negative on an adjustment line (a credit). */
   amountCents: integer('amount_cents').notNull(),
+  /** The line that makes a copied Clio bill add up to Clio's total. Rebuilt on each import. */
+  clioBalancing: boolean('clio_balancing').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [index('invoice_lines_invoice_idx').on(t.invoiceId)])
 
@@ -307,6 +312,8 @@ export const payments = pgTable('payments', {
   method: paymentMethod('method').notNull(),
   reference: text('reference'),
   notes: text('notes'),
+  /** The amount Clio showed as paid on a copied bill. Replaced when the bill is imported again. */
+  fromClio: boolean('from_clio').notNull().default(false),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [

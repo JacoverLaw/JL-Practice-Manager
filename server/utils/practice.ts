@@ -76,7 +76,7 @@ export async function searchConflicts(db: Db | Tx, terms: string[], selfContactI
     const ids = candidates.map(r => r.id)
     const involvement = new Map<string, ConflictInvolvement[]>()
     if (ids.length) {
-      const clientName = sql<string>`(select c.display_name from contacts c where c.id = ${matters.clientId})`
+      const clientName = sql<string>`(select c.display_name from contacts c where c.id = "matters"."client_id")`
       const asClient = await db.select({ contactId: matters.clientId, matterId: matters.id, number: matters.number, title: matters.title, clientName })
         .from(matters).where(inArray(matters.clientId, ids))
       const asParty = await db.select({ contactId: matterContacts.contactId, matterId: matters.id, number: matters.number, title: matters.title, clientName, role: matterContacts.role })

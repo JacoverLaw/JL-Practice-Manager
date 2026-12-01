@@ -21,7 +21,7 @@ export default defineEventHandler(async (event) => {
         .from(contacts).where(eq(contacts.companyId, id)).orderBy(asc(contacts.displayName))
     : []
 
-  const cols = { id: matters.id, number: matters.number, title: matters.title, status: matterStatuses.name, statusColor: matterStatuses.color, openedOn: matters.openedOn, clientName: sql<string>`(select c.display_name from contacts c where c.id = ${matters.clientId})` }
+  const cols = { id: matters.id, number: matters.number, title: matters.title, status: matterStatuses.name, statusColor: matterStatuses.color, openedOn: matters.openedOn, clientName: sql<string>`(select c.display_name from contacts c where c.id = "matters"."client_id")` }
   const asClient = await db.select(cols).from(matters)
     .innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId))
     .where(eq(matters.clientId, id)).orderBy(desc(matters.openedOn))

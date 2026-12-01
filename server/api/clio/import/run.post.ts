@@ -14,7 +14,7 @@ export default defineEventHandler(async (event) => {
       await applyImport(tx, plan, user.id)
       const { samples: _samples, ...summary } = plan.summary
       const [row] = await tx.insert(clioImports).values({ userId: user.id, summary }).returning()
-      await audit(event, { action: 'clio.imported', entity: 'integration', after: { contacts: summary.contacts, matters: summary.matters, parties: summary.parties, time: summary.time, expenses: summary.expenses } }, tx)
+      await audit(event, { action: 'clio.imported', entity: 'integration', after: { contacts: summary.contacts, matters: summary.matters, parties: summary.parties, time: summary.time, expenses: summary.expenses, invoices: summary.invoices } }, tx)
       return { at: row!.at, summary: plan.summary }
     })
   }
