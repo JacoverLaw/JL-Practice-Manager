@@ -117,6 +117,8 @@ export const matters = pgTable('matters', {
   statusId: uuid('status_id').notNull().references(() => matterStatuses.id),
   practiceArea: text('practice_area'),
   description: text('description'),
+  /** The client's own file or purchase order number for this work. */
+  clientReference: text('client_reference'),
   billingMode: billingMode('billing_mode').notNull().default('hourly'),
   /** Money is stored as whole cents. */
   hourlyRateCents: integer('hourly_rate_cents'),
@@ -157,6 +159,21 @@ export const matterContacts = pgTable('matter_contacts', {
 ])
 
 /** The conflict search run when a matter was opened, kept as a permanent record. */
+/** A dated note on a matter's file: a call, a decision, something to remember. */
+export const matterNotes = pgTable('matter_notes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').references(() => users.id),
+  /** The day the note is about, which may be earlier than the day it was written. */
+  notedOn: date('noted_on').notNull(),
+  subject: text('subject').notNull().default(''),
+  body: text('body').notNull(),
+  /** Pinned notes stay at the top of the matter. */
+  pinned: boolean('pinned').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('matter_notes_matter_idx').on(t.matterId, t.notedOn)])
+
 export const conflictChecks = pgTable('conflict_checks', {
   id: uuid('id').primaryKey().defaultRandom(),
   matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'cascade' }),

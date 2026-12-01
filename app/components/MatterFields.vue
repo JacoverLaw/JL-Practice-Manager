@@ -7,6 +7,7 @@ export interface MatterForm {
   statusId: string
   practiceArea: string | undefined
   description: string
+  clientReference: string
   billingMode: 'hourly' | 'flat_fee' | 'mixed'
   hourlyRate: string
   flatFee: string
@@ -51,6 +52,10 @@ const BILLING = [
 
     <UFormField label="Description">
       <UTextarea v-model="form.description" :rows="2" autoresize class="w-full" />
+    </UFormField>
+
+    <UFormField label="Client reference" hint="Optional" help="The client's own file or purchase order number for this work.">
+      <UInput v-model="form.clientReference" class="w-full sm:max-w-xs" />
     </UFormField>
 
     <UFormField label="Billing">

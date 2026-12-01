@@ -12,6 +12,7 @@ import type { ExpenseRow } from '~/components/ExpenseForm.vue'
  * filters.
  */
 const props = defineProps<{ matterId?: string }>()
+const emit = defineEmits<{ changed: [] }>()
 
 interface Shared { matterNumber: string, matterTitle: string, clientId: string, clientName: string, billedInClio?: boolean, invoiceId?: string | null }
 interface TimeRow extends TimeEntryRow, Shared { valueCents: number }
@@ -146,10 +147,12 @@ function edit(r: Row) {
 async function savedTime() {
   editingTime.value = null
   await refreshTime()
+  emit('changed')
 }
 async function savedCost() {
   editingCost.value = null
   await refreshCosts()
+  emit('changed')
 }
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })

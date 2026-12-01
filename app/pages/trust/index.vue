@@ -125,7 +125,7 @@ const entryColumns: DataColumn<Entry>[] = [
         :data="balances"
         :columns="balanceColumns"
         :default-sort="{ id: 'clientName', desc: false }"
-        @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}#trust`)"
+        @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}?tab=trust`)"
       >
         <template #matterTitle-cell="{ row }">
           <span class="font-medium text-highlighted">{{ row.original.matterTitle }}</span>
@@ -143,7 +143,7 @@ const entryColumns: DataColumn<Entry>[] = [
         :data="entries?.rows ?? []"
         :columns="entryColumns"
         :default-sort="{ id: 'date', desc: true }"
-        @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}#trust`)"
+        @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}?tab=trust`)"
       >
         <template #kind-cell="{ row }">
           <span :class="{ 'line-through text-muted': row.original.reversedById }">{{ TRUST_KIND_LABEL[row.original.kind] }}</span>
