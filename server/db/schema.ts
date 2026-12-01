@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, index, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -61,6 +61,9 @@ export const contacts = pgTable('contacts', {
   address: text('address'),
   notes: text('notes'),
   archived: boolean('archived').notNull().default(false),
+  /** Set on records copied from Clio: Clio's id, and Clio's last-changed time at the last copy. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -121,6 +124,8 @@ export const matters = pgTable('matters', {
   templateId: uuid('template_id').references(() => matterTemplates.id, { onDelete: 'set null' }),
   openedOn: date('opened_on').notNull(),
   closedOn: date('closed_on'),
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -231,6 +236,14 @@ export const integrations = pgTable('integrations', {
   accountLabel: text('account_label'),
   connectedAt: timestamp('connected_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/** One row per completed copy from Clio, with what it did. */
+export const clioImports = pgTable('clio_imports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').references(() => users.id),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  summary: jsonb('summary').notNull()
 })
 
 export type Contact = typeof contacts.$inferSelect

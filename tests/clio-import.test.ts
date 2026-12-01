@@ -1,0 +1,158 @@
+/**
+ * The Clio import is planned and applied against a real Postgres database
+ * (TEST_DATABASE_URL), with made-up Clio data standing in for the API.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
+import { createDb } from '../server/utils/db'
+import { runMigrations } from '../server/utils/migrate'
+import { contacts, matterContacts, matters } from '../server/db/schema'
+import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
+
+describe('reading a Clio contact', () => {
+  it('maps people and companies', () => {
+    expect(contactValues({ id: 1, type: 'Person', first_name: 'Dana', last_name: 'Okafor', title: 'GC', primary_email_address: ' dana@example.com ' }))
+      .toMatchObject({ type: 'person', displayName: 'Dana Okafor', jobTitle: 'GC', email: 'dana@example.com', companyName: null })
+    expect(contactValues({ id: 2, type: 'Company', name: 'Halcyon Robotics, Inc.', title: 'ignored' }))
+      .toMatchObject({ type: 'company', displayName: 'Halcyon Robotics, Inc.', firstName: null, jobTitle: null })
+  })
+  it('splits a combined name and formats the primary address', () => {
+    const v = contactValues({
+      id: 3, type: 'Person', name: 'Mary Ann Lee',
+      addresses: [{ street: '1 Side St' }, { street: '200 W Main St', city: 'Chicago', province: 'IL', postal_code: '60601', country: 'United States', primary: true }]
+    })
+    expect(v).toMatchObject({ firstName: 'Mary Ann', lastName: 'Lee', address: '200 W Main St\nChicago, IL 60601\nUnited States' })
+  })
+  it('rejects a contact with no name', () => {
+    expect(contactValues({ id: 4, type: 'Person', name: ' ' })).toBeNull()
+  })
+})
+
+describe('reading lists from Clio', () => {
+  it('follows pages and falls back when Clio rejects a field', async () => {
+    const calls: string[] = []
+    const get = async (path: string, query: Record<string, string | number> = {}) => {
+      calls.push(path)
+      const fields = String(query.fields ?? '')
+      if (fields.includes('addresses')) throw Object.assign(new Error('bad field'), { data: { clioStatus: 400 } })
+      if (path === '/contacts.json') return { data: [{ id: 1, type: 'Company', name: 'A' }], meta: { paging: { next: 'https://app.clio.com/api/v4/contacts.json?page_token=2' } } }
+      if (path.includes('page_token=2')) return { data: [{ id: 2, type: 'Company', name: 'B' }], meta: { paging: {} } }
+      if (path === '/relationships.json') throw Object.assign(new Error('nope'), { statusCode: 502, data: { clioStatus: 404 } })
+      return { data: [] }
+    }
+    const data = await readClio(get as any)
+    expect(data.contacts.map(c => c.id)).toEqual([1, 2])
+    expect(data.notes).toHaveLength(2)
+    expect(data.notes[0]).toMatch(/mailing addresses/)
+    expect(data.notes[1]).toMatch(/related contacts/)
+    expect(calls.filter(c => c === '/contacts.json')).toHaveLength(2)
+  })
+})
+
+const url = process.env.TEST_DATABASE_URL
+const suite = url ? describe : describe.skip
+
+suite('importing from Clio', () => {
+  let db: ReturnType<typeof createDb>
+  const clio: ClioData = {
+    notes: [],
+    contacts: [
+      { id: 101, type: 'Company', name: 'Halcyon Robotics, Inc.', primary_email_address: 'ip@halcyon.example', updated_at: '2026-01-05T10:00:00Z' },
+      { id: 102, type: 'Person', first_name: 'Dana', last_name: 'Okafor', title: 'General Counsel', company: { id: 101 }, updated_at: '2026-01-05T10:00:00Z' },
+      { id: 103, type: 'Company', name: 'Brightline Beverage Co.', updated_at: '2026-01-05T10:00:00Z' },
+      { id: 104, type: 'Person', name: '' }
+    ],
+    matters: [
+      { id: 501, display_number: '00012-Halcyon', description: 'HALCYON word mark', status: 'open', billing_method: 'flat', open_date: '2025-03-01', client: { id: 101, name: 'Halcyon Robotics, Inc.' }, practice_area: { id: 1, name: 'Trademark' }, updated_at: '2026-01-05T10:00:00Z' },
+      { id: 502, display_number: '00013-Halcyon', description: 'Opposition v. Brightline', status: 'Closed', open_date: '2024-06-01', close_date: '2025-02-01', client: { id: 101 }, updated_at: '2026-01-05T10:00:00Z' },
+      { id: 503, display_number: '00014', description: 'No client here', status: 'Pending' },
+      { id: 504, display_number: '00015', description: 'Hidden client', status: 'Open', client: { id: 999, name: 'Someone Hidden' } }
+    ],
+    relationships: [
+      { id: 1, description: 'Opposing party', matter: { id: 502 }, contact: { id: 103 } },
+      { id: 2, description: '', matter: { id: 501 }, contact: { id: 102 } },
+      { id: 3, description: 'Ghost', matter: { id: 777 }, contact: { id: 102 } }
+    ]
+  }
+
+  beforeAll(async () => {
+    db = createDb(url!)
+    await db.execute(sql`drop schema if exists public cascade`)
+    await db.execute(sql`drop schema if exists drizzle cascade`)
+    await db.execute(sql`create schema public`)
+    await runMigrations(url!)
+    // Already typed in by hand before the import: must be matched, not duplicated.
+    await db.insert(contacts).values({ type: 'company', displayName: 'brightline beverage co.', companyName: 'brightline beverage co.', phone: '312-555-0100' })
+  })
+  afterAll(async () => {
+    await db.$client.end()
+  })
+
+  it('previews without saving anything', async () => {
+    const plan = await planImport(db, clio)
+    expect(plan.summary.contacts).toEqual({ inClio: 4, create: 2, link: 1, update: 0, unchanged: 0, skip: 1 })
+    expect(plan.summary.matters).toEqual({ inClio: 4, create: 2, update: 0, unchanged: 0, skip: 2 })
+    expect(plan.summary.parties.add).toBe(2)
+    expect(plan.summary.problems.map(p => p.reason)).toEqual([
+      'It has no name.', 'It has no client in Clio.', 'Its client (Someone Hidden) is not among the contacts Clio sent.'
+    ])
+    expect(plan.summary.samples.matters[0]).toEqual({ number: '00012-Halcyon', title: 'HALCYON word mark', client: 'Halcyon Robotics, Inc.', status: 'Open' })
+    expect(await db.$count(contacts)).toBe(1)
+    expect(await db.$count(matters)).toBe(0)
+  })
+
+  it('copies contacts, matters and related parties', async () => {
+    await db.transaction(async tx => applyImport(tx, await planImport(tx, clio)))
+    const all = await db.select().from(contacts)
+    expect(all).toHaveLength(3)
+    const halcyon = all.find(c => c.clioId === 101)!
+    const dana = all.find(c => c.clioId === 102)!
+    const brightline = all.find(c => c.clioId === 103)!
+    expect(dana).toMatchObject({ companyId: halcyon.id, jobTitle: 'General Counsel', displayName: 'Dana Okafor' })
+    expect(brightline).toMatchObject({ displayName: 'brightline beverage co.', phone: '312-555-0100' })
+
+    const ms = await db.select().from(matters).orderBy(matters.number)
+    expect(ms.map(m => [m.number, m.title, m.billingMode, m.openedOn, m.closedOn, m.practiceArea])).toEqual([
+      ['00012-Halcyon', 'HALCYON word mark', 'flat_fee', '2025-03-01', null, 'Trademark'],
+      ['00013-Halcyon', 'Opposition v. Brightline', 'hourly', '2024-06-01', '2025-02-01', null]
+    ])
+    expect(ms.every(m => m.clientId === halcyon.id)).toBe(true)
+    const parties = await db.select().from(matterContacts)
+    expect(parties.map(p => p.role).sort()).toEqual(['Opposing party', 'Related party'])
+  })
+
+  it('changes nothing when run again, and refreshes only what changed in Clio', async () => {
+    const [dana] = await db.select().from(contacts).where(eq(contacts.clioId, 102))
+    await db.update(contacts).set({ notes: 'Prefers email' }).where(eq(contacts.id, dana!.id))
+
+    const again = await planImport(db, clio)
+    expect(again.summary.contacts).toMatchObject({ create: 0, link: 0, update: 0, unchanged: 3 })
+    expect(again.summary.matters).toMatchObject({ create: 0, update: 0, unchanged: 2 })
+    expect(again.summary.parties.add).toBe(0)
+
+    const changed: ClioData = {
+      ...clio,
+      contacts: clio.contacts.map(c => c.id === 102 ? { ...c, title: 'Chief Legal Officer', updated_at: '2026-02-01T10:00:00Z' } : c),
+      matters: clio.matters.map(m => m.id === 501 ? { ...m, status: 'Closed', close_date: '2026-01-31', billing_method: 'hourly', updated_at: '2026-02-01T10:00:00Z' } : m)
+    }
+    const plan = await planImport(db, changed)
+    expect(plan.summary.contacts).toMatchObject({ update: 1, unchanged: 2 })
+    expect(plan.summary.matters).toMatchObject({ update: 1, unchanged: 1 })
+    await db.transaction(tx => applyImport(tx, plan))
+
+    const [after] = await db.select().from(contacts).where(eq(contacts.clioId, 102))
+    expect(after).toMatchObject({ jobTitle: 'Chief Legal Officer', notes: 'Prefers email', companyId: dana!.companyId })
+    const [m] = await db.select().from(matters).where(eq(matters.clioId, 501))
+    expect(m).toMatchObject({ closedOn: '2026-01-31', billingMode: 'flat_fee' })
+    expect(await db.$count(contacts)).toBe(3)
+    expect(await db.$count(matters)).toBe(2)
+  })
+
+  it('leaves out a Clio matter whose number is already used here', async () => {
+    const [client] = await db.select().from(contacts).where(eq(contacts.clioId, 101))
+    const [first] = await db.select().from(matters).limit(1)
+    await db.insert(matters).values({ number: '00020', title: 'Typed in by hand', clientId: client!.id, statusId: first!.statusId, openedOn: '2026-01-01' })
+    const plan = await planImport(db, { ...clio, matters: [...clio.matters, { id: 505, display_number: '00020', description: 'Clash', status: 'open', client: { id: 101 } }] })
+    expect(plan.summary.problems.at(-1)).toMatchObject({ label: '00020 · Clash', reason: 'A matter with this number already exists here.' })
+  })
+})

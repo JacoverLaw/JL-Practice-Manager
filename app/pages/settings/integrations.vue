@@ -172,6 +172,8 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
           </div>
         </div>
       </UCard>
+
+      <ClioImportCard v-if="data!.connected" class="mt-6" />
     </template>
   </UDashboardPanel>
 </template>
