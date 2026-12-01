@@ -51,25 +51,26 @@ async function run() {
   }
 }
 
-type Counts = Pick<ImportSummary, 'contacts' | 'matters' | 'time' | 'expenses'>
+type Counts = Pick<ImportSummary, 'contacts' | 'matters' | 'time' | 'expenses'> & { invoices?: ImportSummary['invoices'] }
 /** "835 contacts, 157 matters and 2,410 time entries", naming only what there is. */
 function adding(s: Counts) {
   const parts = [
     [s.contacts.create, 'contact', 'contacts'],
     [s.matters.create, 'matter', 'matters'],
     [s.time?.create ?? 0, 'time entry', 'time entries'],
-    [s.expenses?.create ?? 0, 'expense', 'expenses']
+    [s.expenses?.create ?? 0, 'expense', 'expenses'],
+    [s.invoices?.create ?? 0, 'invoice', 'invoices']
   ].filter(p => p[0]).map(([n, one, many]) => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`)
   if (!parts.length) return 'nothing new'
   return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 }
-const refreshed = (s: Counts) => s.contacts.update + s.matters.update + (s.time?.update ?? 0) + (s.expenses?.update ?? 0)
+const refreshed = (s: Counts) => s.contacts.update + s.matters.update + (s.time?.update ?? 0) + (s.expenses?.update ?? 0) + (s.invoices?.update ?? 0)
 
 const willChange = computed(() => {
   const s = preview.value
   if (!s) return 0
   return s.contacts.create + s.contacts.link + s.contacts.update + s.matters.create + s.matters.update + s.parties.add
-    + s.time.create + s.time.update + s.expenses.create + s.expenses.update
+    + s.time.create + s.time.update + s.expenses.create + s.expenses.update + s.invoices.create + s.invoices.update
 })
 const rows = computed(() => {
   const s = preview.value
@@ -78,7 +79,8 @@ const rows = computed(() => {
     { label: 'Contacts', inClio: s.contacts.inClio, add: s.contacts.create, match: s.contacts.link, update: s.contacts.update, same: s.contacts.unchanged, skip: s.contacts.skip },
     { label: 'Matters', inClio: s.matters.inClio, add: s.matters.create, match: 0, update: s.matters.update, same: s.matters.unchanged, skip: s.matters.skip },
     { label: 'Time entries', inClio: s.time.inClio, add: s.time.create, match: 0, update: s.time.update, same: s.time.unchanged, skip: s.time.skip },
-    { label: 'Expenses', inClio: s.expenses.inClio, add: s.expenses.create, match: 0, update: s.expenses.update, same: s.expenses.unchanged, skip: s.expenses.skip }
+    { label: 'Expenses', inClio: s.expenses.inClio, add: s.expenses.create, match: 0, update: s.expenses.update, same: s.expenses.unchanged, skip: s.expenses.skip },
+    { label: 'Invoices', inClio: s.invoices.inClio, add: s.invoices.create, match: 0, update: s.invoices.update, same: s.invoices.unchanged, skip: s.invoices.skip }
   ]
 })
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -168,6 +170,17 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
           :title="`${preview.expenses.fromTime.toLocaleString()} expenses were filed as time by an earlier import. Importing moves them to expenses and removes the mistaken time entries.`"
         />
 
+        <div v-if="preview.invoices.create || preview.invoices.update || preview.invoices.notIssued" class="text-sm space-y-1">
+          <p v-if="preview.invoices.create || preview.invoices.update">
+            Invoices to copy: <span class="font-medium">{{ preview.invoices.unpaid.toLocaleString() }} unpaid</span>
+            with <span class="font-medium">{{ formatCents(preview.invoices.outstandingCents) }}</span> outstanding,
+            {{ preview.invoices.paid.toLocaleString() }} paid<span v-if="preview.invoices.void">, {{ preview.invoices.void.toLocaleString() }} void</span>.
+            They keep their Clio numbers. Compare the outstanding figure with Clio before relying on it.
+          </p>
+          <p v-if="preview.invoices.notIssued" class="text-muted">
+            {{ preview.invoices.notIssued.toLocaleString() }} draft or unapproved Clio bills are not copied; their time and expenses stay unbilled here.
+          </p>
+        </div>
         <div v-if="preview.time.create || preview.expenses.create" class="text-sm space-y-1">
           <p v-if="preview.time.create">
             Time to add: <span class="font-medium">{{ preview.time.addHours.toLocaleString() }} hours</span>,
@@ -253,7 +266,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
         <UButton
           v-if="preview && willChange"
           icon="i-lucide-download"
-          :label="preview.contacts.create + preview.matters.create + preview.time.create + preview.expenses.create ? `Import ${adding(preview)}` : 'Import the changes'"
+          :label="preview.contacts.create + preview.matters.create + preview.time.create + preview.expenses.create + preview.invoices.create ? `Import ${adding(preview)}` : 'Import the changes'"
           :loading="busy === 'run'"
           :disabled="busy === 'preview'"
           @click="run"

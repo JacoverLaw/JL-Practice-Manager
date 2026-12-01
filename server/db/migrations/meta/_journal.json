@@ -78,6 +78,13 @@
       "when": 1796151273882,
       "tag": "0010_invoice_settings_email",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796155605470,
+      "tag": "0011_clio_invoices",
+      "breakpoints": true
     }
   ]
 }
