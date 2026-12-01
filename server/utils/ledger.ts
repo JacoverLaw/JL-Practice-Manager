@@ -4,10 +4,15 @@ import { journalEntries, journalLines, ledgerAccounts } from '../db/schema'
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
-export type SystemAccount = 'operating_bank' | 'trust_bank' | 'client_trust_funds' | 'fee_income'
+export type SystemAccount = 'operating_bank' | 'trust_bank' | 'client_trust_funds' | 'fee_income' | 'reimbursed_costs'
+  | 'client_costs_advanced' | 'client_costs_paid' | 'credit_card' | 'opening_balances'
+
+/** Accounts only the Trust screens may post to, so the trust ledger and the books can never drift apart. */
+export const TRUST_ONLY_ACCOUNTS: readonly string[] = ['trust_bank', 'client_trust_funds']
 
 export interface PostLine {
-  account: SystemAccount
+  /** One of the app's own accounts by role, or any account by id. */
+  account: SystemAccount | { id: string }
   debitCents?: number
   creditCents?: number
   matterId?: string | null
@@ -33,13 +38,15 @@ export async function postEntry(tx: Tx, input: { date: string, memo: string, sou
   const debit = input.lines.reduce((n, l) => n + (l.debitCents ?? 0), 0)
   const credit = input.lines.reduce((n, l) => n + (l.creditCents ?? 0), 0)
   if (debit !== credit || debit <= 0) throw ledgerFail(500, 'The entry does not balance, so nothing was saved.')
-  const keys = [...new Set(input.lines.map(l => l.account))]
-  const accounts = await tx.select({ id: ledgerAccounts.id, key: ledgerAccounts.systemKey }).from(ledgerAccounts).where(inArray(ledgerAccounts.systemKey, keys))
+  const keys = [...new Set(input.lines.map(l => l.account).filter((a): a is SystemAccount => typeof a === 'string'))]
+  const accounts = keys.length
+    ? await tx.select({ id: ledgerAccounts.id, key: ledgerAccounts.systemKey }).from(ledgerAccounts).where(inArray(ledgerAccounts.systemKey, keys))
+    : []
   const idOf = new Map(accounts.map(a => [a.key, a.id]))
   const [entry] = await tx.insert(journalEntries).values({ date: input.date, memo: input.memo, source: input.source, createdBy: input.userId }).returning()
   await tx.insert(journalLines).values(input.lines.map((l) => {
-    const accountId = idOf.get(l.account)
-    if (!accountId) throw ledgerFail(500, `The books have no "${l.account}" account.`)
+    const accountId = typeof l.account === 'string' ? idOf.get(l.account) : l.account.id
+    if (!accountId) throw ledgerFail(500, `The books have no "${String(l.account)}" account.`)
     return { entryId: entry!.id, accountId, debitCents: l.debitCents ?? 0, creditCents: l.creditCents ?? 0, matterId: l.matterId ?? null, clientId: l.clientId ?? null }
   }))
   return entry!.id

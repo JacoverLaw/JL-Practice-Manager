@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
-import { contacts, invoices, matters, payments, trustTransactions } from '../db/schema'
+import { contacts, invoiceLines, invoices, journalLines, ledgerAccounts, matters, payments, trustTransactions } from '../db/schema'
+import { splitPayment } from '#shared/billing'
 import { formatCents } from '#shared/practice'
 import { firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 import { lockInvoice, recalcInvoice } from './billing'
@@ -122,7 +123,7 @@ export async function payInvoiceFromTrust(tx: Tx, invoiceId: string, input: { re
     journalEntryId: trustEntry,
     createdBy: userId
   }).returning())
-  const payEntry = await postPaymentEntry(tx, { date: input.receivedOn, amountCents: input.amountCents, label, ...who }, userId)
+  const payEntry = await postPaymentEntry(tx, { invoiceId, date: input.receivedOn, amountCents: input.amountCents, label, ...who }, userId)
   const [payment] = await tx.insert(payments).values({
     invoiceId, receivedOn: input.receivedOn, amountCents: input.amountCents, method: 'trust',
     reference: input.reference || null, notes: input.notes || null,
@@ -131,12 +132,41 @@ export async function payInvoiceFromTrust(tx: Tx, invoiceId: string, input: { re
   return payment!
 }
 
-/** Books money arriving in the operating account against an invoice. */
-export async function postPaymentEntry(tx: Tx, input: { date: string, amountCents: number, label: string, matterId: string, clientId: string }, userId: string | null) {
+/**
+ * How much of the invoice is client costs, and how much of that earlier
+ * payments have already repaid. Amounts paid in Clio have no entry in the
+ * books; they are taken to have gone to costs first, like every payment here.
+ */
+async function costPosition(tx: Tx, invoiceId: string) {
+  const [inv] = await tx.select({ totalCents: invoices.totalCents }).from(invoices).where(eq(invoices.id, invoiceId)).limit(1)
+  const [lines] = await tx.select({ cents: sql<number>`coalesce(sum(${invoiceLines.amountCents}) filter (where ${invoiceLines.kind} = 'expense'), 0)::bigint`.mapWith(Number) })
+    .from(invoiceLines).where(eq(invoiceLines.invoiceId, invoiceId))
+  const costsDueCents = Math.max(0, Math.min(lines?.cents ?? 0, inv?.totalCents ?? 0))
+  const [booked] = await tx.select({ cents: sql<number>`coalesce(sum(${journalLines.creditCents}), 0)::bigint`.mapWith(Number) })
+    .from(payments)
+    .innerJoin(journalLines, eq(journalLines.entryId, payments.journalEntryId))
+    .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, journalLines.accountId))
+    .where(and(eq(payments.invoiceId, invoiceId), eq(ledgerAccounts.systemKey, 'reimbursed_costs')))
+  const [unbooked] = await tx.select({ cents: sql<number>`coalesce(sum(${payments.amountCents}), 0)::bigint`.mapWith(Number) })
+    .from(payments).where(and(eq(payments.invoiceId, invoiceId), sql`${payments.journalEntryId} is null`))
+  return { costsDueCents, costsAlreadyCents: Math.min(costsDueCents, (booked?.cents ?? 0) + (unbooked?.cents ?? 0)) }
+}
+
+/**
+ * Books money arriving in the operating account against an invoice, divided
+ * between reimbursed costs and fees. Call it before the payment row is saved.
+ */
+export async function postPaymentEntry(tx: Tx, input: { invoiceId: string, date: string, amountCents: number, label: string, matterId: string, clientId: string }, userId: string | null) {
   const who = { matterId: input.matterId, clientId: input.clientId }
+  const { costsDueCents, costsAlreadyCents } = await costPosition(tx, input.invoiceId)
+  const { costCents, feeCents } = splitPayment(input.amountCents, costsDueCents, costsAlreadyCents)
   return await postEntry(tx, {
     date: input.date, memo: `Payment received on ${input.label}`, source: 'payment', userId,
-    lines: [{ account: 'operating_bank', debitCents: input.amountCents, ...who }, { account: 'fee_income', creditCents: input.amountCents, ...who }]
+    lines: [
+      { account: 'operating_bank', debitCents: input.amountCents, ...who },
+      ...(feeCents > 0 ? [{ account: 'fee_income' as const, creditCents: feeCents, ...who }] : []),
+      ...(costCents > 0 ? [{ account: 'reimbursed_costs' as const, creditCents: costCents, ...who }] : [])
+    ]
   })
 }
 

@@ -1,95 +1,148 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
+import { ACCOUNT_TYPES } from '#shared/accounting'
+import type { AccountRow } from '~/components/AccountModal.vue'
 
 definePageMeta({ area: 'accounting' })
 
-const { data } = await useFetch('/api/accounting')
-const TYPE: Record<string, string> = { asset: 'Asset', liability: 'Liability', equity: 'Equity', income: 'Income', expense: 'Expense' }
+const route = useRoute()
+const router = useRouter()
+const toast = useToast()
+const TABS = [{ label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
+const tab = ref<'accounts' | 'journal' | 'reports'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
+watch(tab, t => router.replace({ query: { tab: t } }))
+
+const { data, refresh } = await useFetch('/api/accounting')
+
+// Accounts
+const showArchived = ref(false)
+const groups = computed(() => ACCOUNT_TYPES.map(t => ({
+  ...t,
+  accounts: (data.value?.accounts ?? []).filter(a => a.type === t.value && (showArchived.value || !a.archived))
+})).filter(g => g.accounts.length))
+const inBalance = computed(() => data.value?.debitCents === data.value?.creditCents)
+const editing = ref<AccountRow | null>(null)
+const accountOpen = ref(false)
+function editAccount(a: AccountRow | null) {
+  editing.value = a
+  accountOpen.value = true
+}
+
+// Journal
+const entryOpen = ref(false)
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand' }
+type Entry = NonNullable<typeof data.value>['entries'][number]
+const reversing = ref<Entry | null>(null)
+const reason = ref('')
+const busy = ref(false)
+async function reverse() {
+  if (!reversing.value || !reason.value.trim()) return
+  busy.value = true
+  try {
+    await $fetch(`/api/accounting/entries/${reversing.value.id}/reverse`, { method: 'POST', body: { reason: reason.value } })
+    reversing.value = null
+    toast.add({ title: 'Entry reversed', color: 'success' })
+    await refresh()
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not reverse this', color: 'error' })
+  }
+  finally {
+    busy.value = false
+  }
+}
+const canReverse = (e: Entry) => e.source === 'manual' && !e.reversesId && !e.reversedById
+
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
+const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : formatCents(cents)
 </script>
 
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Accounting" />
+      <UDashboardNavbar title="Accounting">
+        <template #right>
+          <UButton v-if="tab === 'accounts'" icon="i-lucide-plus" label="Add account" @click="editAccount(null)" />
+          <UButton v-if="tab === 'journal'" icon="i-lucide-plus" label="New entry" @click="entryOpen = true" />
+        </template>
+      </UDashboardNavbar>
+      <UDashboardToolbar>
+        <UTabs v-model="tab" :items="TABS" :content="false" size="xs" />
+        <USwitch v-if="tab === 'accounts'" v-model="showArchived" label="Show archived" size="sm" />
+        <span class="flex-1" />
+        <UBadge :color="inBalance ? 'success' : 'error'" variant="subtle" :label="inBalance ? 'Books in balance' : 'Books out of balance'" />
+      </UDashboardToolbar>
     </template>
-    <template #body>
-      <UAlert
-        color="info"
-        variant="subtle"
-        icon="i-lucide-info"
-        title="The books are just getting started."
-        description="Trust deposits, payments out of trust and invoice payments are entered here by themselves. Bank feeds, bills, expenses and reports come in later steps."
-      />
-      <div class="grid gap-6 xl:grid-cols-2">
-        <UCard :ui="{ body: 'p-0 sm:p-0' }">
-          <template #header>
-            <h2 class="font-semibold">
-              Accounts
-            </h2>
-          </template>
-          <table class="w-full text-sm">
-            <thead class="bg-elevated/50 text-muted">
-              <tr>
-                <th class="px-4 py-2 text-left font-medium">
-                  Account
-                </th>
-                <th class="px-4 py-2 text-left font-medium">
-                  Type
-                </th>
-                <th class="px-4 py-2 text-right font-medium">
-                  Balance
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-default">
-              <tr v-for="a in data?.accounts ?? []" :key="a.id">
-                <td class="px-4 py-2">
-                  <span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}
-                </td>
-                <td class="px-4 py-2 text-muted">
-                  {{ TYPE[a.type] }}
-                </td>
-                <td class="px-4 py-2 text-right tabular-nums font-medium">
-                  {{ formatCents(a.balanceCents) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <template #footer>
-            <div class="flex items-center gap-2 text-sm">
-              <UBadge :color="data?.debitCents === data?.creditCents ? 'success' : 'error'" variant="subtle" :label="data?.debitCents === data?.creditCents ? 'In balance' : 'Out of balance'" />
-              <span class="text-muted">Total debits {{ formatCents(data?.debitCents ?? 0) }}, total credits {{ formatCents(data?.creditCents ?? 0) }}.</span>
-            </div>
-          </template>
-        </UCard>
 
-        <UCard :ui="{ body: 'p-0 sm:p-0' }">
+    <template #body>
+      <div v-if="tab === 'accounts'" class="max-w-3xl space-y-6">
+        <UCard v-for="g in groups" :key="g.value" :ui="{ body: 'p-0 sm:p-0' }">
           <template #header>
             <h2 class="font-semibold">
-              Latest entries
+              {{ g.plural }}
             </h2>
           </template>
+          <ul class="divide-y divide-default text-sm">
+            <li v-for="a in g.accounts" :key="a.id" class="flex items-center gap-3 px-4 py-2.5 hover:bg-elevated/50">
+              <NuxtLink :to="`/accounting/accounts/${a.id}`" class="flex flex-1 items-center gap-3 min-w-0">
+                <span class="font-mono text-muted w-12">{{ a.code }}</span>
+                <span class="flex-1 truncate" :class="{ 'text-muted line-through': a.archived }">{{ a.name }}</span>
+                <span class="tabular-nums font-medium" :class="{ 'text-muted': !a.balanceCents }">{{ money(a.balanceCents) }}</span>
+              </NuxtLink>
+              <UButton icon="i-lucide-pencil" color="neutral" variant="ghost" size="xs" :aria-label="`Edit ${a.name}`" @click="editAccount(a)" />
+            </li>
+          </ul>
+        </UCard>
+        <p class="text-sm text-muted">
+          Income and expense balances here are totals since the books began. For a period, see Reports.
+        </p>
+      </div>
+
+      <div v-else-if="tab === 'journal'" class="max-w-3xl">
+        <UCard :ui="{ body: 'p-0 sm:p-0' }">
           <ul v-if="data?.entries.length" class="divide-y divide-default text-sm">
-            <li v-for="e in data.entries" :key="e.id" class="px-4 py-3">
-              <div class="flex items-baseline gap-3">
+            <li v-for="e in data.entries" :key="e.id" class="px-4 py-3" :class="{ 'text-muted': e.reversedById || e.reversesId }">
+              <div class="flex items-center gap-3">
                 <span class="text-muted whitespace-nowrap">{{ date(e.date) }}</span>
-                <span class="font-medium">{{ e.memo }}</span>
-                <UBadge v-if="e.reversesId" color="neutral" variant="subtle" size="sm" label="Reversal" />
+                <span class="flex-1 font-medium" :class="{ 'line-through': e.reversedById }">{{ e.memo }}</span>
+                <UBadge v-if="e.reversedById" color="neutral" variant="subtle" size="sm" label="Reversed" />
+                <UBadge v-else-if="e.reversesId" color="neutral" variant="subtle" size="sm" label="Reversal" />
+                <UBadge color="neutral" variant="outline" size="sm" :label="SOURCE[e.source] ?? e.source" />
+                <UTooltip v-if="canReverse(e)" text="Reverse this entry">
+                  <UButton icon="i-lucide-undo-2" color="neutral" variant="ghost" size="xs" aria-label="Reverse this entry" @click="reason = ''; reversing = e" />
+                </UTooltip>
               </div>
               <div v-for="(l, i) in e.lines" :key="i" class="flex gap-3 text-muted" :class="{ 'pl-6': l.creditCents > 0 }">
-                <span class="flex-1">{{ l.account }}</span>
+                <span class="flex-1">{{ l.code }} {{ l.account }}</span>
                 <span class="w-24 text-right tabular-nums">{{ l.debitCents ? formatCents(l.debitCents) : '' }}</span>
                 <span class="w-24 text-right tabular-nums">{{ l.creditCents ? formatCents(l.creditCents) : '' }}</span>
               </div>
             </li>
           </ul>
           <p v-else class="px-4 py-6 text-sm text-muted">
-            Nothing has been entered in the books yet.
+            Nothing has been entered in the books yet. Trust activity and invoice payments appear here by themselves.
           </p>
         </UCard>
       </div>
+
+      <AccountingReports v-else />
+
+      <AccountModal v-model:open="accountOpen" :account="editing" @saved="refresh()" />
+      <JournalEntryModal v-model:open="entryOpen" :accounts="data?.accounts ?? []" @saved="refresh()" />
+      <UModal :open="!!reversing" title="Reverse this entry" description="The entry stays in the journal and a matching reversal is added today." @update:open="v => { if (!v) reversing = null }">
+        <template #body>
+          <form class="space-y-4" @submit.prevent="reverse">
+            <UFormField label="Why is it being reversed?">
+              <UInput v-model="reason" class="w-full" />
+            </UFormField>
+            <div class="flex justify-end gap-2">
+              <UButton color="neutral" variant="ghost" label="Cancel" @click="reversing = null" />
+              <UButton type="submit" color="error" label="Reverse entry" :loading="busy" :disabled="!reason.trim()" />
+            </div>
+          </form>
+        </template>
+      </UModal>
     </template>
   </UDashboardPanel>
 </template>
