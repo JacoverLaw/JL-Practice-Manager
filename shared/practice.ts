@@ -63,6 +63,7 @@ const MatterFields = {
   statusId: z.string().uuid(),
   practiceArea: optionalText,
   description: z.string().trim().max(20000).optional().nullable().transform(v => v || null),
+  clientReference: z.string().trim().max(200).optional().nullable().transform(v => v || null),
   billingMode: z.enum(['hourly', 'flat_fee', 'mixed']),
   hourlyRateCents: cents,
   flatFeeCents: cents,
@@ -150,3 +151,31 @@ export function matterLabel(m: { title: string, clientName: string }): string {
   if (!client || title.toLowerCase().includes(client.toLowerCase())) return title
   return title ? `${client} · ${title}` : client
 }
+
+export const MatterNoteInput = z.object({
+  notedOn: isoDate,
+  subject: z.string().trim().max(200).default(''),
+  body: z.string().trim().min(1, 'Write the note').max(20000),
+  pinned: z.boolean().default(false)
+})
+export type MatterNoteInput = z.infer<typeof MatterNoteInput>
+/** A field left out is left alone, so nothing here carries a default. */
+export const MatterNoteUpdate = z.object({
+  notedOn: isoDate.optional(),
+  subject: z.string().trim().max(200).optional(),
+  body: z.string().trim().min(1, 'Write the note').max(20000).optional(),
+  pinned: z.boolean().optional()
+})
+
+/** What the matter timeline can show, and how each kind reads. */
+export const ACTIVITY_KINDS = [
+  { value: 'time', label: 'Time', icon: 'i-lucide-clock' },
+  { value: 'expense', label: 'Expenses', icon: 'i-lucide-receipt' },
+  { value: 'invoice', label: 'Invoices', icon: 'i-lucide-file-text' },
+  { value: 'payment', label: 'Payments', icon: 'i-lucide-banknote' },
+  { value: 'trust', label: 'Trust', icon: 'i-lucide-landmark' },
+  { value: 'email', label: 'Emails', icon: 'i-lucide-mail' },
+  { value: 'note', label: 'Notes', icon: 'i-lucide-sticky-note' },
+  { value: 'matter', label: 'Matter', icon: 'i-lucide-folder' }
+] as const
+export type ActivityKind = typeof ACTIVITY_KINDS[number]['value']

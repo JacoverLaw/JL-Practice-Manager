@@ -33,6 +33,7 @@ export default defineEventHandler(async (event) => {
       statusId: input.statusId,
       practiceArea: input.practiceArea,
       description: input.description,
+      clientReference: input.clientReference,
       billingMode: input.billingMode,
       hourlyRateCents: input.billingMode === 'flat_fee' ? null : input.hourlyRateCents,
       flatFeeCents: input.billingMode === 'hourly' ? null : input.flatFeeCents,
