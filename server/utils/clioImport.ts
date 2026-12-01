@@ -268,8 +268,12 @@ export interface ImportPlan {
   summary: ImportSummary
 }
 
+/**
+ * Text from Clio, tidied: trimmed, and without stray control characters.
+ * Postgres refuses a NUL in text, and Clio does hand some over mid-sentence.
+ */
 const clean = (v: unknown) => {
-  const s = typeof v === 'string' ? v.trim() : ''
+  const s = typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim() : ''
   return s || null
 }
 const cut = (s: string, n: number) => s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s
@@ -377,7 +381,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
     const label = [number, clean(m.description)].filter(Boolean).join(' · ')
     const skip = (reason: string) => problems.push({ kind: 'matter', label: cut(label, 90), reason })
     if (!m.client?.id) { skip('It has no client in Clio.'); continue }
-    if (!known.has(m.client.id)) { skip(`Its client${m.client.name ? ` (${m.client.name})` : ''} is not among the contacts Clio sent.`); continue }
+    if (!known.has(m.client.id)) { skip(`Its client${clean(m.client.name) ? ` (${clean(m.client.name)})` : ''} is not among the contacts Clio sent.`); continue }
     const linked = matterByClioId.get(m.id)
     if (!linked && takenNumbers.has(number)) { skip('A matter with this number already exists here.'); continue }
     takenNumbers.add(number)

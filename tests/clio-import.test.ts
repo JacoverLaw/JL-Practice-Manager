@@ -23,6 +23,9 @@ describe('reading a Clio contact', () => {
     })
     expect(v).toMatchObject({ firstName: 'Mary Ann', lastName: 'Lee', address: '200 W Main St\nChicago, IL 60601\nUnited States' })
   })
+  it('drops control characters Postgres cannot store', () => {
+    expect(contactValues({ id: 5, type: 'Company', name: 'Acme\u0000 Co\u0007' })!.displayName).toBe('Acme Co')
+  })
   it('rejects a contact with no name', () => {
     expect(contactValues({ id: 4, type: 'Person', name: ' ' })).toBeNull()
   })
@@ -165,13 +168,13 @@ suite('importing from Clio', () => {
     const withWork: ClioData = {
       ...clio,
       activities: [
-        { id: 901, type: 'TimeEntry', date: '2025-03-04', quantity: 5040, quantity_in_hours: 1.4, rounded_quantity_in_hours: 1.4, price: 425, total: 595, note: 'Draft application', billed: true, non_billable: false, matter: { id: 501 }, user: { id: 7, name: 'A' }, updated_at: T },
+        { id: 901, type: 'TimeEntry', date: '2025-03-04', quantity: 5040, quantity_in_hours: 1.4, rounded_quantity_in_hours: 1.4, price: 425, total: 595, note: 'Draft\u0000 application', billed: true, non_billable: false, matter: { id: 501 }, user: { id: 7, name: 'A' }, updated_at: T },
         { id: 902, type: 'TimeEntry', date: '2025-03-05', quantity: 1800, price: '450.0', note: 'Call with client', billed: false, matter: { id: 501 }, user: { id: 8, name: 'B' }, updated_at: T },
         { id: 903, type: 'TimeEntry', date: '2025-03-06', quantity_in_hours: 0.2, price: 425, non_billable: true, matter: { id: 502 }, user: { id: 7 }, updated_at: T },
         { id: 904, type: 'TimeEntry', date: '2025-03-07', quantity_in_hours: 0, flat_rate: true, price: 1850, matter: { id: 501 }, updated_at: T },
         { id: 905, type: 'TimeEntry', date: '2025-03-08', quantity_in_hours: 1, price: 425, updated_at: T },
         { id: 906, type: 'TimeEntry', date: '2025-03-08', quantity_in_hours: 1, price: 425, matter: { id: 503 }, updated_at: T },
-        { id: 911, type: 'ExpenseEntry', date: '2025-03-04', price: 350, total: 350, note: 'USPTO filing fee', billed: true, matter: { id: 501 }, expense_category: { id: 1, name: 'Filing fees' }, vendor: { id: 103 }, updated_at: T },
+        { id: 911, type: 'ExpenseEntry', date: '2025-03-04', price: 350, total: 350, note: 'USPTO\u0000 filing fee\nClass 9', billed: true, matter: { id: 501 }, expense_category: { id: 1, name: 'Filing fees' }, vendor: { id: 103 }, updated_at: T },
         { id: 912, type: 'ExpenseEntry', date: '2025-03-09', total: '18.25', note: 'Courier', matter: { id: 502 }, updated_at: T },
         { id: 913, type: 'ExpenseEntry', date: '2025-03-09', total: 0, matter: { id: 502 }, updated_at: T }
       ]
@@ -195,6 +198,7 @@ suite('importing from Clio', () => {
     expect(time.every(t => t.userId === user!.id)).toBe(true)
     const [brightline] = await db.select().from(contacts).where(eq(contacts.clioId, 103))
     const costs = await db.select().from(expenses).orderBy(expenses.clioId)
+    expect(costs[0]!.description).toBe('USPTO filing fee\nClass 9')
     expect(costs.map(c => [c.incurredOn, c.amountCents, c.category, c.vendorId, c.billedInClio])).toEqual([
       ['2025-03-04', 35000, 'Filing fees', brightline!.id, true],
       ['2025-03-09', 1825, null, null, false]
