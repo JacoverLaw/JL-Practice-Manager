@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, journalEntries, journalLines, ledgerAccounts, matters, users } from '../db/schema'
-import { parseBankFile, type BankReconcileView, type ReconcileItem } from '#shared/bank'
+import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
+import { invoiceSuggestions, parseBankFile, type BankReconcileView, type OpenInvoice, type ReconcileItem } from '#shared/bank'
+import { lockInvoice, recalcInvoice } from './billing'
+import { postPaymentEntry, removePayment } from './trust'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
 type Db = ReturnType<typeof useDb>
@@ -243,7 +245,13 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
   if (row.status === 'posted' && row.journalEntryId) {
     await reverseEntry(tx, row.journalEntryId, { date: row.postedOn, memo: `Undone: ${row.description}`, userId })
   }
-  if (row.status === 'matched') await tx.delete(bankMatches).where(eq(bankMatches.bankTransactionId, id))
+  if (row.status === 'matched') {
+    await tx.delete(bankMatches).where(eq(bankMatches.bankTransactionId, id))
+    // Payments that were recorded from this deposit come back off their invoices.
+    const made = await tx.select({ id: payments.id }).from(payments).where(eq(payments.bankTransactionId, id))
+    // Reversed on the deposit's own date, so no period shows a payment that was never kept.
+    for (const p of made) await removePayment(tx, p.id, userId, row.postedOn)
+  }
   const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   await applyRules(tx, row.bankAccountId)
   return after!
@@ -273,7 +281,8 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     .limit(filter.limit)
   if (filter.status === 'new') {
     const lines = await unmatchedBookLines(db, account.ledgerAccountId)
-    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), postedTo: [] as string[] }))
+    const open = account.kind === 'checking' && rows.some(r => r.amountCents > 0) ? await openInvoices(db) : []
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), postedTo: [] as string[] }))
   }
   const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
   const posted = entryIds.length
@@ -289,6 +298,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
   return rows.map(r => ({
     ...r,
     candidates: [] as ReturnType<typeof candidatesFor>,
+    invoices: [] as OpenInvoice[],
     postedTo: r.status === 'matched'
       ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
       : posted.filter(p => p.entryId === r.journalEntryId).map(p => `${p.code} ${p.name}`)
@@ -417,4 +427,54 @@ export async function payeeTotals(db: Db | Tx, year: number) {
     group by c.id
     order by c.vendor_1099 desc, sum(-t.amount_cents) desc, c.display_name`)]
   return rows.map(r => ({ id: r.id, name: r.name, vendor1099: r.vendor1099, address: r.address, bankCents: Number(r.bank), cardCents: Number(r.card), count: r.count }))
+}
+
+/** Issued invoices with something still owed, oldest first. */
+export async function openInvoices(db: Db | Tx): Promise<OpenInvoice[]> {
+  const rows = await db.select({
+    id: invoices.id, number: invoices.number, client: contacts.displayName, matter: matters.title, issuedOn: invoices.issuedOn,
+    balanceCents: sql<number>`${invoices.totalCents} - ${invoices.paidCents}`.mapWith(Number)
+  }).from(invoices)
+    .innerJoin(contacts, eq(contacts.id, invoices.clientId))
+    .innerJoin(matters, eq(matters.id, invoices.matterId))
+    .where(and(eq(invoices.status, 'issued'), sql`${invoices.totalCents} > ${invoices.paidCents}`))
+    .orderBy(asc(invoices.issuedOn), asc(invoices.number))
+    .limit(5000)
+  return rows
+}
+
+/**
+ * A deposit that pays one or more invoices not yet marked paid: records each
+ * payment on its invoice, enters it in the books, and ties the deposit to
+ * those entries, all in one step. The parts must add up to the deposit.
+ */
+export async function payInvoicesFromBank(tx: Tx, id: string, input: { invoices: { invoiceId: string, amountCents: number }[], method: 'check' | 'ach' | 'card' | 'wire' | 'other', reference?: string | null }, userId: string | null) {
+  const { row, account } = await lockTxn(tx, id)
+  mustBeNew(row)
+  if (account.kind !== 'checking') throw ledgerFail(400, 'Invoice payments are received in the operating account.')
+  if (row.amountCents <= 0) throw ledgerFail(400, 'Only money coming in can pay an invoice.')
+  if (new Set(input.invoices.map(i => i.invoiceId)).size !== input.invoices.length) throw ledgerFail(400, 'The same invoice was chosen twice.')
+  if (input.invoices.reduce((n, i) => n + i.amountCents, 0) !== row.amountCents) throw ledgerFail(400, 'The invoice amounts do not add up to the deposit.')
+  const entryIds: string[] = []
+  const paid: { invoiceId: string, number: string | null, amountCents: number, paymentId: string }[] = []
+  for (const part of input.invoices) {
+    const inv = await lockInvoice(tx, part.invoiceId, 'open')
+    if (part.amountCents > inv.totalCents - inv.paidCents) throw ledgerFail(400, `That is more than the balance due on invoice ${inv.number ?? ''}.`)
+    const journalEntryId = await postPaymentEntry(tx, {
+      invoiceId: inv.id, date: row.postedOn, amountCents: part.amountCents, label: `invoice ${inv.number ?? ''}`.trim(), matterId: inv.matterId, clientId: inv.clientId
+    }, userId)
+    const [payment] = await tx.insert(payments).values({
+      invoiceId: inv.id, receivedOn: row.postedOn, amountCents: part.amountCents, method: input.method, reference: input.reference ?? row.checkNumber ?? null,
+      notes: `From bank deposit: ${row.description}`.slice(0, 1000), journalEntryId, bankTransactionId: id, createdBy: userId
+    }).returning({ id: payments.id })
+    await recalcInvoice(tx, inv.id)
+    entryIds.push(journalEntryId)
+    paid.push({ invoiceId: inv.id, number: inv.number, amountCents: part.amountCents, paymentId: payment!.id })
+  }
+  const bankSide = await tx.select({ id: journalLines.id }).from(journalLines)
+    .where(and(inArray(journalLines.entryId, entryIds), eq(journalLines.accountId, account.ledgerAccountId)))
+  if (bankSide.length !== entryIds.length) throw ledgerFail(500, 'The payment entries did not reach the operating account, so nothing was saved.')
+  await tx.insert(bankMatches).values(bankSide.map(l => ({ bankTransactionId: id, journalLineId: l.id })))
+  const [after] = await tx.update(bankTransactions).set({ status: 'matched', updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  return { row: after!, paid }
 }

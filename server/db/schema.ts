@@ -320,6 +320,8 @@ export const payments = pgTable('payments', {
   trustTransactionId: uuid('trust_transaction_id').references((): AnyPgColumn => trustTransactions.id),
   /** The entry in the books for this receipt. Amounts copied from Clio have none. */
   journalEntryId: uuid('journal_entry_id').references((): AnyPgColumn => journalEntries.id),
+  /** The bank deposit this payment was recorded from, so undoing that match takes the payment back off the invoice. */
+  bankTransactionId: uuid('bank_transaction_id').references((): AnyPgColumn => bankTransactions.id, { onDelete: 'set null' }),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
