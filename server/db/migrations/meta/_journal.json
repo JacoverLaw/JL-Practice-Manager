@@ -92,6 +92,13 @@
       "when": 1796156088478,
       "tag": "0012_matter_running_numbers",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796157209355,
+      "tag": "0013_trust_ledger",
+      "breakpoints": true
     }
   ]
 }
