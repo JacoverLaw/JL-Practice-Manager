@@ -9,6 +9,7 @@ const toast = useToast()
 const { data: setup, refresh: refreshSetup } = await useFetch('/api/bank')
 const accountId = ref<string | undefined>(setup.value?.accounts[0]?.id)
 const account = computed(() => setup.value?.accounts.find(a => a.id === accountId.value) ?? null)
+const isTrust = computed(() => account.value?.kind === 'trust')
 const view = ref<'new' | 'done' | 'ignored'>('new')
 const { data: lines, refresh: refreshLines, status } = await useFetch<BankLine[]>('/api/bank/transactions', {
   query: computed(() => ({ bankAccountId: accountId.value, status: view.value })),
@@ -102,7 +103,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
 <template>
   <div class="max-w-5xl space-y-4">
-    <div class="grid sm:grid-cols-2 gap-3">
+    <div class="grid sm:grid-cols-3 gap-3">
       <button
         v-for="a in setup?.accounts ?? []"
         :key="a.id"
@@ -113,12 +114,12 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
         @click="accountId = a.id"
       >
         <div class="flex items-center gap-2">
-          <UIcon :name="a.kind === 'credit_card' ? 'i-lucide-credit-card' : 'i-lucide-landmark'" class="text-muted" />
+          <UIcon :name="a.kind === 'credit_card' ? 'i-lucide-credit-card' : a.kind === 'trust' ? 'i-lucide-shield' : 'i-lucide-landmark'" class="text-muted" />
           <span class="font-medium flex-1">{{ a.name }}</span>
           <UBadge v-if="a.toReview" color="warning" variant="subtle" size="sm" :label="`${a.toReview} to review`" />
         </div>
         <div class="mt-1 text-sm text-muted">
-          {{ a.kind === 'credit_card' ? 'Owed, by the books' : 'Balance, by the books' }}:
+          {{ a.kind === 'credit_card' ? 'Owed, by the books' : a.kind === 'trust' ? 'Held for clients, by the books' : 'Balance, by the books' }}:
           <span class="tabular-nums text-default font-medium">{{ formatCents(a.booksCents) }}</span>
           <span v-if="a.latest"> · through {{ date(a.latest) }}</span>
         </div>
@@ -129,9 +130,12 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
       <UTabs v-model="view" :items="VIEWS" :content="false" size="xs" />
       <span class="flex-1" />
       <UButton v-if="suggested.length" color="neutral" variant="subtle" icon="i-lucide-check-check" :label="`Accept ${suggested.length} suggestion${suggested.length === 1 ? '' : 's'}`" :loading="busy === 'all'" @click="acceptAll" />
-      <UButton color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
+      <UButton v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
+      <UButton v-else color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
       <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" @click="importOpen = true" />
     </div>
+
+    <UAlert v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-shield" title="Trust lines are matched, never entered here" description="Record each deposit and payment on its matter in Trust. Then match the bank's line to it here, so every dollar stays tied to a client." />
 
     <UCard :ui="{ body: 'p-0 sm:p-0' }">
       <ul v-if="lines?.length" class="divide-y divide-default text-sm">
@@ -145,6 +149,10 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
               <span class="flex-1 truncate text-muted" :title="exact(l)!.memo"><UIcon name="i-lucide-link" class="align-text-bottom" /> {{ exact(l)!.memo }}</span>
               <UButton size="xs" label="Match" :loading="busy === l.id" @click="match(l)" />
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'match')" />
+            </div>
+            <div v-else-if="isTrust" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
+              <span class="flex-1 truncate text-muted">No trust entry for this amount yet</span>
+              <UButton size="xs" color="neutral" variant="subtle" label="Find it" @click="openLine(l, 'match')" />
             </div>
             <div v-else class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
               <USelectMenu v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="flex-1 min-w-0" :aria-label="`Account for ${l.description}`" />
@@ -165,7 +173,7 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
       </p>
     </UCard>
 
-    <UCard v-if="setup?.rules.length" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="setup?.rules.length && !isTrust" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <h2 class="font-semibold">
           Remembered choices
@@ -183,6 +191,6 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
-    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" @done="lineDone" />
+    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" @done="lineDone" />
   </div>
 </template>

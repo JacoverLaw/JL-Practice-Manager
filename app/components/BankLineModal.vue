@@ -8,7 +8,7 @@ export interface BankLine {
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], start?: 'split' | 'match' }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], start?: 'split' | 'match', trust?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
@@ -28,7 +28,7 @@ const total = computed(() => Math.abs(props.line?.amountCents ?? 0))
 watch(open, (on) => {
   if (!on || !props.line) return
   error.value = ''
-  mode.value = props.start ?? 'split'
+  mode.value = props.trust ? 'match' : props.start ?? 'split'
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
   payeeId.value = props.line.payeeId ?? undefined
@@ -85,7 +85,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
   <UModal v-model:open="open" :title="line?.description ?? ''" :description="line ? `${date(line.postedOn)} · ${line.amountCents > 0 ? 'Money in' : 'Money out'} ${formatCents(total)}${line.checkNumber ? ` · Check ${line.checkNumber}` : ''}` : ''" :ui="{ content: 'sm:max-w-2xl' }">
     <template #body>
       <div v-if="line" class="space-y-4">
-        <UTabs v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }]" :content="false" size="xs" />
+        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_8rem_2rem] gap-2 items-center">
@@ -124,7 +124,10 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
         </form>
 
         <div v-else class="space-y-3">
-          <p class="text-sm text-muted">
+          <p v-if="trust" class="text-sm text-muted">
+            Tick the trust entry this bank line is. If it is not listed, record it on the matter in <NuxtLink to="/trust" class="text-primary underline">Trust</NuxtLink> first, then come back and match it.
+          </p>
+          <p v-else class="text-sm text-muted">
             Tick what this bank line is. Use this for a deposit of invoice payments, a transfer from trust, or a card payment, so the money is not counted twice.
           </p>
           <ul v-if="line.candidates.length" class="divide-y divide-default rounded-md border border-default text-sm">
@@ -143,6 +146,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <div class="flex items-center gap-2 text-sm">
             <span :class="pickedTotal === total ? 'text-success' : 'text-muted'">{{ formatCents(pickedTotal) }} of {{ formatCents(total) }} chosen</span>
             <span class="flex-1" />
+            <UButton v-if="trust" color="neutral" variant="ghost" icon="i-lucide-eye-off" label="Leave out" :disabled="busy" @click="run('ignore', { note: null }, 'Set aside')" />
             <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
             <UButton label="Match" :loading="busy" :disabled="pickedTotal !== total || !picked.length" @click="run('match', { lineIds: picked }, 'Matched')" />
           </div>

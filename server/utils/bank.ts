@@ -81,7 +81,8 @@ export async function applyRules(tx: Tx, bankAccountId?: string) {
       order by length(r.contains) desc, r.created_at desc limit 1)`
   await tx.execute(sql`
     update bank_transactions t set suggested_account_id = ${pick('r.account_id')}, payee_id = coalesce(t.payee_id, ${pick('r.payee_id')})
-    where t.status = 'new' ${bankAccountId ? sql`and t.bank_account_id = ${bankAccountId}` : sql``}`)
+    where t.status = 'new' and t.bank_account_id not in (select id from bank_accounts where kind = 'trust')
+      ${bankAccountId ? sql`and t.bank_account_id = ${bankAccountId}` : sql``}`)
 }
 
 async function lockTxn(tx: Tx, id: string) {
@@ -101,6 +102,8 @@ const mustBeNew = (row: BankTxn) => {
 export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null, payeeId?: string | null, matterExpense?: { matterId: string, description?: string | null } | null }, userId: string | null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
+  // Every dollar in trust belongs to a client, so it is recorded on a matter's trust ledger and only matched here.
+  if (account.kind === 'trust') throw ledgerFail(409, 'Trust money is recorded on the matter\'s trust ledger. Record it on the Trust screen, then match this line to it.')
   const total = Math.abs(row.amountCents)
   if (input.splits.reduce((n, s) => n + s.amountCents, 0) !== total) throw ledgerFail(400, 'The parts do not add up to the transaction amount.')
   const ids = [...new Set(input.splits.map(s => s.accountId))]
@@ -249,9 +252,10 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
 /** Posts each chosen line to the account its rule suggests. Lines without a suggestion are left alone. */
 export async function acceptSuggestions(tx: Tx, ids: string[], userId: string | null) {
   const rows = await tx.select().from(bankTransactions).where(and(inArray(bankTransactions.id, ids), eq(bankTransactions.status, 'new'))).orderBy(asc(bankTransactions.postedOn))
+  const trust = new Set((await tx.select({ id: bankAccounts.id }).from(bankAccounts).where(eq(bankAccounts.kind, 'trust'))).map(a => a.id))
   let posted = 0
   for (const row of rows) {
-    if (!row.suggestedAccountId) continue
+    if (!row.suggestedAccountId || trust.has(row.bankAccountId)) continue
     await categorize(tx, row.id, { splits: [{ accountId: row.suggestedAccountId, amountCents: Math.abs(row.amountCents) }] }, userId)
     posted++
   }
