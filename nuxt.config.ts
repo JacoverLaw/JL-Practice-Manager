@@ -10,6 +10,13 @@ export default defineNuxtConfig({
   runtimeConfig: {
     databaseUrl: process.env.DATABASE_URL || '',
     secretsKey: '',
+    clio: {
+      // Clio's US region. Overridable (NUXT_CLIO_BASE_URL) for other regions and for tests.
+      baseUrl: 'https://app.clio.com',
+      // Must match a Redirect URI on the Clio developer app exactly. Clio accepts
+      // only https addresses or http://127.0.0.1 (NUXT_CLIO_REDIRECT_URI).
+      redirectUri: 'http://127.0.0.1:3000/api/clio/callback'
+    },
     session: {
       maxAge: 60 * 60 * 12,
       // `secure` can be turned off with NUXT_SESSION_COOKIE_SECURE=false when the
