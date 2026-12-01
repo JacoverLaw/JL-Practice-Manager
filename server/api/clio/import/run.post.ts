@@ -11,10 +11,10 @@ export default defineEventHandler(async (event) => {
     const data = await readClio()
     return await useDb().transaction(async (tx) => {
       const plan = await planImport(tx, data)
-      await applyImport(tx, plan)
+      await applyImport(tx, plan, user.id)
       const { samples: _samples, ...summary } = plan.summary
       const [row] = await tx.insert(clioImports).values({ userId: user.id, summary }).returning()
-      await audit(event, { action: 'clio.imported', entity: 'integration', after: { contacts: summary.contacts, matters: summary.matters, parties: summary.parties } }, tx)
+      await audit(event, { action: 'clio.imported', entity: 'integration', after: { contacts: summary.contacts, matters: summary.matters, parties: summary.parties, time: summary.time, expenses: summary.expenses } }, tx)
       return { at: row!.at, summary: plan.summary }
     })
   }

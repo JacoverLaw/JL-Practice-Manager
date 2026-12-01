@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, matterContacts, matters } from '../server/db/schema'
+import { contacts, expenses, matterContacts, matters, timeEntries, users } from '../server/db/schema'
 import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
 
 describe('reading a Clio contact', () => {
@@ -45,9 +45,12 @@ describe('reading lists from Clio', () => {
     expect(data.notes).toHaveLength(2)
     expect(data.notes[0]).toMatch(/mailing addresses/)
     expect(data.notes[1]).toMatch(/related contacts/)
+    expect(data.activities).toEqual([])
     expect(calls.filter(c => c === '/contacts.json')).toHaveLength(2)
   })
 })
+
+const USER = { email: 'owner@example.com', name: 'Owner', role: 'owner' as const, passwordHash: 'x' }
 
 const url = process.env.TEST_DATABASE_URL
 const suite = url ? describe : describe.skip
@@ -154,5 +157,57 @@ suite('importing from Clio', () => {
     await db.insert(matters).values({ number: '00020', title: 'Typed in by hand', clientId: client!.id, statusId: first!.statusId, openedOn: '2026-01-01' })
     const plan = await planImport(db, { ...clio, matters: [...clio.matters, { id: 505, display_number: '00020', description: 'Clash', status: 'open', client: { id: 101 } }] })
     expect(plan.summary.problems.at(-1)).toMatchObject({ label: '00020 · Clash', reason: 'A matter with this number already exists here.' })
+  })
+
+  it('copies time and expenses, keeping what was already billed apart', async () => {
+    const [user] = await db.insert(users).values(USER).returning()
+    const T = '2026-01-05T10:00:00Z'
+    const withWork: ClioData = {
+      ...clio,
+      activities: [
+        { id: 901, type: 'TimeEntry', date: '2025-03-04', quantity: 5040, quantity_in_hours: 1.4, rounded_quantity_in_hours: 1.4, price: 425, total: 595, note: 'Draft application', billed: true, non_billable: false, matter: { id: 501 }, user: { id: 7, name: 'A' }, updated_at: T },
+        { id: 902, type: 'TimeEntry', date: '2025-03-05', quantity: 1800, price: '450.0', note: 'Call with client', billed: false, matter: { id: 501 }, user: { id: 8, name: 'B' }, updated_at: T },
+        { id: 903, type: 'TimeEntry', date: '2025-03-06', quantity_in_hours: 0.2, price: 425, non_billable: true, matter: { id: 502 }, user: { id: 7 }, updated_at: T },
+        { id: 904, type: 'TimeEntry', date: '2025-03-07', quantity_in_hours: 0, flat_rate: true, price: 1850, matter: { id: 501 }, updated_at: T },
+        { id: 905, type: 'TimeEntry', date: '2025-03-08', quantity_in_hours: 1, price: 425, updated_at: T },
+        { id: 906, type: 'TimeEntry', date: '2025-03-08', quantity_in_hours: 1, price: 425, matter: { id: 503 }, updated_at: T },
+        { id: 911, type: 'ExpenseEntry', date: '2025-03-04', price: 350, total: 350, note: 'USPTO filing fee', billed: true, matter: { id: 501 }, expense_category: { id: 1, name: 'Filing fees' }, vendor: { id: 103 }, updated_at: T },
+        { id: 912, type: 'ExpenseEntry', date: '2025-03-09', total: '18.25', note: 'Courier', matter: { id: 502 }, updated_at: T },
+        { id: 913, type: 'ExpenseEntry', date: '2025-03-09', total: 0, matter: { id: 502 }, updated_at: T }
+      ]
+    }
+    const plan = await planImport(db, withWork)
+    expect(plan.summary.time).toEqual({ inClio: 6, create: 3, update: 0, unchanged: 0, skip: 3, addHours: 2.1, addUnbilledHours: 0.5, addUnbilledCents: 22500 })
+    expect(plan.summary.expenses).toEqual({ inClio: 3, create: 2, update: 0, unchanged: 0, skip: 1, addCents: 36825, addUnbilledCents: 1825 })
+    expect(plan.summary.timekeepers).toBe(2)
+    expect(plan.summary.problems.filter(p => p.kind === 'time').map(p => p.reason)).toEqual([
+      'It is a flat fee with no time recorded. Flat fees come across with bills.', 'It is not on a matter in Clio.', 'Its matter is not being copied.'
+    ])
+    await expect(db.transaction(tx => applyImport(tx, plan))).rejects.toThrow(/user/)
+    await db.transaction(tx => applyImport(tx, plan, user!.id))
+
+    const time = await db.select().from(timeEntries).orderBy(timeEntries.clioId)
+    expect(time.map(t => [t.workedOn, t.minutes, t.rateCents, t.billable, t.billedInClio, t.description])).toEqual([
+      ['2025-03-04', 84, 42500, true, true, 'Draft application'],
+      ['2025-03-05', 30, 45000, true, false, 'Call with client'],
+      ['2025-03-06', 12, 42500, false, false, '']
+    ])
+    expect(time.every(t => t.userId === user!.id)).toBe(true)
+    const [brightline] = await db.select().from(contacts).where(eq(contacts.clioId, 103))
+    const costs = await db.select().from(expenses).orderBy(expenses.clioId)
+    expect(costs.map(c => [c.incurredOn, c.amountCents, c.category, c.vendorId, c.billedInClio])).toEqual([
+      ['2025-03-04', 35000, 'Filing fees', brightline!.id, true],
+      ['2025-03-09', 1825, null, null, false]
+    ])
+
+    const again = await planImport(db, withWork)
+    expect(again.summary.time).toMatchObject({ create: 0, unchanged: 3 })
+    expect(again.summary.expenses).toMatchObject({ create: 0, unchanged: 2 })
+    const billedNow = await planImport(db, { ...withWork, activities: withWork.activities!.map(a => a.id === 902 ? { ...a, billed: true, updated_at: '2026-03-01T00:00:00Z' } : a) })
+    expect(billedNow.summary.time).toMatchObject({ update: 1, unchanged: 2 })
+    await db.transaction(tx => applyImport(tx, billedNow, user!.id))
+    const [t902] = await db.select().from(timeEntries).where(eq(timeEntries.clioId, 902))
+    expect(t902!.billedInClio).toBe(true)
+    expect(await db.$count(timeEntries)).toBe(3)
   })
 })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatCents } from '#shared/practice'
 import type { ImportSummary } from '~~/server/utils/clioImport'
 
 /** Copy contacts and matters from Clio: look first, then import. */
@@ -38,7 +39,7 @@ async function run() {
     const s = done.summary
     toast.add({
       title: 'Import finished',
-      description: `${s.contacts.create} contacts and ${s.matters.create} matters added.`,
+      description: `Added ${adding(s)}.`,
       color: 'success'
     })
   }
@@ -50,17 +51,34 @@ async function run() {
   }
 }
 
+type Counts = Pick<ImportSummary, 'contacts' | 'matters' | 'time' | 'expenses'>
+/** "835 contacts, 157 matters and 2,410 time entries", naming only what there is. */
+function adding(s: Counts) {
+  const parts = [
+    [s.contacts.create, 'contact', 'contacts'],
+    [s.matters.create, 'matter', 'matters'],
+    [s.time?.create ?? 0, 'time entry', 'time entries'],
+    [s.expenses?.create ?? 0, 'expense', 'expenses']
+  ].filter(p => p[0]).map(([n, one, many]) => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`)
+  if (!parts.length) return 'nothing new'
+  return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+}
+const refreshed = (s: Counts) => s.contacts.update + s.matters.update + (s.time?.update ?? 0) + (s.expenses?.update ?? 0)
+
 const willChange = computed(() => {
   const s = preview.value
   if (!s) return 0
   return s.contacts.create + s.contacts.link + s.contacts.update + s.matters.create + s.matters.update + s.parties.add
+    + s.time.create + s.time.update + s.expenses.create + s.expenses.update
 })
 const rows = computed(() => {
   const s = preview.value
   if (!s) return []
   return [
     { label: 'Contacts', inClio: s.contacts.inClio, add: s.contacts.create, match: s.contacts.link, update: s.contacts.update, same: s.contacts.unchanged, skip: s.contacts.skip },
-    { label: 'Matters', inClio: s.matters.inClio, add: s.matters.create, match: 0, update: s.matters.update, same: s.matters.unchanged, skip: s.matters.skip }
+    { label: 'Matters', inClio: s.matters.inClio, add: s.matters.create, match: 0, update: s.matters.update, same: s.matters.unchanged, skip: s.matters.skip },
+    { label: 'Time entries', inClio: s.time.inClio, add: s.time.create, match: 0, update: s.time.update, same: s.time.unchanged, skip: s.time.skip },
+    { label: 'Expenses', inClio: s.expenses.inClio, add: s.expenses.create, match: 0, update: s.expenses.update, same: s.expenses.unchanged, skip: s.expenses.skip }
   ]
 })
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -70,7 +88,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
   <UCard class="max-w-2xl">
     <template #header>
       <h2 class="font-semibold">
-        Copy contacts and matters from Clio
+        Copy contacts, matters, time and expenses from Clio
       </h2>
       <p class="text-sm text-muted">
         Look first to see what would come across. Nothing is saved until you press Import, and nothing in Clio is changed.
@@ -80,8 +98,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
     <div class="space-y-4">
       <p v-if="status?.last" class="text-sm">
         Last import {{ when.format(new Date(status.last.at)) }}:
-        {{ status.last.summary.contacts.create }} contacts and {{ status.last.summary.matters.create }} matters added,
-        {{ status.last.summary.contacts.update + status.last.summary.matters.update }} refreshed.
+        added {{ adding(status.last.summary) }}, refreshed {{ refreshed(status.last.summary) }}.
       </p>
 
       <UAlert v-if="error" color="error" variant="subtle" :title="error" />
@@ -142,6 +159,27 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
         <p v-if="preview.parties.add" class="text-sm text-muted">
           {{ preview.parties.add }} related contacts will be attached to their matters.
         </p>
+
+        <div v-if="preview.time.create || preview.expenses.create" class="text-sm space-y-1">
+          <p v-if="preview.time.create">
+            Time to add: <span class="font-medium">{{ preview.time.addHours.toLocaleString() }} hours</span>,
+            of which {{ preview.time.addUnbilledHours.toLocaleString() }} hours ({{ formatCents(preview.time.addUnbilledCents) }}) are billable and not yet billed in Clio.
+          </p>
+          <p v-if="preview.expenses.create">
+            Expenses to add: <span class="font-medium">{{ formatCents(preview.expenses.addCents) }}</span>,
+            of which {{ formatCents(preview.expenses.addUnbilledCents) }} is billable and not yet billed in Clio.
+          </p>
+          <p class="text-muted">
+            Compare these with Clio's own totals before importing. Work already billed in Clio is marked so it is never billed again here.
+          </p>
+        </div>
+        <UAlert
+          v-if="preview.timekeepers > 1"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-users"
+          :title="`The time belongs to ${preview.timekeepers} different people in Clio. All of it will be filed under you.`"
+        />
 
         <UAlert
           v-for="n in preview.notes"
@@ -207,7 +245,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
         <UButton
           v-if="preview && willChange"
           icon="i-lucide-download"
-          :label="`Import ${preview.contacts.create} contacts and ${preview.matters.create} matters`"
+          :label="preview.contacts.create + preview.matters.create + preview.time.create + preview.expenses.create ? `Import ${adding(preview)}` : 'Import the changes'"
           :loading="busy === 'run'"
           :disabled="busy === 'preview'"
           @click="run"

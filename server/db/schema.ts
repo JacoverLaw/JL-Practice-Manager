@@ -181,6 +181,10 @@ export const timeEntries = pgTable('time_entries', {
   description: text('description').notNull().default(''),
   billable: boolean('billable').notNull().default(true),
   rateCents: integer('rate_cents'),
+  /** Set on entries copied from Clio. `billedInClio` keeps already-invoiced work off new bills. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
+  billedInClio: boolean('billed_in_clio').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -217,6 +221,10 @@ export const expenses = pgTable('expenses', {
   kind: expenseKind('kind').notNull().default('hard'),
   billable: boolean('billable').notNull().default(true),
   vendorId: uuid('vendor_id').references(() => contacts.id),
+  /** Set on entries copied from Clio. `billedInClio` keeps already-invoiced work off new bills. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
+  billedInClio: boolean('billed_in_clio').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
