@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { and, asc, eq, ilike, or, sql } from 'drizzle-orm'
-import { contacts, matters } from '../../db/schema'
+import { contacts } from '../../db/schema'
 
 const Query = z.object({
   q: z.string().trim().max(200).optional(),
@@ -23,7 +23,9 @@ export default defineEventHandler(async (event) => {
     jobTitle: contacts.jobTitle,
     companyId: contacts.companyId,
     archived: contacts.archived,
-    matterCount: sql<number>`(select count(*)::int from ${matters} where ${matters.clientId} = ${contacts.id})`
+    // Table names are spelled out: generated references would be unqualified here
+    // and bind "id" to the inner table.
+    matterCount: sql<number>`(select count(*)::int from matters m where m.client_id = "contacts"."id")`
   }).from(contacts)
     .where(and(
       eq(contacts.archived, q.archived === 'true'),
