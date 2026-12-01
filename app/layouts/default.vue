@@ -85,6 +85,7 @@ const userMenu = computed(() => [[
       <template #default="{ collapsed }">
         <UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" />
         <UNavigationMenu :collapsed="collapsed" :items="main" orientation="vertical" />
+        <TimerDock v-if="canSearch" :collapsed="collapsed" />
         <UNavigationMenu :collapsed="collapsed" :items="settings" orientation="vertical" class="mt-auto" />
       </template>
 

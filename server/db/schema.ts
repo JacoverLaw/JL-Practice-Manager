@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, index, integer, date, primaryKey, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, index, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -138,6 +138,63 @@ export const conflictChecks = pgTable('conflict_checks', {
   performedBy: uuid('performed_by').references(() => users.id),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow()
 })
+
+/**
+ * Time worked on a matter. `minutes` is what will be billed, already rounded
+ * to the billing increment. `rateCents` is copied from the matter when the
+ * entry is made, so a later rate change does not rewrite past work.
+ */
+export const timeEntries = pgTable('time_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  workedOn: date('worked_on').notNull(),
+  minutes: integer('minutes').notNull(),
+  description: text('description').notNull().default(''),
+  billable: boolean('billable').notNull().default(true),
+  rateCents: integer('rate_cents'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('time_entries_matter_idx').on(t.matterId, t.workedOn),
+  index('time_entries_worked_on_idx').on(t.workedOn),
+  check('time_entries_minutes_positive', sql`${t.minutes} > 0 and ${t.minutes} <= 1440`)
+])
+
+/**
+ * A stopwatch. Any number can exist side by side; it is running when
+ * `startedAt` is set, and `accumulatedSeconds` holds the time from earlier runs.
+ */
+export const timers = pgTable('timers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'set null' }),
+  description: text('description').notNull().default(''),
+  accumulatedSeconds: integer('accumulated_seconds').notNull().default(0),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('timers_user_idx').on(t.userId)])
+
+/** hard: paid out to a third party (filing fees). soft: firm overhead passed on (copies, postage). */
+export const expenseKind = pgEnum('expense_kind', ['hard', 'soft'])
+
+export const expenses = pgTable('expenses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  incurredOn: date('incurred_on').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  description: text('description').notNull().default(''),
+  category: text('category'),
+  kind: expenseKind('kind').notNull().default('hard'),
+  billable: boolean('billable').notNull().default(true),
+  vendorId: uuid('vendor_id').references(() => contacts.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('expenses_matter_idx').on(t.matterId, t.incurredOn),
+  check('expenses_amount_positive', sql`${t.amountCents} > 0`)
+])
 
 export type Contact = typeof contacts.$inferSelect
 export type Matter = typeof matters.$inferSelect
