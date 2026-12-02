@@ -205,6 +205,6 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
-    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :can-pay-invoices="account?.kind === 'checking'" @done="lineDone" />
+    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id" :can-pay-invoices="account?.kind === 'checking'" @done="lineDone" />
   </div>
 </template>

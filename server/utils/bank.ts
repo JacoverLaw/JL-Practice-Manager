@@ -409,7 +409,8 @@ export async function listBankReconciliations(db: Db | Tx, bankAccountId: string
 /** Contacts and matters to choose from on the Bank tab. Served here so the accountant, who cannot open Contacts or Matters, can still pick them. */
 export async function bankPickLists(db: Db | Tx) {
   return {
-    payees: await db.select({ id: contacts.id, label: contacts.displayName }).from(contacts).where(eq(contacts.archived, false)).orderBy(asc(contacts.displayName)).limit(10000),
+    // Vendors come first, so the people the firm pays are at the top of every picker.
+    payees: await db.select({ id: contacts.id, label: contacts.displayName, isVendor: contacts.isVendor }).from(contacts).where(eq(contacts.archived, false)).orderBy(desc(contacts.isVendor), asc(contacts.displayName)).limit(10000),
     matters: (await db.select({ id: matters.id, number: matters.number, title: matters.title, client: contacts.displayName })
       .from(matters).innerJoin(contacts, eq(contacts.id, matters.clientId)).orderBy(desc(matters.openedOn)).limit(5000))
       .map(m => ({ id: m.id, label: `${m.number} ${m.title} (${m.client})` }))

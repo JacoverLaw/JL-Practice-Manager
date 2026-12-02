@@ -8,16 +8,25 @@ import { createDraft, issueInvoice, recalcInvoice } from '../server/utils/billin
 import { accountRegister, accountTotals, balanceSheet, createAccount, listEntries, postManualEntry, profitAndLoss, reverseManualEntry, trialBalance, updateAccount } from '../server/utils/accounting'
 import { payInvoiceFromTrust, postPaymentEntry, recordTrust, removePayment } from '../server/utils/trust'
 import { JournalEntryInput, csvMoney, periodRange, toCsv } from '../shared/accounting'
-import { splitPayment } from '../shared/billing'
+import { clientCostAccount, splitPayment } from '../shared/billing'
 
 describe('accounting arithmetic', () => {
   it('repays costs before counting fees', () => {
-    expect(splitPayment(50000, 60000, 0)).toEqual({ costCents: 50000, feeCents: 0 })
-    expect(splitPayment(50000, 60000, 50000)).toEqual({ costCents: 10000, feeCents: 40000 })
-    expect(splitPayment(50000, 60000, 60000)).toEqual({ costCents: 0, feeCents: 50000 })
-    expect(splitPayment(50000, 0, 0)).toEqual({ costCents: 0, feeCents: 50000 })
+    expect(splitPayment(50000, 60000, 0)).toMatchObject({ costCents: 50000, feeCents: 0 })
+    expect(splitPayment(50000, 60000, 50000)).toMatchObject({ costCents: 10000, feeCents: 40000 })
+    expect(splitPayment(50000, 60000, 60000)).toMatchObject({ costCents: 0, feeCents: 50000 })
+    expect(splitPayment(50000, 0, 0)).toMatchObject({ costCents: 0, feeCents: 50000 })
     // Costs can never be over-repaid, even if the record of earlier payments is off.
-    expect(splitPayment(50000, 60000, 99999)).toEqual({ costCents: 0, feeCents: 50000 })
+    expect(splitPayment(50000, 60000, 99999)).toMatchObject({ costCents: 0, feeCents: 50000 })
+  })
+  it('repays what the firm advanced before overhead passed on', () => {
+    // 600.00 of costs, 450.00 of it advanced for the client and 150.00 of it overhead.
+    expect(splitPayment(50000, 60000, 0, 45000)).toEqual({ costCents: 50000, feeCents: 0, advanceCents: 45000, passedOnCents: 5000 })
+    expect(splitPayment(50000, 60000, 50000, 45000)).toEqual({ costCents: 10000, feeCents: 40000, advanceCents: 0, passedOnCents: 10000 })
+    expect(splitPayment(20000, 60000, 30000, 45000)).toEqual({ costCents: 20000, feeCents: 0, advanceCents: 15000, passedOnCents: 5000 })
+    expect(clientCostAccount({ kind: 'hard', billable: true })).toBe('client_costs_advanced')
+    expect(clientCostAccount({ kind: 'soft', billable: true })).toBe('client_costs_paid')
+    expect(clientCostAccount({ kind: 'hard', billable: false })).toBe('client_costs_paid')
   })
   it('names the ends of each period', () => {
     expect(periodRange('this_year', '2026-12-01')).toEqual({ from: '2026-01-01', to: '2026-12-31' })
@@ -137,22 +146,25 @@ suite('the books', () => {
     return p!.id
   })
 
-  it('splits client payments into reimbursed costs first, then fees', async () => {
+  // Repaid costs pay down 1300 Client costs advanced, so the amount repaid is that account's credit balance.
+  const repaid = async () => -(await bal('1300'))
+
+  it('splits client payments into costs advanced first, then fees', async () => {
     // The invoice is 400.00 of time and 600.00 of costs.
     const first = await pay(50000, '2026-11-15')
-    expect([await bal('4100'), await bal('4000')]).toEqual([50000, 0])
+    expect([await repaid(), await bal('4000')]).toEqual([50000, 0])
     // Second payment comes from trust: the last 100.00 of costs, then 200.00 of fees.
     await db.transaction(async (tx) => {
       await payInvoiceFromTrust(tx, invoiceId, { receivedOn: '2026-11-20', amountCents: 30000 }, userId)
       await recalcInvoice(tx, invoiceId)
     })
-    expect([await bal('4100'), await bal('4000')]).toEqual([60000, 20000])
+    expect([await repaid(), await bal('4000')]).toEqual([60000, 20000])
 
     // Taking the first payment back leaves 100.00 of costs repaid, so the next payment repays 500.00 more.
     await db.transaction(tx => removePayment(tx, first, userId))
-    expect([await bal('4100'), await bal('4000')]).toEqual([10000, 20000])
+    expect([await repaid(), await bal('4000')]).toEqual([10000, 20000])
     await pay(70000, '2026-11-25')
-    expect([await bal('4100'), await bal('4000')]).toEqual([60000, 40000])
+    expect([await repaid(), await bal('4000')]).toEqual([60000, 40000])
     const [inv] = await db.select().from(invoices).where(eq(invoices.id, invoiceId))
     expect(inv!.status).toBe('paid')
   })
@@ -164,7 +176,7 @@ suite('the books', () => {
       const draft = await createDraft(tx, { matterId }, userId)
       return (await issueInvoice(tx, draft.id, '2026-11-27')).id
     })
-    const before = [await bal('4100'), await bal('4000')]
+    const before = [await repaid(), await bal('4000')]
     await db.transaction(async (tx) => {
       await tx.insert(payments).values({ invoiceId: second, receivedOn: '2026-11-28', amountCents: 8000, method: 'other', fromClio: true })
       const [inv] = await tx.select().from(invoices).where(eq(invoices.id, second))
@@ -172,19 +184,19 @@ suite('the books', () => {
       await tx.insert(payments).values({ invoiceId: second, receivedOn: '2026-11-29', amountCents: 22000, method: 'check', journalEntryId })
     })
     // 100.00 of costs, 80.00 already covered in Clio, so 20.00 to costs and 200.00 to fees.
-    expect([await bal('4100') - before[0]!, await bal('4000') - before[1]!]).toEqual([2000, 20000])
+    expect([await repaid() - before[0]!, await bal('4000') - before[1]!]).toEqual([2000, 20000])
   })
 
   it('reports profit and loss for a period', async () => {
     await entry('2025-12-20', 'Last year software', [['6550', 9000, 0], ['2000', 0, 9000]])
     await entry('2026-11-30', 'Malpractice premium', [['6250', 120000, 0], ['1000', 0, 120000]])
     const year = await profitAndLoss(db, { from: '2026-01-01', to: '2026-12-31' })
-    expect(year.income.map(a => [a.code, a.balanceCents])).toEqual([['4000', 60000], ['4100', 62000]])
+    expect(year.income.map(a => [a.code, a.balanceCents])).toEqual([['4000', 60000]])
     expect(year.expenses.map(a => [a.code, a.balanceCents])).toEqual([['6250', 120000], ['6800', 2500]])
-    expect(year).toMatchObject({ incomeCents: 122000, expenseCents: 122500, netCents: -500 })
+    expect(year).toMatchObject({ incomeCents: 60000, expenseCents: 122500, netCents: -62500 })
     const last = await profitAndLoss(db, { from: '2025-01-01', to: '2025-12-31' })
     expect(last).toMatchObject({ incomeCents: 0, expenseCents: 9000, netCents: -9000 })
-    expect((await profitAndLoss(db, { to: '2026-12-31' })).netCents).toBe(-9500)
+    expect((await profitAndLoss(db, { to: '2026-12-31' })).netCents).toBe(-71500)
   })
 
   it('the balance sheet balances and separates this year\'s earnings from earlier years', async () => {
@@ -194,7 +206,7 @@ suite('the books', () => {
     expect(sheet.balances).toBe(true)
     expect(sheet.assetCents).toBe(sheet.liabilityCents + sheet.equityCents)
     expect(sheet.priorEarningsCents).toBe(-9000)
-    expect(sheet.currentEarningsCents).toBe(-500)
+    expect(sheet.currentEarningsCents).toBe(-62500)
     expect(sheet.liabilities.map(a => [a.code, a.balanceCents])).toEqual([['2000', 9000]])
     expect(sheet.equity.find(a => a.code === '3200')!.balanceCents).toBe(-100000)
     // Trust money in equals trust money owed, so it nets out of equity.

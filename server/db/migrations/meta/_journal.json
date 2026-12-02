@@ -169,6 +169,13 @@
       "when": 1796180124736,
       "tag": "0023_bills",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796185125498,
+      "tag": "0024_vendors",
+      "breakpoints": true
     }
   ]
 }

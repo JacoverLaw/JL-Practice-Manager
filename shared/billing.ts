@@ -87,7 +87,19 @@ export function invoiceState(inv: { status: InvoiceStatus, dueOn: string | null,
  * `costsDueCents` is the invoice's expense lines (never more than its total);
  * `costsAlreadyCents` is what earlier payments have already put toward them.
  */
-export function splitPayment(amountCents: number, costsDueCents: number, costsAlreadyCents: number) {
+export function splitPayment(amountCents: number, costsDueCents: number, costsAlreadyCents: number, advancedDueCents = 0) {
   const costCents = Math.max(0, Math.min(amountCents, costsDueCents - costsAlreadyCents))
-  return { costCents, feeCents: amountCents - costCents }
+  // Within the costs, what the firm advanced for the client is repaid before overhead passed on.
+  const advanceCents = Math.max(0, Math.min(costCents, Math.min(advancedDueCents, costsDueCents) - costsAlreadyCents))
+  return { costCents, feeCents: amountCents - costCents, advanceCents, passedOnCents: costCents - advanceCents }
+}
+
+/**
+ * Where a cost on a matter belongs in the books. Money paid out for a client
+ * who will repay it is an advance (an asset), not an expense of the firm; the
+ * client's repayment then pays the advance down and neither touches profit.
+ * Overhead passed on (a soft cost) and costs the firm absorbs are expenses.
+ */
+export function clientCostAccount(cost: { kind: 'hard' | 'soft', billable: boolean }) {
+  return cost.kind === 'hard' && cost.billable ? 'client_costs_advanced' as const : 'client_costs_paid' as const
 }

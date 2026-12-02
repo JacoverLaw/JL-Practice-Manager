@@ -13,6 +13,10 @@ const props = defineProps<{
   sources: { id: string, name: string, kind: string }[]
   /** Today at the firm, from the server, so dates agree with the books wherever the browser is. */
   today: string
+  /** 1300 Client costs advanced: what a line for a client's matter is booked to unless changed. */
+  advanceAccountId?: string
+  /** The vendor a new bill starts with. */
+  vendorId?: string
   /** Open straight on the payment form. */
   paying?: boolean
 }>()
@@ -71,9 +75,15 @@ watch(open, async (on) => {
   }
   else {
     editing.value = true
-    Object.assign(form, { vendorId: undefined, number: '', billedOn: now.value, dueOn: '', memo: '', lines: [blank()] })
+    Object.assign(form, { vendorId: props.vendorId, number: '', billedOn: now.value, dueOn: '', memo: '', lines: [blank()] })
   }
 })
+
+// A cost the client will repay is an advance, so choosing a matter sets the account for the line.
+function matterChosen(l: Line) {
+  if (l.matterId && props.advanceAccountId) l.accountId = props.advanceAccountId
+  else if (!l.matterId && l.accountId === props.advanceAccountId) l.accountId = undefined
+}
 
 const cents = (v: string) => parseDollars(v) ?? 0
 const total = computed(() => form.lines.reduce((n, l) => n + cents(l.amount), 0))
@@ -163,8 +173,8 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="form.lines.length === 1" aria-label="Remove line" @click="form.lines.splice(i, 1)" />
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
-              <UInput v-model="l.description" placeholder="Description (optional)" size="sm" class="w-full" :aria-label="`Description, line ${i + 1}`" />
-              <USelectMenu v-model="l.matterId" :items="matters" value-key="id" placeholder="Cost for a client's matter? (optional)" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" :aria-label="`Matter, line ${i + 1}`" />
+              <UInput v-model="l.description" placeholder="Description of this line (optional)" size="sm" class="w-full" :aria-label="`Description, line ${i + 1}`" />
+              <USelectMenu v-model="l.matterId" :items="matters" value-key="id" placeholder="Cost for a client's matter? (optional)" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" @update:model-value="matterChosen(l)" :aria-label="`Matter, line ${i + 1}`" />
             </div>
           </div>
           <div class="flex items-center gap-3 text-sm">
@@ -174,11 +184,11 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <span class="font-semibold tabular-nums">{{ formatCents(total) }}</span>
           </div>
           <p v-if="form.lines.some(l => l.matterId)" class="text-xs text-muted">
-            A line on a matter is added to that matter as a billable cost, so it goes on the client's next invoice.
+            A line on a matter is added to that matter as a billable cost, so it goes on the client's next invoice. It is booked to Client costs advanced, and the client's payment pays that down.
           </p>
         </div>
 
-        <UFormField label="Note" hint="Optional">
+        <UFormField label="Internal note" hint="Optional, never shown to a client">
           <UTextarea v-model="form.memo" :rows="2" autoresize class="w-full" />
         </UFormField>
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />

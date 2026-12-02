@@ -11,7 +11,7 @@ export interface BankLine {
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
@@ -49,6 +49,14 @@ watch(open, (on) => {
   remember.value = false
   rememberText.value = ruleTextFrom(props.line.description)
   picked.value = props.line.candidates.filter(c => c.exact).slice(0, 1).map(c => c.lineId)
+})
+
+// A charge for a client's matter is money advanced for the client, unless another account is chosen.
+watch(onMatter, (on) => {
+  const part = parts.value[0]
+  if (!part || !props.advanceAccountId) return
+  if (on) part.accountId = props.advanceAccountId
+  else if (part.accountId === props.advanceAccountId) part.accountId = props.line?.suggestedAccountId ?? undefined
 })
 
 const cents = (v: string) => parseDollars(v) ?? 0

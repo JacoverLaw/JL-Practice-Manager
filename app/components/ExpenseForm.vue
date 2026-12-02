@@ -2,6 +2,7 @@
 import { EXPENSE_CATEGORIES } from '#shared/time'
 import { parseDollars } from '#shared/practice'
 import { canAccess } from '#shared/roles'
+import { clientCostAccount } from '#shared/billing'
 
 /** Add or edit an expense on a matter. */
 export interface ExpenseRow {
@@ -23,7 +24,8 @@ const emit = defineEmits<{ saved: [], cancel: [] }>()
 const { options: matterOptions, load: loadMatters } = useMatterOptions()
 const [, { data: vendors }] = await Promise.all([
   loadMatters(),
-  useFetch('/api/contacts', { query: { limit: 5000 }, transform: r => r.rows.map(c => ({ id: c.id, displayName: c.displayName })) })
+  // Vendors first: they are who an expense is usually paid to.
+  useFetch('/api/contacts', { query: { limit: 5000 }, transform: r => [...r.rows].sort((a, b) => Number(b.isVendor) - Number(a.isVendor)).map(c => ({ id: c.id, displayName: c.displayName })) })
 ])
 
 const form = reactive({
@@ -41,15 +43,21 @@ const form = reactive({
 const { user } = useUserSession()
 const canBill = computed(() => !props.expense && !!user.value?.role && canAccess(user.value.role, 'accounting'))
 const bill = reactive({ on: false, number: '', dueOn: '', accountId: undefined as string | undefined })
-const billAccounts = ref<{ id: string, label: string }[]>([])
+const billAccounts = ref<{ id: string, label: string, systemKey: string | null }[]>([])
+// A hard cost the client will repay is an advance; anything else on a matter is the firm's expense.
+const usual = () => billAccounts.value.find(a => a.systemKey === clientCostAccount(form))?.id
+const chosen = ref(false)
 watch(() => bill.on, async (on) => {
   if (!on || billAccounts.value.length) return
   const { ledger } = await $fetch('/api/bills', { query: { status: 'open' } })
   billAccounts.value = ledger
     .filter(a => a.type === 'expense' || a.systemKey === 'client_costs_advanced')
     .sort((a, b) => a.code.localeCompare(b.code))
-    .map(a => ({ id: a.id, label: `${a.code} ${a.name}` }))
-  bill.accountId ??= ledger.find(a => a.systemKey === 'client_costs_paid')?.id
+    .map(a => ({ id: a.id, label: `${a.code} ${a.name}`, systemKey: a.systemKey }))
+  bill.accountId = usual()
+})
+watch(() => [form.kind, form.billable], () => {
+  if (!chosen.value) bill.accountId = usual()
 })
 const busy = ref(false)
 const error = ref('')
@@ -149,7 +157,7 @@ async function remove() {
           </UFormField>
         </div>
         <UFormField label="Account in the books">
-          <USelectMenu v-model="bill.accountId" :items="billAccounts" value-key="id" placeholder="Choose an account" class="w-full" />
+          <USelectMenu v-model="bill.accountId" :items="billAccounts" value-key="id" placeholder="Choose an account" class="w-full" @update:model-value="chosen = true" />
         </UFormField>
       </div>
     </div>

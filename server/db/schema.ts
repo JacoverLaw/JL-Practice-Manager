@@ -61,6 +61,8 @@ export const contacts = pgTable('contacts', {
   address: text('address'),
   notes: text('notes'),
   archived: boolean('archived').notNull().default(false),
+  /** Someone the firm buys from. Ticked by hand, or the first time a bill is entered for them. */
+  isVendor: boolean('is_vendor').notNull().default(false),
   /** A vendor who should get a 1099 if paid enough in a year. */
   vendor1099: boolean('vendor_1099').notNull().default(false),
   /** Set on records copied from Clio: Clio's id, and Clio's last-changed time at the last copy. */

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters } from '../db/schema'
+import { clientCostAccount } from '#shared/billing'
 import { splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
@@ -33,7 +34,7 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
   if (before && before.status === 'void') throw ledgerFail(409, 'This bill is void.')
   if (before && before.paidCents > 0) throw ledgerFail(409, 'This bill has payments on it. Remove them before changing it.')
 
-  const [vendor] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, input.vendorId)).limit(1)
+  const [vendor] = await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, input.vendorId)).returning({ id: contacts.id })
   if (!vendor) throw ledgerFail(400, 'That vendor is no longer in your contacts.')
   if (input.dueOn && input.dueOn < input.billedOn) throw ledgerFail(400, 'The due date is before the bill date.')
 
@@ -78,7 +79,8 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
     else if (line.matterId) {
       const [expense] = await tx.insert(expenses).values({
         matterId: line.matterId, userId: userId!, incurredOn: input.billedOn, amountCents: line.amountCents,
-        description: line.description || input.memo || (input.number ? `Bill ${input.number}` : 'Vendor bill'),
+        // The bill's note is internal, so it never becomes the wording a client sees.
+        description: line.description || (input.number ? `Bill ${input.number}` : 'Vendor bill'),
         kind: 'hard', billable: true, vendorId: input.vendorId
       }).returning({ id: expenses.id })
       expenseId = expense!.id
@@ -108,12 +110,13 @@ export async function billForExpense(tx: Tx, expenseId: string, opts: { number: 
   if (opts.dueOn && opts.dueOn < expense.incurredOn) throw ledgerFail(400, 'The due date is before the expense date.')
   const [account] = opts.accountId
     ? await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, opts.accountId)).limit(1)
-    : await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.systemKey, 'client_costs_paid')).limit(1)
+    : await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.systemKey, clientCostAccount(expense))).limit(1)
   if (!account) throw ledgerFail(400, 'Choose an account for the bill.')
   if (account.systemKey && TRUST_ONLY_ACCOUNTS.includes(account.systemKey)) throw ledgerFail(409, `"${account.name}" changes only through the Trust screens.`)
   if (account.archived) throw ledgerFail(409, `"${account.name}" is archived.`)
   const [isBank] = await tx.select({ id: bankAccounts.id }).from(bankAccounts).where(eq(bankAccounts.ledgerAccountId, account.id)).limit(1)
   if (isBank) throw ledgerFail(400, `"${account.name}" is a bank account. Choose what the bill is for.`)
+  await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, expense.vendorId))
   const [bill] = await tx.insert(bills).values({
     vendorId: expense.vendorId, number: opts.number, billedOn: expense.incurredOn, dueOn: opts.dueOn, memo: null, totalCents: expense.amountCents, createdBy: userId
   }).returning()
@@ -209,7 +212,7 @@ export async function openBills(db: Db | Tx): Promise<OpenBill[]> {
     .orderBy(sql`coalesce(${bills.dueOn}, ${bills.billedOn})`, asc(bills.createdAt)).limit(5000)
 }
 
-export async function listBills(db: Db | Tx, filter: { status: 'open' | 'paid' | 'void' | 'all' }, today: string) {
+export async function listBills(db: Db | Tx, filter: { status: 'open' | 'paid' | 'void' | 'all', vendorId?: string }, today: string) {
   const rows = await db.select({
     id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn,
     memo: bills.memo, totalCents: bills.totalCents, paidCents: bills.paidCents, status: bills.status,
@@ -217,7 +220,7 @@ export async function listBills(db: Db | Tx, filter: { status: 'open' | 'paid' |
     accounts: sql<string>`(select string_agg(distinct a.name, ', ') from bill_lines l join ledger_accounts a on a.id = l.account_id where l.bill_id = ${bills.id})`,
     onMatter: sql<boolean>`exists (select 1 from bill_lines l where l.bill_id = ${bills.id} and l.matter_id is not null)`
   }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
-    .where(filter.status === 'all' ? undefined : eq(bills.status, filter.status))
+    .where(and(filter.status === 'all' ? undefined : eq(bills.status, filter.status), filter.vendorId ? eq(bills.vendorId, filter.vendorId) : undefined))
     .orderBy(filter.status === 'open' ? sql`coalesce(${bills.dueOn}, ${bills.billedOn})` : desc(bills.billedOn), desc(bills.createdAt)).limit(2000)
 
   const [t] = [...await db.execute<Record<string, string | number>>(sql`

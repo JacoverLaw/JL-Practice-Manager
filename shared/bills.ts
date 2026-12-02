@@ -32,7 +32,11 @@ export const BankBillPaymentInput = z.object({
   bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose a bill').max(50)
 })
 
-export const BillListQuery = z.object({ status: z.enum(['open', 'paid', 'void', 'all']).default('open') })
+export const BillListQuery = z.object({
+  status: z.enum(['open', 'paid', 'void', 'all']).default('open'),
+  /** Only this vendor's bills, for the history on their contact page. */
+  vendorId: z.string().uuid().optional()
+})
 
 export interface OpenBill { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number }
 
