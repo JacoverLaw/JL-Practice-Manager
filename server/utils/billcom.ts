@@ -72,14 +72,14 @@ interface BillError { code?: string, message?: string }
 function explain(status: number, errors: BillError[] | null) {
   const e = errors?.[0]
   const code = e?.code ?? ''
-  if (code === 'BDC_1101' || code === 'BDC_1102' || status === 401) return fail(409, 'BILL did not accept the sign-in. Check the developer key, email, password and organization ID under Settings, Integrations.')
+  const said = String(e?.message ?? '').slice(0, 200)
+  if (code === 'BDC_1101' || code === 'BDC_1102' || status === 401) return fail(409, `BILL did not accept the sign-in${said ? ` ("${said}"${code ? `, ${code}` : ''})` : code ? ` (${code})` : ''}. Check the developer key, email, password and organization ID, and that Environment matches where the key was made: a key from your regular BILL account needs Production; Sandbox needs a separate BILL sandbox account.`)
   if (code === 'BDC_1361') return fail(409, 'BILL needs a code from your phone before it will pay. Use "Trust this computer" under Settings, Integrations.')
   if (code === 'BDC_1144' || code === 'BDC_1322' || status === 429) return fail(503, 'BILL asked us to slow down. Try again in a minute.')
   if (code === 'BDC_1402') return fail(400, 'BILL is still verifying this vendor\'s bank account. Choose a date two business days from today.')
   if (code === 'BDC_1151' || code === 'BDC_1150') return fail(409, 'BILL says the bank account it pays from is not verified or set up. Finish that in BILL first.')
   if (code === 'BDC_1155') return fail(409, 'BILL does not pay vendors in that country.')
-  const msg = String(e?.message ?? '').slice(0, 200)
-  return fail(status >= 500 ? 502 : 400, `BILL returned an error: ${msg || `status ${status}`}${code ? ` (${code})` : ''}`)
+  return fail(status >= 500 ? 502 : 400, `BILL returned an error: ${said || `status ${status}`}${code ? ` (${code})` : ''}`)
 }
 
 async function call(base: string, method: string, path: string, headers: Record<string, string>, body?: unknown) {
