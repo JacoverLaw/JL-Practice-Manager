@@ -9,7 +9,7 @@ import { bankAccounts, bills, contacts, expenses, journalLines, ledgerAccounts, 
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks } from '../server/utils/bank'
 import { loadBill, payBill, removeBillPayment, saveBill } from '../server/utils/bills'
-import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, sendBillPayment, syncVendorPayments } from '../server/utils/billcom'
+import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
 import { putSetting } from '../server/utils/settings'
 import { BillInput } from '../shared/bills'
 import { BillSettings, PaymentFees, allocateFee, billPaymentState, feeDescription, feeFor } from '../shared/vendorPayments'
@@ -258,5 +258,21 @@ suite('vendor payments', () => {
     const again = await sendBillPayment(db, c, b.id, { method: 'ach', amountCents: 8000, processOn: '2099-01-02' }, userId)
     expect(again.status).toBe('scheduled')
     expect((await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.billExternalId).toBeTruthy()
+  })
+
+  it('a bill can go to BILL to be paid there, and paying it here later uses the same bill at BILL', async () => {
+    const c = await loadBillCom(db)
+    const b = await enter([{ accountId: acct['6100']!, description: 'Search report', amountCents: 4500, matterId: null }], 'S-7')
+    const before = { bills: bill.bills.size, payments: bill.payments.size }
+    const first = await sendBillToBill(db, c, b.id)
+    expect(first.already).toBe(false)
+    expect(bill.bills.size).toBe(before.bills + 1)
+    expect(bill.payments.size).toBe(before.payments)
+    expect(bill.bills.get(first.billExternalId)).toMatchObject({ invoice: { invoiceNumber: 'S-7' }, billLineItems: [{ amount: 45 }] })
+    expect(await sendBillToBill(db, c, b.id)).toEqual({ billExternalId: first.billExternalId, already: true })
+    expect((await loadBill(db, b.id)).paidCents).toBe(0)
+    await sendBillPayment(db, c, b.id, { method: 'ach', amountCents: 4500, processOn: '2099-01-02' }, userId)
+    expect(bill.bills.size).toBe(before.bills + 1)
+    expect([...bill.payments.values()].at(-1)).toMatchObject({ billId: first.billExternalId })
   })
 })

@@ -251,6 +251,23 @@ async function billAtBill(db: Db | Tx, api: BillApi, billId: string, vendorId: s
 }
 
 /**
+ * Puts a bill into BILL without paying it, to be reviewed and paid there.
+ * The payment reaches the books when BILL's withdrawal arrives on the Bank
+ * tab and is matched to this bill, as for any payment made outside the app.
+ */
+export async function sendBillToBill(db: Db, c: BillConnection, billId: string, session?: { api: BillApi }) {
+  if (!c.secrets) throw fail(409, 'BILL is not connected. Add it under Settings, Integrations.')
+  const [bill] = await db.select({ bill: bills, billVendorId: contacts.billVendorId, vendor: contacts.displayName })
+    .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(eq(bills.id, billId)).limit(1)
+  if (!bill) throw fail(404, 'Bill not found')
+  if (bill.bill.status !== 'open') throw fail(409, bill.bill.status === 'void' ? 'This bill is void.' : 'This bill is already paid.')
+  if (!bill.billVendorId) throw fail(409, `Link ${bill.vendor} to a vendor at BILL first.`)
+  if (bill.bill.billExternalId) return { billExternalId: bill.bill.billExternalId, already: true }
+  const { api } = session ?? await billComSession(c)
+  return { billExternalId: await billAtBill(db, api, billId, bill.billVendorId), already: false }
+}
+
+/**
  * Asks BILL to pay a bill. Nothing is posted to the books yet: the payment is
  * kept as an order, and is recorded on the bill when BILL takes the money
  * from the operating account.

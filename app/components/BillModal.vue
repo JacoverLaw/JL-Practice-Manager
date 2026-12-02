@@ -26,7 +26,7 @@ const emit = defineEmits<{ done: [message: string] }>()
 
 interface Loaded {
   id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, memo: string | null
-  totalCents: number, paidCents: number, status: string
+  totalCents: number, paidCents: number, status: string, billExternalId: string | null
   lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean }[]
   payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, bankTransactionId: string | null, matched: boolean }[]
   orders: { id: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null }[]
@@ -130,6 +130,10 @@ const createVendor = () => linkVendor({ create: { ...bp.vendor, email: bp.vendor
 async function sendToBill() {
   const method = bp.info?.vendor?.payBy?.toUpperCase().includes('CHECK') ? 'check' : bp.info?.vendor?.country && bp.info.vendor.country !== 'US' ? 'intl_wire' : 'ach'
   if (await run(() => $fetch(`/api/bills/${bill.value!.id}/bill-pay`, { method: 'POST', body: { amountCents: cents(bp.amount), processOn: bp.processOn, method } }), 'Payment sent to BILL')) bp.show = false
+}
+/** Puts the bill into BILL without paying it, to be reviewed and paid there. */
+async function addToBillOnly() {
+  if (await run(() => $fetch(`/api/bills/${bill.value!.id}/bill-send`, { method: 'POST' }), 'Bill added to BILL. Review and pay it there.')) bp.show = false
 }
 const cancelOrder = (id: string) => run(() => $fetch(`/api/vendor-payments/${id}/cancel`, { method: 'POST' }), 'Payment cancelled at BILL')
 const checking = ref(false)
@@ -409,6 +413,11 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           </div>
         </form>
 
+        <p v-if="bill.billExternalId && bill.status === 'open' && !bill.orders.some(o => ['scheduled', 'processing'].includes(o.status))" class="flex items-start gap-2 rounded-md border border-default px-3 py-2 text-sm">
+          <UIcon name="i-lucide-file-check" class="size-4 mt-0.5 text-muted shrink-0" />
+          <span>This bill is at BILL. If you pay it there, BILL's withdrawal on the Bank tab matches this bill and records the payment.</span>
+        </p>
+
         <div v-if="bill.orders.length" class="space-y-1.5">
           <div class="flex items-center gap-2 text-sm font-medium">
             <span class="flex-1">Through BILL</span>
@@ -476,7 +485,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <p class="text-sm">
               To <strong>{{ bp.info.vendor.name }}</strong> at BILL<span class="text-muted">{{ bp.info.vendor.bankAccountStatus && bp.info.vendor.bankAccountStatus !== 'NO_ACCOUNT' ? ', by bank transfer' : ', by mailed check (no bank details at BILL)' }}</span>.
               <template v-if="bp.info.vendor.currency !== 'USD'">
-                <span class="text-error">They are paid in {{ bp.info.vendor.currency }}, which is not built here yet. Pay this one in BILL.</span>
+                <span class="text-error">They are paid in {{ bp.info.vendor.currency }}, which is not built here yet. Use "Only add the bill to BILL" and pay it there.</span>
               </template>
             </p>
             <div class="grid sm:grid-cols-3 gap-3">
@@ -499,10 +508,11 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               BILL needs a code from your phone first. Use "Trust this computer" under Settings, Integrations.
             </p>
             <p class="text-xs text-muted">
-              Nothing is entered in the books until BILL takes the money. Then the payment and BILL's fee are recorded on this bill, and BILL's withdrawal matches it on the Bank tab.
+              "Send to BILL" schedules the payment for that date. "Only add the bill to BILL" puts it there unpaid, for you to review and pay in BILL. Nothing is entered in the books until BILL takes the money. Then the payment and BILL's fee are recorded on this bill, and BILL's withdrawal matches it on the Bank tab.
             </p>
             <div class="flex justify-end gap-2">
               <UButton color="neutral" variant="ghost" label="Cancel" @click="bp.show = false" />
+              <UButton v-if="!bill.billExternalId" color="neutral" variant="outline" icon="i-lucide-file-up" label="Only add the bill to BILL" title="Puts the bill in BILL unpaid, so you can review and pay it there" :loading="busy" @click="addToBillOnly" />
               <UButton type="submit" icon="i-lucide-send" label="Send to BILL" :loading="busy" :disabled="bp.info.vendor.currency !== 'USD' || cents(bp.amount) <= 0" />
             </div>
           </form>
