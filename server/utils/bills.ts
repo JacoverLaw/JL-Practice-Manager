@@ -54,17 +54,28 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
   const totalCents = input.lines.reduce((n, l) => n + l.amountCents, 0)
   const values = { vendorId: input.vendorId, number: input.number, billedOn: input.billedOn, dueOn: input.dueOn, memo: input.memo, totalCents, updatedAt: new Date() }
   let bill
+  // On a change, a line that stays on the same matter keeps its cost, with the category and billable choice made for it.
+  const kept = new Map<number, string>()
   if (before) {
-    await removeMatterCosts(tx, before.id)
+    const old = await tx.select({ position: billLines.position, matterId: billLines.matterId, expenseId: billLines.expenseId }).from(billLines).where(eq(billLines.billId, before.id))
+    const costIds = old.map(l => l.expenseId).filter((v): v is string => !!v)
+    const costs = costIds.length ? await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(inArray(expenses.id, costIds)) : []
+    if (costs.some(c => c.invoiceId)) throw ledgerFail(409, 'A cost from this bill is on an invoice for its matter. Take it off the invoice first.')
+    for (const l of old) if (l.expenseId && l.matterId && input.lines[l.position]?.matterId === l.matterId) kept.set(l.position, l.expenseId)
+    const gone = costIds.filter(id => ![...kept.values()].includes(id))
     await tx.delete(billLines).where(eq(billLines.billId, before.id))
+    if (gone.length) await tx.delete(expenses).where(inArray(expenses.id, gone))
     ;[bill] = await tx.update(bills).set(values).where(eq(bills.id, before.id)).returning()
   }
   else {
     ;[bill] = await tx.insert(bills).values({ ...values, createdBy: userId }).returning()
   }
   for (const [position, line] of input.lines.entries()) {
-    let expenseId: string | null = null
-    if (line.matterId) {
+    let expenseId: string | null = kept.get(position) ?? null
+    if (expenseId) {
+      await tx.update(expenses).set({ amountCents: line.amountCents, vendorId: input.vendorId, updatedAt: new Date() }).where(eq(expenses.id, expenseId))
+    }
+    else if (line.matterId) {
       const [expense] = await tx.insert(expenses).values({
         matterId: line.matterId, userId: userId!, incurredOn: input.billedOn, amountCents: line.amountCents,
         description: line.description || input.memo || (input.number ? `Bill ${input.number}` : 'Vendor bill'),
@@ -75,6 +86,50 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
     await tx.insert(billLines).values({ billId: bill!.id, position, accountId: line.accountId, description: line.description, amountCents: line.amountCents, matterId: line.matterId, expenseId })
   }
   return { before, bill: bill! }
+}
+
+/** The bill an expense is on, if any. Void bills have already let go of their costs. */
+export async function expenseBill(tx: Tx | Db, expenseId: string) {
+  const [row] = await tx.select({ lineId: billLines.id, billId: bills.id, status: bills.status, paidCents: bills.paidCents, totalCents: bills.totalCents })
+    .from(billLines).innerJoin(bills, eq(bills.id, billLines.billId)).where(eq(billLines.expenseId, expenseId)).limit(1)
+  return row ?? null
+}
+
+/**
+ * Puts an expense entered under Time and expenses into the bills to pay, as a
+ * one-line bill from its vendor. The expense stays the matter's cost; the bill
+ * tracks that the vendor is still owed.
+ */
+export async function billForExpense(tx: Tx, expenseId: string, opts: { number: string | null, dueOn: string | null, accountId: string | null }, userId: string) {
+  const [expense] = await tx.select().from(expenses).where(eq(expenses.id, expenseId)).for('update').limit(1)
+  if (!expense) throw ledgerFail(404, 'Expense not found')
+  if (!expense.vendorId) throw ledgerFail(400, 'Choose who the expense is paid to, so the bill has a vendor.')
+  if (await expenseBill(tx, expenseId)) throw ledgerFail(409, 'This expense is already on a bill.')
+  if (opts.dueOn && opts.dueOn < expense.incurredOn) throw ledgerFail(400, 'The due date is before the expense date.')
+  const [account] = opts.accountId
+    ? await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, opts.accountId)).limit(1)
+    : await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.systemKey, 'client_costs_paid')).limit(1)
+  if (!account) throw ledgerFail(400, 'Choose an account for the bill.')
+  if (account.systemKey && TRUST_ONLY_ACCOUNTS.includes(account.systemKey)) throw ledgerFail(409, `"${account.name}" changes only through the Trust screens.`)
+  if (account.archived) throw ledgerFail(409, `"${account.name}" is archived.`)
+  const [isBank] = await tx.select({ id: bankAccounts.id }).from(bankAccounts).where(eq(bankAccounts.ledgerAccountId, account.id)).limit(1)
+  if (isBank) throw ledgerFail(400, `"${account.name}" is a bank account. Choose what the bill is for.`)
+  const [bill] = await tx.insert(bills).values({
+    vendorId: expense.vendorId, number: opts.number, billedOn: expense.incurredOn, dueOn: opts.dueOn, memo: null, totalCents: expense.amountCents, createdBy: userId
+  }).returning()
+  await tx.insert(billLines).values({ billId: bill!.id, position: 0, accountId: account.id, description: expense.description.slice(0, 500), amountCents: expense.amountCents, matterId: expense.matterId, expenseId })
+  return bill!
+}
+
+/** Keeps a bill in step when its expense is changed under Time and expenses. */
+export async function syncBillFromExpense(tx: Tx, expense: { id: string, amountCents: number, matterId: string }) {
+  const link = await expenseBill(tx, expense.id)
+  if (!link) return
+  const bill = await lockBill(tx, link.billId)
+  const [line] = await tx.select().from(billLines).where(eq(billLines.id, link.lineId)).limit(1)
+  if (line!.amountCents !== expense.amountCents && bill.paidCents > 0) throw ledgerFail(409, 'This expense is on a bill that has payments. Remove the payments on Accounting, Bills before changing the amount.')
+  await tx.update(billLines).set({ amountCents: expense.amountCents, matterId: expense.matterId }).where(eq(billLines.id, link.lineId))
+  await tx.update(bills).set({ totalCents: sql`(select coalesce(sum(amount_cents), 0)::int from bill_lines where bill_id = ${bill.id})`, updatedAt: new Date() }).where(eq(bills.id, bill.id))
 }
 
 /** Cancels an unpaid bill, keeping it on record. */

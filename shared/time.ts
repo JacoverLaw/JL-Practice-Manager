@@ -112,7 +112,13 @@ export const ExpenseInput = z.object({
   category: text(100).nullable().optional().transform(v => v || null),
   kind: z.enum(['hard', 'soft']).default('hard'),
   billable: z.boolean().default(true),
-  vendorId: z.string().uuid().nullable().optional().transform(v => v || null)
+  vendorId: z.string().uuid().nullable().optional().transform(v => v || null),
+  /** Set to also put the expense in the bills to pay, when the vendor has not been paid yet. */
+  bill: z.object({
+    number: z.string().trim().max(80).nullish().transform(v => v || null),
+    dueOn: isoDate.nullish().transform(v => v || null),
+    accountId: z.string().uuid().nullish().transform(v => v || null)
+  }).nullish()
 })
 export type ExpenseInput = z.infer<typeof ExpenseInput>
 

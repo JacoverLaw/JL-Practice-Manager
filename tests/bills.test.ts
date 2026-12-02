@@ -6,7 +6,7 @@ import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
-import { listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
+import { billForExpense, expenseBill, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
 import { createDraft } from '../server/utils/billing'
 import { putSetting } from '../server/utils/settings'
 import { BillInput, billState, billSuggestions, splitBillPayment } from '../shared/bills'
@@ -217,6 +217,33 @@ suite('bills', () => {
     expect(after.status).toBe('void')
     expect((await db.select().from(expenses).where(eq(expenses.matterId, matter))).map(e => e.amountCents)).toEqual([6000])
     await expect(pay(bill.id, 100, checking)).rejects.toThrow(/void/)
+  })
+
+  it('an expense from Time and expenses can also be a bill to pay, and the two stay in step', async () => {
+    const [exp] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 35000, description: 'Foreign filing fee', kind: 'hard', billable: false, category: 'Filing fees', vendorId: vendor }).returning()
+    const bill = await db.transaction(tx => billForExpense(tx, exp!.id, { number: 'F-77', dueOn: '2026-12-18', accountId: null }, userId))
+    expect(bill).toMatchObject({ vendorId: vendor, totalCents: 35000, billedOn: '2026-11-18', status: 'open' })
+    const loaded = await loadBill(db, bill.id)
+    expect(loaded!.lines).toMatchObject([{ code: '6750', amountCents: 35000, matterId: matter }])
+    await expect(db.transaction(tx => billForExpense(tx, exp!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/already on a bill/)
+
+    // Changing the expense changes the bill while it is unpaid.
+    await db.update(expenses).set({ amountCents: 36000 }).where(eq(expenses.id, exp!.id))
+    await db.transaction(tx => syncBillFromExpense(tx, { id: exp!.id, amountCents: 36000, matterId: matter }))
+    expect((await loadBill(db, bill.id))!.totalCents).toBe(36000)
+
+    // Changing the bill keeps the expense, with its category and non-billable choice.
+    await save(bill.id, { billedOn: '2026-11-18', lines: [{ accountId: acct['6750']!, description: 'Foreign filing fee', amountCents: 37000, matterId: matter }] })
+    const [kept] = await db.select().from(expenses).where(eq(expenses.id, exp!.id))
+    expect(kept).toMatchObject({ amountCents: 37000, billable: false, category: 'Filing fees' })
+
+    await pay(bill.id, 10000, checking, '2026-11-19')
+    await expect(db.transaction(tx => syncBillFromExpense(tx, { id: exp!.id, amountCents: 1, matterId: matter }))).rejects.toThrow(/has payments/)
+    expect(await expenseBill(db, exp!.id)).toMatchObject({ billId: bill.id, paidCents: 10000 })
+
+    const [noVendor] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 500, description: 'Postage', kind: 'soft', billable: true }).returning()
+    await expect(db.transaction(tx => billForExpense(tx, noVendor!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/paid to/)
+    await db.delete(expenses).where(eq(expenses.id, noVendor!.id))
   })
 
   it('respects a closed period', async () => {

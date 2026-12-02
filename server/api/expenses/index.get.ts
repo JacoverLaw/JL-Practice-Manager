@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, ilike, isNotNull, isNull, lte, or } from 'drizzle-orm'
+import { and, desc, eq, gte, ilike, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { contacts, expenses, matters } from '../../db/schema'
 import { ListRange } from '#shared/time'
@@ -25,7 +25,9 @@ export default defineEventHandler(async (event) => {
     billedInClio: expenses.billedInClio,
     invoiceId: expenses.invoiceId,
     vendorId: expenses.vendorId,
-    vendorName: vendor.displayName
+    vendorName: vendor.displayName,
+    /** Where its bill to pay stands, when it was also entered as one. */
+    billStatus: sql<'open' | 'paid' | null>`(select b.status from bill_lines bl join bills b on b.id = bl.bill_id where bl.expense_id = ${expenses.id} limit 1)`
   }).from(expenses)
     .innerJoin(matters, eq(matters.id, expenses.matterId))
     .innerJoin(contacts, eq(contacts.id, matters.clientId))
