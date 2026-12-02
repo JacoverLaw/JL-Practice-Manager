@@ -276,6 +276,37 @@ const long = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone:
 const date = (d: string) => (Number(d.slice(0, 4)) === thisYear ? short : long).format(new Date(`${d}T00:00:00Z`))
 const money = (c: number) => `${c > 0 ? '+' : '−'}${formatCents(Math.abs(c))}`
 const total = computed(() => account.value ? account.value.toReview + account.value.done + account.value.ignored : 0)
+
+// The bank feed (Plaid), where this account has one: the bank's own balance and lines still pending there.
+const feed = computed(() => (account.value && setup.value?.feed?.[account.value.id]) || null)
+const feedFor = (id: string) => setup.value?.feed?.[id] ?? null
+const anyFeed = computed(() => Object.keys(setup.value?.feed ?? {}).length > 0)
+const pendingOpen = ref(false)
+const syncing = ref(false)
+async function syncFeed() {
+  syncing.value = true
+  try {
+    const r = await $fetch('/api/bank/feed/sync', { method: 'POST' })
+    toast.add({
+      title: r.added ? `Brought in ${r.added} new line${r.added === 1 ? '' : 's'} from the bank` : 'Nothing new from the bank',
+      description: r.problems.length ? r.problems.join(' ') : undefined,
+      color: r.problems.length ? 'warning' : 'success'
+    })
+    await reload()
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Plaid did not answer', color: 'error' })
+  }
+  finally {
+    syncing.value = false
+  }
+}
+const ago = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+function since(at: string | null) {
+  if (!at) return 'not yet checked'
+  const mins = Math.round((Date.now() - new Date(at).getTime()) / 60_000)
+  return mins < 60 ? `checked ${ago.format(-mins, 'minute')}` : mins < 48 * 60 ? `checked ${ago.format(-Math.round(mins / 60), 'hour')}` : `checked ${ago.format(-Math.round(mins / 1440), 'day')}`
+}
 const reviewed = computed(() => account.value ? account.value.done + account.value.ignored : 0)
 const VIEWS = computed(() => [
   { label: `To review · ${account.value?.toReview ?? 0}`, value: 'new' },
@@ -315,6 +346,13 @@ const cols = computed(() => selected.value
         <div class="text-xs text-muted">
           {{ a.kind === 'credit_card' ? 'Owed by the books' : a.kind === 'trust' ? 'Held for clients, by the books' : 'Balance by the books' }}<span v-if="a.latest"> · bank activity through {{ date(a.latest) }}</span>
         </div>
+        <div v-if="feedFor(a.id)" class="mt-1 flex items-center gap-1.5 text-xs" :class="feedFor(a.id)!.status === 'ok' ? 'text-muted' : 'text-error'">
+          <UIcon name="i-lucide-radio-tower" class="size-3.5 shrink-0" />
+          <span v-if="feedFor(a.id)!.status === 'login_required'">Bank feed needs you to sign in again</span>
+          <span v-else class="truncate">
+            <template v-if="feedFor(a.id)!.currentCents != null">Bank says {{ formatCents(feedFor(a.id)!.currentCents!) }}<template v-if="feedFor(a.id)!.currentCents !== a.booksCents"> ({{ formatCents(Math.abs(feedFor(a.id)!.currentCents! - a.booksCents)) }} apart)</template> · </template>{{ since(feedFor(a.id)!.lastSyncedAt) }}
+          </span>
+        </div>
       </button>
     </div>
 
@@ -330,7 +368,23 @@ const cols = computed(() => selected.value
       <UButton v-if="setup?.rules.length && !isTrust" color="neutral" variant="ghost" size="sm" icon="i-lucide-bookmark" :label="`Remembered (${setup.rules.length})`" title="Remembered choices" @click="rulesOpen = true" />
       <UButton v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
       <UButton v-else color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
-      <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" @click="importOpen = true" />
+      <UButton v-if="anyFeed" color="neutral" variant="subtle" icon="i-lucide-refresh-cw" label="Check the bank" :loading="syncing" @click="syncFeed" />
+      <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" :color="feed ? 'neutral' : 'primary'" :variant="feed ? 'subtle' : 'solid'" @click="importOpen = true" />
+    </div>
+
+    <div v-if="feed?.pending.length" class="rounded-lg border border-dashed border-default text-sm">
+      <button type="button" class="flex w-full items-center gap-2 px-4 py-2 text-left" :aria-expanded="pendingOpen" @click="pendingOpen = !pendingOpen">
+        <UIcon :name="pendingOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" class="text-muted" />
+        <span class="font-medium">{{ feed.pending.length }} pending at the bank</span>
+        <span class="flex-1 truncate text-xs text-muted">{{ formatCents(Math.abs(feed.pending.reduce((n, p) => n + p.amountCents, 0))) }} net · these come in to review once they post</span>
+      </button>
+      <div v-if="pendingOpen" class="border-t border-dashed border-default">
+        <div v-for="p in feed.pending" :key="p.id" class="grid grid-cols-[5.5rem_minmax(0,1fr)_auto] gap-x-4 px-4 py-1.5 text-muted">
+          <span class="whitespace-nowrap">{{ date(p.date) }}</span>
+          <span class="truncate" :title="p.description">{{ p.description }}</span>
+          <span class="text-right tabular-nums">{{ money(p.amountCents) }}</span>
+        </div>
+      </div>
     </div>
 
     <UAlert v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-shield" title="Trust lines are matched, never entered here" description="Record each deposit and payment on its matter in Trust. Then match the bank's line to it here, so every dollar stays tied to a client." />

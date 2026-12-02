@@ -4,6 +4,8 @@ export default defineEventHandler(async (event) => {
   const db = useDb()
   return {
     accounts: await listBankAccounts(db),
+    /** Per bank account fed by Plaid: the bank's balance and what is still pending there. */
+    feed: await feedForBank(db),
     rules: await listRules(db),
     ...await bankPickLists(db),
     openInvoices: await openInvoices(db),

@@ -7,7 +7,7 @@ const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ saved: [added: number] }>()
 
 interface Preview {
-  rowsRead: number, added: number, duplicates: number, from: string, to: string
+  rowsRead: number, added: number, duplicates: number, fromFeed: number, from: string, to: string
   moneyInCents: number, moneyOutCents: number
   skipped: { line: number, reason: string }[]
   columns: { date: string, description: string, amount: string }
@@ -83,6 +83,9 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
               </dt>
               <dd class="text-lg font-semibold">
                 {{ preview.duplicates }}
+              </dd>
+              <dd v-if="preview.fromFeed" class="text-xs text-muted">
+                {{ preview.fromFeed }} from the bank feed
               </dd>
             </div>
             <div>
