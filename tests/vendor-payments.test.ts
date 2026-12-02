@@ -42,6 +42,9 @@ describe('payment fees', () => {
     expect(billPaymentState('CANCELED')).toBe('canceled')
     expect(methodOf('ACH')).toBe('ach')
     expect(methodOf('INTERNATIONAL')).toBe('intl_wire')
+    expect(methodOf('INTERNATIONAL_WIRE')).toBe('intl_wire')
+    expect(methodOf('PAPER_CHECK')).toBe('check')
+    expect(methodOf(null)).toBe('other')
     expect(feeDescription('intl_wire', 'Müller GmbH', '1042')).toBe('International wire fee, Müller GmbH invoice 1042')
   })
 })
@@ -347,5 +350,20 @@ suite('vendor payments', () => {
     bill.payments.get('stpW1').singleStatus = 'PROCESSED'
     expect((await syncVendorPayments(db, api, c.settings)).recorded).toEqual([o!.id])
     expect(await loadBill(db, b.id)).toMatchObject({ status: 'paid', paidCents: 50000 })
+  })
+
+  it('a payment whose kind BILL names only later gets its fee then', async () => {
+    const c = await loadBillCom(db)
+    const b = await enter([{ accountId: acct['6100']!, description: 'Agent fee', amountCents: 25000, matterId: null }], 'K-1')
+    const { billExternalId } = await sendBillToBill(db, c, b.id)
+    const { api } = await billComSession(c)
+    const vendorId = bill.bills.get(billExternalId).vendorId
+    bill.payments.set('stpK1', { id: 'stpK1', vendorId, billId: billExternalId, amount: 250, processDate: '2026-12-03', singleStatus: 'SCHEDULED' })
+    await discoverBillPayments(db, api)
+    const pick = async () => (await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.externalId, 'stpK1')))[0]!
+    expect(await pick()).toMatchObject({ method: 'other', feeCents: 0 })
+    bill.payments.get('stpK1').disbursementType = 'INTERNATIONAL_WIRE'
+    await syncVendorPayments(db, api, c.settings)
+    expect(await pick()).toMatchObject({ method: 'intl_wire', feeCents: 1999, status: 'scheduled' })
   })
 })

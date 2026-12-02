@@ -218,7 +218,16 @@ export async function linkBillVendor(db: Db | Tx, api: BillApi, contactId: strin
 // ── Paying ─────────────────────────────────────────────────────────────────
 
 const METHOD_OF: Record<string, PayMethod> = { ACH: 'ach', CHECK: 'check', INTERNATIONAL: 'intl_wire', WIRE: 'intl_wire', VCARD: 'card', VIRTUAL_CARD: 'card', RPPS: 'ach', WALLET: 'other' }
-export const methodOf = (disbursementType: unknown): PayMethod => METHOD_OF[String(disbursementType ?? '').toUpperCase()] ?? 'other'
+export function methodOf(disbursementType: unknown): PayMethod {
+  const t = String(disbursementType ?? '').toUpperCase()
+  if (METHOD_OF[t]) return METHOD_OF[t]
+  // BILL has more names than it documents; read the kind from the name.
+  if (/WIRE|SWIFT|INTERNATIONAL|INTL|FX|LOCAL_TRANSFER/.test(t)) return 'intl_wire'
+  if (/CHECK|CHEQUE/.test(t)) return 'check'
+  if (/ACH|EPAY|E_PAY/.test(t)) return 'ach'
+  if (/CARD/.test(t)) return 'card'
+  return 'other'
+}
 
 /** What BILL offers for paying this vendor this amount from the chosen bank: date, arrival and its fee. */
 export async function billPayOptions(api: BillApi, vendorId: string, amountCents: number, fundingAccountId: string) {
@@ -459,6 +468,11 @@ export async function syncVendorPayments(db: Db, api: BillApi, settings: BillSet
       const [locked] = await tx.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, order.id)).for('update').limit(1)
       if (!locked) return
       const patch: Partial<typeof vendorPaymentOrders.$inferInsert> = { providerStatus: status || null, checkedAt: new Date(), updatedAt: new Date(), method }
+      // BILL may name the kind of payment only once it is under way; the fee follows it.
+      if (locked.method !== method && !locked.billPaymentId && method !== 'other') {
+        patch.feeCents = feeFor((await loadPaymentFees(tx)).bill[method], locked.amountCents)
+        locked.feeCents = patch.feeCents
+      }
       if (state === 'out' && !locked.billPaymentId && locked.status !== 'paid') {
         const processOn = String(p.processDate ?? locked.processOn).slice(0, 10)
         const paidOn = processOn > today ? today : processOn
