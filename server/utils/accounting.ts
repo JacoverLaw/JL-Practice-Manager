@@ -68,7 +68,9 @@ export async function reverseManualEntry(tx: Tx, id: string, reason: string, use
         ? 'This entry came from a bank transaction. Undo it on the Bank tab.'
         : entry.source === 'bill'
           ? 'This entry came from paying a bill. Remove the payment on the bill instead.'
-          : 'This entry came from an invoice payment. Remove the payment on the invoice instead.')
+          : entry.source === 'payroll'
+            ? 'This entry came from a payroll run. Void the run on the Payroll tab instead.'
+            : 'This entry came from an invoice payment. Remove the payment on the invoice instead.')
   }
   if (entry.reversesId) throw ledgerFail(409, 'A reversal cannot itself be reversed. Enter the original again instead.')
   return await reverseEntry(tx, id, { date: firmToday(), memo: `Reversal of "${entry.memo}": ${reason}`, userId })

@@ -14,7 +14,7 @@ export interface BankLine {
   invoices: OpenInvoice[]
   bills: OpenBill[]
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
-  candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
+  candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean, together?: string[] | null }[]
 }
 const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
   /** Other lines waiting for review that look like this one, offered to be entered the same way. */
@@ -117,7 +117,8 @@ watch(() => [props.line?.id, props.start], () => {
   matterId.value = undefined
   remember.value = false
   rememberText.value = ruleTextFrom(props.line.description)
-  picked.value = props.line.candidates.filter(c => c.exact).slice(0, 1).map(c => c.lineId)
+  const sure = props.line.candidates.find(c => c.exact)
+  picked.value = sure ? sure.together ?? [sure.lineId] : []
 }, { immediate: true })
 const left = computed(() => total.value - parts.value.reduce((n, p) => n + cents(p.amount), 0))
 function addPart() {
@@ -173,7 +174,7 @@ defineExpose({ submit, leaveOut })
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill', payroll: 'Payroll' }
 </script>
 
 <template>
