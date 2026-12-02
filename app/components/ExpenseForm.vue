@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { EXPENSE_CATEGORIES } from '#shared/time'
 import { parseDollars } from '#shared/practice'
+import { canAccess } from '#shared/roles'
 
 /** Add or edit an expense on a matter. */
 export interface ExpenseRow {
@@ -13,6 +14,7 @@ export interface ExpenseRow {
   kind: 'hard' | 'soft'
   billable: boolean
   vendorId: string | null
+  billStatus?: 'open' | 'paid' | null
 }
 
 const props = defineProps<{ expense?: ExpenseRow | null, matterId?: string }>()
@@ -34,8 +36,24 @@ const form = reactive({
   billable: props.expense?.billable ?? true,
   vendorId: props.expense?.vendorId ?? undefined as string | undefined
 })
+
+// Also enter it as a bill to pay, for a cost the vendor has billed but the firm has not paid yet.
+const { user } = useUserSession()
+const canBill = computed(() => !props.expense && !!user.value?.role && canAccess(user.value.role, 'accounting'))
+const bill = reactive({ on: false, number: '', dueOn: '', accountId: undefined as string | undefined })
+const billAccounts = ref<{ id: string, label: string }[]>([])
+watch(() => bill.on, async (on) => {
+  if (!on || billAccounts.value.length) return
+  const { ledger } = await $fetch('/api/bills', { query: { status: 'open' } })
+  billAccounts.value = ledger
+    .filter(a => a.type === 'expense' || a.systemKey === 'client_costs_advanced')
+    .sort((a, b) => a.code.localeCompare(b.code))
+    .map(a => ({ id: a.id, label: `${a.code} ${a.name}` }))
+  bill.accountId ??= ledger.find(a => a.systemKey === 'client_costs_paid')?.id
+})
 const busy = ref(false)
 const error = ref('')
+watch(() => form.vendorId, () => error.value = '')
 
 const KINDS = [
   { label: 'Hard cost', value: 'hard', description: 'Paid to someone else, such as a filing fee.' },
@@ -47,6 +65,7 @@ async function save() {
   const amountCents = parseDollars(form.amount)
   if (!form.matterId) return void (error.value = 'Choose a matter')
   if (!amountCents) return void (error.value = 'Enter an amount')
+  if (bill.on && !form.vendorId) return void (error.value = 'Choose who it is paid to, so the bill has a vendor')
   busy.value = true
   try {
     const body = {
@@ -60,7 +79,7 @@ async function save() {
       vendorId: form.vendorId ?? null
     }
     if (props.expense) await $fetch(`/api/expenses/${props.expense.id}`, { method: 'PATCH', body })
-    else await $fetch('/api/expenses', { method: 'POST', body })
+    else await $fetch('/api/expenses', { method: 'POST', body: { ...body, bill: bill.on ? { number: bill.number || null, dueOn: bill.dueOn || null, accountId: bill.accountId ?? null } : null } })
     emit('saved')
   }
   catch (e: any) {
@@ -108,7 +127,7 @@ async function remove() {
       <UFormField label="Category">
         <USelectMenu v-model="form.category" :items="(EXPENSE_CATEGORIES as readonly string[] as string[])" placeholder="Choose" clear class="w-full" />
       </UFormField>
-      <UFormField label="Paid to" hint="Optional">
+      <UFormField label="Paid to" :hint="bill.on ? undefined : 'Optional'" :required="bill.on">
         <USelectMenu v-model="form.vendorId" :items="vendors ?? []" value-key="id" label-key="displayName" placeholder="Search your contacts" clear class="w-full" />
       </UFormField>
     </div>
@@ -117,6 +136,26 @@ async function remove() {
     </UFormField>
     <URadioGroup v-model="form.kind" :items="KINDS" variant="card" orientation="horizontal" :ui="{ fieldset: 'grid grid-cols-2 gap-2', item: 'w-full' }" />
     <USwitch v-model="form.billable" label="Bill this to the client" />
+
+    <div v-if="canBill" class="space-y-3">
+      <USwitch v-model="bill.on" label="Also add as a bill to pay" description="For a cost the vendor has billed and the firm has not paid yet. It shows under Accounting, Bills until it is paid." />
+      <div v-if="bill.on" class="rounded-md border border-default p-3 space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <UFormField label="Their invoice number" hint="Optional">
+            <UInput v-model="bill.number" class="w-full" />
+          </UFormField>
+          <UFormField label="Due" hint="Optional">
+            <UInput v-model="bill.dueOn" type="date" class="w-full" />
+          </UFormField>
+        </div>
+        <UFormField label="Account in the books">
+          <USelectMenu v-model="bill.accountId" :items="billAccounts" value-key="id" placeholder="Choose an account" class="w-full" />
+        </UFormField>
+      </div>
+    </div>
+    <p v-else-if="expense?.billStatus" class="text-sm text-muted">
+      <UIcon name="i-lucide-file-text" class="align-text-bottom" /> This expense is also a bill to pay, {{ expense.billStatus === 'paid' ? 'now paid' : 'not yet paid' }}. Changing the amount here changes the bill.
+    </p>
 
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />
 
