@@ -110,43 +110,47 @@ defineShortcuts({
 
 <template>
   <UPopover v-model:open="open" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'w-[min(28rem,calc(100vw-2rem))]' }">
-    <UButton
-      v-if="!shown"
-      color="neutral"
-      variant="outline"
-      icon="i-lucide-timer"
-      aria-label="Start a timer"
-      title="Start a timer (T)"
-    >
-      <span class="hidden sm:inline">Start timer</span>
-      <UKbd value="T" class="hidden lg:inline-flex" />
-    </UButton>
-    <div
-      v-else
-      class="flex items-center rounded-md ring ring-inset h-8 pl-0.5 pr-1 gap-0.5"
-      :class="running ? 'ring-primary/40 bg-primary/10' : 'ring-accented'"
-    >
+    <!-- One element that stays put as the menu's anchor, whichever button shows inside it.
+         Swapping the anchor itself (when the first timer starts) left the menu at the far left. -->
+    <div class="flex">
       <UButton
-        :color="shown.startedAt ? 'primary' : 'neutral'"
-        :variant="shown.startedAt ? 'solid' : 'ghost'"
-        size="xs"
-        square
-        :icon="shown.startedAt ? 'i-lucide-pause' : 'i-lucide-play'"
-        :aria-label="shown.startedAt ? 'Pause timer' : 'Resume timer'"
-        :title="shown.startedAt ? 'Pause (Shift+T)' : 'Resume (Shift+T)'"
-        @click.stop.prevent="toggle(shown)"
-      />
-      <button
-        type="button"
-        class="flex items-center gap-2 min-w-0 pl-1.5 h-full text-sm"
-        :aria-label="`Timers, ${clock(shown)}`"
-        title="Timers (T)"
+        v-if="!shown"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-timer"
+        aria-label="Start a timer"
+        title="Start a timer (T)"
       >
-        <span class="font-mono tabular-nums" :class="shown.startedAt ? 'text-primary font-semibold' : 'text-muted'">{{ clock(shown) }}</span>
-        <span class="hidden md:inline truncate max-w-48 text-muted">{{ shown.matterLabel || shown.description || 'No matter yet' }}</span>
-        <UBadge v-if="timers.length > 1" color="neutral" variant="subtle" size="sm" :label="String(timers.length)" />
-        <UIcon name="i-lucide-chevron-down" class="size-4 text-dimmed shrink-0" />
-      </button>
+        <span class="hidden sm:inline">Start timer</span>
+        <UKbd value="T" class="hidden lg:inline-flex" />
+      </UButton>
+      <div
+        v-else
+        class="flex items-center rounded-md ring ring-inset h-8 pl-0.5 pr-1 gap-0.5"
+        :class="running ? 'ring-primary/40 bg-primary/10' : 'ring-accented'"
+      >
+        <UButton
+          :color="shown.startedAt ? 'primary' : 'neutral'"
+          :variant="shown.startedAt ? 'solid' : 'ghost'"
+          size="xs"
+          square
+          :icon="shown.startedAt ? 'i-lucide-pause' : 'i-lucide-play'"
+          :aria-label="shown.startedAt ? 'Pause timer' : 'Resume timer'"
+          :title="shown.startedAt ? 'Pause (Shift+T)' : 'Resume (Shift+T)'"
+          @click.stop.prevent="toggle(shown)"
+        />
+        <button
+          type="button"
+          class="flex items-center gap-2 min-w-0 pl-1.5 h-full text-sm"
+          :aria-label="`Timers, ${clock(shown)}`"
+          title="Timers (T)"
+        >
+          <span class="font-mono tabular-nums" :class="shown.startedAt ? 'text-primary font-semibold' : 'text-muted'">{{ clock(shown) }}</span>
+          <span class="hidden md:inline truncate max-w-48 text-muted">{{ shown.matterLabel || shown.description || 'No matter yet' }}</span>
+          <UBadge v-if="timers.length > 1" color="neutral" variant="subtle" size="sm" :label="String(timers.length)" />
+          <UIcon name="i-lucide-chevron-down" class="size-4 text-dimmed shrink-0" />
+        </button>
+      </div>
     </div>
 
     <template #content>
