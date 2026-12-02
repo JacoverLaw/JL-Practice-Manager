@@ -5,7 +5,7 @@ definePageMeta({ area: 'practice' })
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Time and expenses" />
+      <AppNavbar title="Time and expenses" />
     </template>
     <template #body>
       <TimeExpensePanel />

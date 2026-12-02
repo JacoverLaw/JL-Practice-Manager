@@ -81,7 +81,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Integrations" />
+      <AppNavbar title="Integrations" />
     </template>
     <template #body>
       <ConfidoCard class="mb-6 shrink-0" />

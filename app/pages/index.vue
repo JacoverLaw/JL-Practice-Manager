@@ -9,7 +9,7 @@ const upcoming = computed(() => nav.value.filter(e => e.phase))
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Dashboard" />
+      <AppNavbar title="Dashboard" />
     </template>
 
     <template #body>

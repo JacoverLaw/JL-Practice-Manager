@@ -86,13 +86,13 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Accounting">
+      <AppNavbar title="Accounting">
         <template #right>
           <UButton v-if="tab === 'accounts'" color="neutral" variant="subtle" icon="i-lucide-flag" label="Opening balances" @click="openingOpen = true" />
           <UButton v-if="tab === 'accounts'" icon="i-lucide-plus" label="Add account" @click="editAccount(null)" />
           <UButton v-if="tab === 'journal'" icon="i-lucide-plus" label="New entry" @click="entryOpen = true" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <UTabs v-model="tab" :items="TABS" :content="false" size="xs" />
         <USwitch v-if="tab === 'accounts'" v-model="showArchived" label="Show archived" size="sm" />

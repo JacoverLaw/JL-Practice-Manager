@@ -144,11 +144,11 @@ async function save() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="New matter">
+      <AppNavbar title="New matter">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/matters" aria-label="Back to matters" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>

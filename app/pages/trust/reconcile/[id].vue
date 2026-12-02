@@ -65,7 +65,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="`Trust reconciliation, ${date(rec.statementDate)}`">
+      <AppNavbar :title="`Trust reconciliation, ${date(rec.statementDate)}`">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/trust?tab=reconcile" aria-label="Back to trust" />
         </template>
@@ -77,7 +77,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
           <UButton v-if="draft" color="neutral" variant="ghost" icon="i-lucide-trash-2" label="Discard" @click="confirmDiscard = true" />
           <UButton v-if="draft" icon="i-lucide-check" label="Complete" :disabled="!data!.agrees" :loading="busy" @click="complete" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>

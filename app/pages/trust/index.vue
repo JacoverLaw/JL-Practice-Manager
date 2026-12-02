@@ -78,12 +78,12 @@ const entryColumns: DataColumn<Entry>[] = [
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Trust">
+      <AppNavbar title="Trust">
         <template #right>
           <UButton color="neutral" variant="outline" icon="i-lucide-arrow-up-from-line" label="Pay out" :disabled="!withMoney" @click="add('disbursement')" />
           <UButton icon="i-lucide-arrow-down-to-line" label="Record deposit" @click="add('deposit')" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <UTabs v-model="tab" :items="[{ label: 'Balances', value: 'balances' }, { label: 'All entries', value: 'entries' }, { label: 'Reconciliation', value: 'reconcile' }]" :content="false" size="xs" />
         <USwitch v-if="tab === 'balances'" v-model="showEmpty" label="Show matters at zero" size="sm" />

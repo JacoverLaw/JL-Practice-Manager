@@ -45,7 +45,7 @@ const columns: DataColumn<Row>[] = [
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Audit log" />
+      <AppNavbar title="Audit log" />
     </template>
     <template #body>
       <p class="text-muted">

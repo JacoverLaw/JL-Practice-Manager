@@ -129,12 +129,8 @@ const rows = computed<Row[]>(() => {
   return [...t, ...c].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
 })
 
-const { create: createTimer } = useTimers()
-const toast = useToast()
-async function startTimer() {
-  await createTimer({ matterId: props.matterId ?? pickedMatter.value })
-  toast.add({ title: 'Timer started', color: 'success' })
-}
+const { startFor } = useTimers()
+const startTimer = () => startFor(props.matterId ?? pickedMatter.value ?? null)
 
 const editingTime = ref<TimeRow | null | 'new'>(null)
 const editingCost = ref<CostRow | null | 'new'>(null)

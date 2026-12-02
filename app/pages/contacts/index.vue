@@ -44,11 +44,11 @@ async function onSaved(c: { id: string }) {
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Contacts">
+      <AppNavbar title="Contacts">
         <template #right>
           <UButton icon="i-lucide-plus" label="New contact" @click="adding = true" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by name, email or phone" class="w-72" />
         <USelect
