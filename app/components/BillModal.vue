@@ -231,7 +231,13 @@ async function save() {
     lines: form.lines.map(l => ({ accountId: l.accountId, description: l.description, amountCents: cents(l.amount), matterId: l.matterId ?? null }))
   }
   const id = bill.value?.id
-  if (await run(() => (id ? $fetch<unknown>(`/api/bills/${id}` as string, { method: 'PUT', body }) : $fetch('/api/bills', { method: 'POST', body })), id ? 'Bill saved' : 'Bill entered', !id)) editing.value = false
+  let problem = ''
+  const saved = await run(async () => {
+    const r = await (id ? $fetch<{ billProblem?: string }>(`/api/bills/${id}` as string, { method: 'PUT', body }) : $fetch('/api/bills', { method: 'POST', body }))
+    problem = (r as { billProblem?: string })?.billProblem ?? ''
+  }, id ? (bill.value?.billExternalId ? 'Bill saved, and updated at BILL' : 'Bill saved') : 'Bill entered', !id)
+  if (saved) editing.value = false
+  if (problem) error.value = problem
 }
 async function recordPayment() {
   if (!pay.bankAccountId) return void (error.value = 'Choose what it was paid from')
@@ -520,7 +526,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />
         <div v-if="confirmVoid" class="flex items-center gap-2 text-sm">
-          <span class="flex-1">Void this bill? It stays on record, and any cost it put on a matter is taken back off.</span>
+          <span class="flex-1">Void this bill? It stays on record, and any cost it put on a matter is taken back off.<template v-if="bill.billExternalId || bill.orders.some(o => o.status === 'scheduled')"> At BILL, its scheduled payment is cancelled and the bill is removed.</template></span>
           <UButton color="neutral" variant="ghost" label="Keep it" @click="confirmVoid = false" />
           <UButton color="error" label="Void bill" :loading="busy" @click="voidBill" />
         </div>

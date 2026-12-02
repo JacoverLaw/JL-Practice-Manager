@@ -101,7 +101,7 @@ async function call(base: string, method: string, path: string, headers: Record<
     data = text ? JSON.parse(text) : null
   }
   catch { /* not JSON */ }
-  if (!res.ok) throw Object.assign(explain(res.status, Array.isArray(data) ? data : data ? [data] : null), { billCode: Array.isArray(data) ? data[0]?.code : undefined })
+  if (!res.ok) throw Object.assign(explain(res.status, Array.isArray(data) ? data : data ? [data] : null), { billCode: Array.isArray(data) ? data[0]?.code : data?.code, billStatus: res.status })
   return data
 }
 
@@ -237,7 +237,14 @@ export async function billPayOptions(api: BillApi, vendorId: string, amountCents
 async function billAtBill(db: Db | Tx, api: BillApi, billId: string, vendorId: string) {
   const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1)
   if (!bill) throw fail(404, 'Bill not found')
-  if (bill.billExternalId) return bill.billExternalId
+  if (bill.billExternalId) {
+    // Someone may have deleted it at BILL since; then it is added again.
+    const there = await api<any>('GET', `/v3/bills/${encodeURIComponent(bill.billExternalId)}`).catch((e: any) => {
+      if (e?.billStatus === 404) return null
+      throw e
+    })
+    if (there && !there.archived) return bill.billExternalId
+  }
   const lines = await db.select().from(billLines).where(eq(billLines.billId, billId)).orderBy(asc(billLines.position))
   const made = await api<any>('POST', '/v3/bills', {
     vendorId,
@@ -324,6 +331,40 @@ export async function cancelBillPayment(db: Db, c: BillConnection, orderId: stri
   await api('POST', `/v3/payments/${encodeURIComponent(order.externalId)}/cancel`, {})
   const [after] = await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'CANCELED', updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, orderId)).returning()
   return after!
+}
+
+// ── Keeping BILL in step with changes here ─────────────────────────────────
+
+/**
+ * Before a bill is voided or changed here: a payment BILL is already making
+ * stops it; a scheduled one is cancelled when voiding and stops a change; and
+ * the bill's copy at BILL is removed, so BILL never holds a bill that differs
+ * from ours. Returns whether the bill was at BILL, so a changed bill can be
+ * added again once saved.
+ */
+export async function releaseFromBill(db: Db, c: BillConnection, billId: string, kind: 'void' | 'edit') {
+  const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1)
+  if (!bill || bill.status !== 'open' || bill.paidCents > 0) return { wasAtBill: false } // the save or void refuses it with its own reason
+  const orders = await db.select().from(vendorPaymentOrders)
+    .where(and(eq(vendorPaymentOrders.billId, billId), inArray(vendorPaymentOrders.status, ['scheduled', 'processing'])))
+  if (orders.some(o => o.status === 'processing')) throw fail(409, 'BILL is already sending a payment for this bill, so it cannot be changed or voided now.')
+  if (orders.length && kind === 'edit') throw fail(409, 'A payment for this bill is scheduled at BILL. Cancel it under "Through BILL" before changing the bill.')
+  if (!orders.length && !bill.billExternalId) return { wasAtBill: false }
+  if (!c.secrets) {
+    if (orders.length) throw fail(409, 'A payment for this bill is scheduled at BILL, but BILL is not connected here. Cancel it in BILL first.')
+    await db.update(bills).set({ billExternalId: null, updatedAt: new Date() }).where(eq(bills.id, billId))
+    return { wasAtBill: false }
+  }
+  for (const o of orders) await cancelBillPayment(db, c, o.id)
+  if (bill.billExternalId) {
+    const { api } = await billComSession(c)
+    await api('POST', `/v3/bills/${encodeURIComponent(bill.billExternalId)}/archive`, {}).catch((e: any) => {
+      if (e?.billStatus === 404) return null // already gone at BILL
+      throw e
+    })
+    await db.update(bills).set({ billExternalId: null, updatedAt: new Date() }).where(eq(bills.id, billId))
+  }
+  return { wasAtBill: !!bill.billExternalId }
 }
 
 // ── Checking on payments ───────────────────────────────────────────────────
