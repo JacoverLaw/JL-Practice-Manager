@@ -125,7 +125,7 @@ async function deleteTemplate() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Email" />
+      <AppNavbar title="Email" />
     </template>
     <template #body>
       <div class="grid gap-6 xl:grid-cols-2 items-start">

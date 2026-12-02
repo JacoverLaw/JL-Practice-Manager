@@ -23,6 +23,20 @@ export function useTimers() {
   /** Server clock minus browser clock, in ms. */
   const skew = useState('timers-skew', () => 0)
   const tick = useState('timers-tick', () => Date.now())
+  /** Whether the timers menu in the top bar is open, and which timer it has open for editing. */
+  const menuOpen = useState('timers-menu-open', () => false)
+  const selected = useState<string | null>('timers-selected', () => null)
+  /** The timer last started, paused or changed, so the top bar keeps showing it once paused. */
+  const lastUsed = useState<string | null>('timers-last-used', () => {
+    if (import.meta.server) return null
+    try { return localStorage.getItem('jlpm-timer-last-used') }
+    catch { return null }
+  })
+  function touch(id: string) {
+    lastUsed.value = id
+    try { localStorage.setItem('jlpm-timer-last-used', id) }
+    catch {}
+  }
 
   async function load() {
     const res = await $fetch<{ rows: Timer[], now: string }>('/api/timers')
@@ -38,14 +52,25 @@ export function useTimers() {
   }
   const clock = (t: Timer) => formatClock(seconds(t))
   const running = computed(() => timers.value.find(t => t.startedAt) ?? null)
+  /** The timer the top bar shows: the running one, else the one last used, else the newest. */
+  const shown = computed(() => running.value ?? timers.value.find(t => t.id === lastUsed.value) ?? timers.value.at(-1) ?? null)
 
   async function create(body: { matterId?: string | null, description?: string } = {}) {
     const row = await $fetch<{ id: string }>('/api/timers', { method: 'POST', body })
+    touch(row.id)
     await load()
     return row.id
   }
+  /** Starts a new timer (pausing any other) and opens it in the top bar to fill in. */
+  async function startFor(matterId: string | null) {
+    const id = await create({ matterId })
+    selected.value = id
+    menuOpen.value = true
+    return id
+  }
   async function update(id: string, body: { action?: 'start' | 'pause', matterId?: string | null, description?: string, seconds?: number }) {
     await $fetch(`/api/timers/${id}`, { method: 'PATCH', body })
+    touch(id)
     await load()
   }
   async function discard(id: string) {
@@ -57,7 +82,7 @@ export function useTimers() {
     await load()
   }
 
-  return { timers, loaded, running, tick, load, seconds, clock, create, update, discard, log }
+  return { timers, loaded, running, shown, tick, menuOpen, selected, load, seconds, clock, create, startFor, update, discard, log }
 }
 
 export interface MatterOption { id: string, label: string, number: string, clientId: string, clientName: string, title: string, closed: boolean }

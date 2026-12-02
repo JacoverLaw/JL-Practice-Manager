@@ -42,7 +42,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="`${account.code} ${account.name}`">
+      <AppNavbar :title="`${account.code} ${account.name}`">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/accounting" aria-label="Back to accounting" />
         </template>
@@ -52,7 +52,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
         <template #right>
           <UButton color="neutral" variant="outline" icon="i-lucide-download" label="Export" :to="exportUrl" external />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <USelect v-model="period" :items="periods" class="w-36" />
         <template v-if="period === 'custom'">

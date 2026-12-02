@@ -131,11 +131,8 @@ function removeParty(p: { contactId: string, role: string }) {
 }
 
 // Quick actions in the header
-const { create: createTimer } = useTimers()
-async function startTimer() {
-  await createTimer({ matterId: matter.value.id })
-  toast.add({ title: 'Timer started', color: 'success' })
-}
+const { startFor } = useTimers()
+const startTimer = () => startFor(matter.value.id)
 const adding = ref<'time' | 'expense' | null>(null)
 const addTimeOpen = computed({ get: () => adding.value === 'time', set: (v) => { if (!v) adding.value = null } })
 const addCostOpen = computed({ get: () => adding.value === 'expense', set: (v) => { if (!v) adding.value = null } })
@@ -181,7 +178,7 @@ const showConflict = ref(false)
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="matter.title">
+      <AppNavbar :title="matter.title">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/matters" aria-label="Back to matters" />
         </template>
@@ -208,7 +205,7 @@ const showConflict = ref(false)
           </UDropdownMenu>
           <UButton color="neutral" variant="outline" icon="i-lucide-pencil" label="Edit" @click="startEdit" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <template #left>
           <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="sm" class="-mb-px" />

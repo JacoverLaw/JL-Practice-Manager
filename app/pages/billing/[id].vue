@@ -211,7 +211,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="inv.number ? `Invoice ${inv.number}` : 'Draft invoice'">
+      <AppNavbar :title="inv.number ? `Invoice ${inv.number}` : 'Draft invoice'">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/billing" aria-label="Back to billing" />
         </template>
@@ -234,7 +234,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             <UButton v-if="inv.status === 'issued'" icon="i-lucide-banknote" label="Record payment" @click="openPay" />
           </template>
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>

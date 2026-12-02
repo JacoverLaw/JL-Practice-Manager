@@ -14,7 +14,7 @@ const entry = computed(() => findNavEntry(route.path)!)
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="entry.label" />
+      <AppNavbar :title="entry.label" />
     </template>
     <template #body>
       <div class="flex flex-col items-center justify-center text-center gap-3 py-24">

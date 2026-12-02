@@ -53,11 +53,11 @@ const columns: DataColumn<Row>[] = [
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Matters">
+      <AppNavbar title="Matters">
         <template #right>
           <UButton icon="i-lucide-plus" label="New matter" to="/matters/new" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
       <UDashboardToolbar>
         <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by client, matter or number" class="w-72" />
         <UTabs

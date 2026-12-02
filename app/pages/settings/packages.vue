@@ -94,11 +94,11 @@ const price = (t: Template) => [
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Packages">
+      <AppNavbar title="Packages">
         <template #right>
           <UButton icon="i-lucide-plus" label="New package" @click="start('new')" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
     <template #body>
       <p class="text-muted max-w-2xl">

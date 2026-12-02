@@ -29,7 +29,7 @@ async function setArchived(archived: boolean) {
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar :title="contact.displayName">
+      <AppNavbar :title="contact.displayName">
         <template #leading>
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/contacts" aria-label="Back to contacts" />
         </template>
@@ -47,7 +47,7 @@ async function setArchived(archived: boolean) {
           <UButton color="neutral" variant="outline" icon="i-lucide-pencil" label="Edit" @click="editing = true" />
           <UButton icon="i-lucide-plus" label="New matter" :to="{ path: '/matters/new', query: { client: contact.id } }" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>

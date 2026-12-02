@@ -67,7 +67,7 @@ async function changePassword() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Security" />
+      <AppNavbar title="Security" />
     </template>
     <template #body>
       <UCard class="max-w-xl">

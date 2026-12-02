@@ -91,7 +91,7 @@ const invoiceColumns: DataColumn<Row>[] = [
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Billing">
+      <AppNavbar title="Billing">
         <template #right>
           <UTabs
             v-model="tab"
@@ -100,7 +100,7 @@ const invoiceColumns: DataColumn<Row>[] = [
             size="xs"
           />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>

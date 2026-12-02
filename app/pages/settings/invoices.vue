@@ -109,12 +109,12 @@ const SWATCHES = ['#1f2937', '#c2410c', '#1d4ed8', '#0f766e', '#7c2d12', '#00000
 <template>
   <UDashboardPanel>
     <template #header>
-      <UDashboardNavbar title="Invoice settings">
+      <AppNavbar title="Invoice settings">
         <template #right>
           <span v-if="dirty" class="text-sm text-muted">Unsaved changes</span>
           <UButton label="Save" icon="i-lucide-check" :loading="busy" :disabled="!dirty" @click="save" />
         </template>
-      </UDashboardNavbar>
+      </AppNavbar>
     </template>
 
     <template #body>
