@@ -174,7 +174,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
         <UButton color="neutral" variant="outline" size="xs" label="Change sign-in" @click="editingLogin = true" />
       </div>
       <div v-else class="grid sm:grid-cols-2 gap-3">
-        <UFormField label="Developer key" help="BILL, Settings, Sync & Integrations, Manage Developer Keys" class="sm:col-span-2">
+        <UFormField label="Developer key" help="BILL, Settings, Sync & Integrations, Manage Developer Keys. Not the client ID or secret." class="sm:col-span-2">
           <UInput v-model="form.devKey" type="password" autocomplete="off" spellcheck="false" class="w-full font-mono" :placeholder="data!.connected ? 'Leave blank to keep the saved key' : ''" />
         </UFormField>
         <UFormField label="BILL email">
@@ -183,7 +183,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
         <UFormField label="BILL password">
           <UInput v-model="form.password" type="password" autocomplete="new-password" class="w-full" :placeholder="data!.connected ? 'Leave blank to keep it' : ''" />
         </UFormField>
-        <UFormField label="Organization ID" help="In BILL, Settings, Profile; it starts with 008" class="sm:col-span-2">
+        <UFormField label="Organization ID" help="At the bottom of BILL's Manage Developer Keys page; it starts with 008" class="sm:col-span-2">
           <UInput v-model="form.organizationId" autocomplete="off" class="w-full font-mono" />
         </UFormField>
       </div>
