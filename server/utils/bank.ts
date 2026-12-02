@@ -23,6 +23,9 @@ export async function listBankAccounts(db: Db | Tx) {
     ledgerAccountId: bankAccounts.ledgerAccountId,
     ledgerCode: ledgerAccounts.code,
     toReview: sql<number>`(select count(*) from bank_transactions t where t.bank_account_id = "bank_accounts"."id" and t.status = 'new')::int`,
+    /** Lines already entered or matched, and lines left out, for the counts beside the review list. */
+    done: sql<number>`(select count(*) from bank_transactions t where t.bank_account_id = "bank_accounts"."id" and t.status in ('posted', 'matched'))::int`,
+    ignored: sql<number>`(select count(*) from bank_transactions t where t.bank_account_id = "bank_accounts"."id" and t.status = 'ignored')::int`,
     latest: sql<string | null>`(select max(t.posted_on) from bank_transactions t where t.bank_account_id = "bank_accounts"."id")::text`,
     /** Positive is money in the bank; for the card, positive is what is owed. */
     booksCents: sql<number>`(select coalesce(sum(case when a.type = 'asset' then l.debit_cents - l.credit_cents else l.credit_cents - l.debit_cents end), 0)

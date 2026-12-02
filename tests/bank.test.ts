@@ -6,7 +6,7 @@ import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankRules, bankTransactions, ledgerAccounts, users } from '../server/db/schema'
 import { accountTotals, postManualEntry, reverseManualEntry } from '../server/utils/accounting'
 import { acceptSuggestions, categorize, ignoreTxn, importBankFile, listBankAccounts, listBankTransactions, matchToBooks, undoTxn } from '../server/utils/bank'
-import { parseBankFile, parseCsv, ruleTextFrom } from '../shared/bank'
+import { bankDisplayName, bankGroupKey, parseBankFile, parseCsv, ruleTextFrom } from '../shared/bank'
 
 const CHECKING = `Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #
 DEBIT,11/03/2026,"USPTO TRADEMARK FEE 571-272-1000 VA",-350.00,ACH_DEBIT,9650.00,,
@@ -57,6 +57,26 @@ describe('reading a bank file', () => {
 
 const url = process.env.TEST_DATABASE_URL
 const suite = url ? describe : describe.skip
+
+describe('reading a bank line', () => {
+  it('turns the bank\'s description into a readable name', () => {
+    expect(bankDisplayName('ADOBE *ACROBAT PRO 408-536-6000 CA')).toBe('Adobe Acrobat Pro')
+    expect(bankDisplayName('COMCAST BUSINESS 8771234567 PA')).toBe('Comcast Business')
+    expect(bankDisplayName('ORIG CO NAME:GUSTO ORIG ID:9138864001 DESC DATE:241124 CO ENTRY DESCR:TAX')).toBe('Gusto')
+    expect(bankDisplayName('ONLINE PAYMENT 4471 TO FOREIGN ASSOCIATES LLP')).toBe('Foreign Associates LLP')
+    expect(bankDisplayName('REMOTE ONLINE DEPOSIT # 78410')).toBe('Remote Online Deposit')
+    expect(bankDisplayName('USPTO TRADEMARK FEE 5712729000 VA')).toBe('USPTO Trademark Fee')
+    expect(bankDisplayName('GUSTO PAYROLL 6FGH2K')).toBe('Gusto Payroll 6FGH2K')
+    // Nothing readable left: the bank's own text is shown.
+    expect(bankDisplayName('1234567890')).toBe('1234567890')
+  })
+  it('groups lines that look like the same payee, keeping money in and out apart', () => {
+    const a = bankGroupKey({ description: 'ADOBE *ACROBAT PRO 408-536-6000 CA', amountCents: -2449 })
+    expect(bankGroupKey({ description: 'ADOBE *ACROBAT PRO 408-536-6000 CA', amountCents: -2449 })).toBe(a)
+    expect(bankGroupKey({ description: 'ADOBE *ACROBAT PRO 408-536-6000 CA', amountCents: 2449 })).not.toBe(a)
+    expect(bankGroupKey({ description: 'COMCAST BUSINESS 8771234567 PA', amountCents: -2449 })).not.toBe(a)
+  })
+})
 
 suite('the bank', () => {
   let db: ReturnType<typeof createDb>

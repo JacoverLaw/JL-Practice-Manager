@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { formatCents, parseDollars } from '#shared/practice'
-import { guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
+import { bankDisplayName, guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
 import type { OpenBill } from '#shared/bills'
 
-/** Everything that can be done with one bank line: split it, match it to entries in the books, or set it aside. */
+/**
+ * Everything that can be done with one bank line, in a panel beside the list:
+ * enter it, split it, match it to entries in the books, pay an invoice or a
+ * bill with it, or set it aside. Finishing a line hands back to the list,
+ * which moves on to the next one.
+ */
 export interface BankLine {
   id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null, bankType: string | null
   invoices: OpenInvoice[]
@@ -11,9 +16,10 @@ export interface BankLine {
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean }>()
-const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ done: [message: string] }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
+  /** Other lines waiting for review that look like this one, offered to be entered the same way. */
+  similar?: BankLine[] }>()
+const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [] }>()
 
 interface Part { accountId: string | undefined, amount: string }
 const mode = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
@@ -28,28 +34,7 @@ const picked = ref<string[]>([])
 const busy = ref(false)
 const error = ref('')
 const total = computed(() => Math.abs(props.line?.amountCents ?? 0))
-watch(open, (on) => {
-  if (!on || !props.line) return
-  error.value = ''
-  mode.value = props.trust ? 'match' : props.start ?? 'split'
-  invoiceSearch.value = ''
-  for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
-  const first = props.line.invoices[0]
-  if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
-  billSearch.value = ''
-  for (const k of Object.keys(billAmounts)) delete billAmounts[k]
-  const owed = props.line.bills[0]
-  if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
-  method.value = guessPaymentMethod(props.line.description, props.line.bankType)
-  parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
-  note.value = ''
-  payeeId.value = props.line.payeeId ?? undefined
-  onMatter.value = false
-  matterId.value = undefined
-  remember.value = false
-  rememberText.value = ruleTextFrom(props.line.description)
-  picked.value = props.line.candidates.filter(c => c.exact).slice(0, 1).map(c => c.lineId)
-})
+const withSimilar = ref(true)
 
 // A charge for a client's matter is money advanced for the client, unless another account is chosen.
 watch(onMatter, (on) => {
@@ -110,6 +95,30 @@ function payBills() {
   if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each bill ticked')
   run('bill-payment', { bills: parts }, parts.length === 1 ? 'Payment recorded on the bill' : `Payments recorded on ${parts.length} bills`)
 }
+// Every field starts afresh when another line is opened.
+watch(() => [props.line?.id, props.start], () => {
+  if (!props.line) return
+  error.value = ''
+  withSimilar.value = true
+  mode.value = props.trust ? 'match' : props.start ?? 'split'
+  invoiceSearch.value = ''
+  for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
+  const first = props.line.invoices[0]
+  if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
+  billSearch.value = ''
+  for (const k of Object.keys(billAmounts)) delete billAmounts[k]
+  const owed = props.line.bills[0]
+  if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
+  method.value = guessPaymentMethod(props.line.description, props.line.bankType)
+  parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
+  note.value = ''
+  payeeId.value = props.line.payeeId ?? undefined
+  onMatter.value = false
+  matterId.value = undefined
+  remember.value = false
+  rememberText.value = ruleTextFrom(props.line.description)
+  picked.value = props.line.candidates.filter(c => c.exact).slice(0, 1).map(c => c.lineId)
+}, { immediate: true })
 const left = computed(() => total.value - parts.value.reduce((n, p) => n + cents(p.amount), 0))
 function addPart() {
   parts.value.push({ accountId: undefined, amount: left.value > 0 ? (left.value / 100).toFixed(2) : '' })
@@ -117,14 +126,19 @@ function addPart() {
 const pickedTotal = computed(() => (props.line?.candidates ?? []).filter(c => picked.value.includes(c.lineId)).reduce((n, c) => n + c.amountCents, 0))
 const toggle = (id: string) => picked.value = picked.value.includes(id) ? picked.value.filter(x => x !== id) : [...picked.value, id]
 
-async function run(path: string, body: Record<string, unknown>, message: string) {
-  if (!props.line) return
+async function run(path: string, body: Record<string, unknown>, message: string, also: BankLine[] = []) {
+  if (!props.line || busy.value) return
   busy.value = true
   error.value = ''
+  const ids = [props.line.id]
   try {
     await $fetch(`/api/bank/transactions/${props.line.id}/${path}`, { method: 'POST', body })
-    open.value = false
-    emit('done', message)
+    // Lines that look the same go to the same account and payee, each for its own amount.
+    for (const l of also) {
+      const split = (body.splits as { accountId: string }[])[0]!
+      await $fetch(`/api/bank/transactions/${l.id}/categorize`, { method: 'POST', body: { payeeId: body.payeeId ?? null, splits: [{ accountId: split.accountId, amountCents: Math.abs(l.amountCents) }] } }).then(() => ids.push(l.id)).catch(() => {})
+    }
+    emit('done', ids.length > 1 ? `${ids.length} lines entered in the books` : message, ids)
   }
   catch (e: any) {
     error.value = e?.data?.data?.issues?.[0]?.message || e?.data?.statusMessage || 'Could not save this'
@@ -143,8 +157,19 @@ function post() {
     splits: parts.value.map(p => ({ accountId: p.accountId, amountCents: cents(p.amount) })),
     note: note.value || null,
     remember: remember.value && parts.value.length === 1 ? rememberText.value : null
-  }, 'Entered in the books')
+  }, 'Entered in the books', canDoSimilar.value && withSimilar.value ? props.similar ?? [] : [])
 }
+const canDoSimilar = computed(() => !!props.similar?.length && parts.value.length === 1 && !onMatter.value)
+const leaveOut = () => run('ignore', { note: note.value || null }, 'Set aside')
+const matchPicked = () => run('match', { lineIds: picked.value }, 'Matched')
+/** The main action of whichever tab is showing, for the Enter key. */
+function submit() {
+  if (mode.value === 'split') post()
+  else if (mode.value === 'invoice') { if (invoiceLeft.value === 0 && Object.keys(invoiceAmounts).length) payInvoices() }
+  else if (mode.value === 'bill') { if (billLeft.value === 0 && Object.keys(billAmounts).length) payBills() }
+  else if (pickedTotal.value === total.value && picked.value.length) matchPicked()
+}
+defineExpose({ submit, leaveOut })
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
@@ -152,13 +177,28 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="line?.description ?? ''" :description="line ? `${date(line.postedOn)} · ${line.amountCents > 0 ? 'Money in' : 'Money out'} ${formatCents(total)}${line.checkNumber ? ` · Check ${line.checkNumber}` : ''}` : ''" :ui="{ content: 'sm:max-w-2xl' }">
-    <template #body>
-      <div v-if="line" class="space-y-4">
+  <aside v-if="line" class="rounded-lg border border-default bg-default" aria-label="Selected transaction">
+    <header class="px-5 py-4 border-b border-default space-y-1">
+      <div class="flex items-baseline gap-3">
+        <h2 class="flex-1 min-w-0 truncate text-lg font-semibold text-highlighted">
+          {{ bankDisplayName(line.description) }}
+        </h2>
+        <span class="text-xl font-semibold tabular-nums" :class="line.amountCents > 0 ? 'text-success' : 'text-highlighted'">{{ line.amountCents > 0 ? '+' : '−' }}{{ formatCents(total) }}</span>
+        <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" aria-label="Close" @click="emit('close')" />
+      </div>
+      <div class="text-xs text-muted">
+        {{ date(line.postedOn) }} · {{ line.amountCents > 0 ? 'Money in' : 'Money out' }}{{ line.checkNumber ? ` · Check ${line.checkNumber}` : '' }}
+      </div>
+      <div class="text-xs text-muted font-mono break-words">
+        {{ line.description }}
+      </div>
+    </header>
+    <div class="p-5">
+      <div class="space-y-4">
         <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays a bill', value: 'bill' }] : [])]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
-          <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_8rem_2rem] gap-2 items-center">
+          <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_7rem_2rem] gap-2 items-center">
             <USelectMenu v-model="p.accountId" :items="accounts" value-key="id" placeholder="Choose an account" class="w-full" />
             <UInput v-model="p.amount" inputmode="decimal" :ui="{ base: 'text-right' }" :aria-label="`Amount, part ${i + 1}`" />
             <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="parts.length === 1" aria-label="Remove part" @click="parts.splice(i, 1)" />
@@ -168,7 +208,21 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <span class="flex-1" />
             <span :class="left === 0 ? 'text-success' : 'text-error'">{{ left === 0 ? 'Adds up' : `${formatCents(Math.abs(left))} ${left > 0 ? 'left to assign' : 'too much'}` }}</span>
           </div>
-          <div class="grid sm:grid-cols-2 gap-3">
+          <div v-if="canDoSimilar" class="rounded-md border border-success/30 bg-success/5 px-3 py-2.5 space-y-1.5 text-sm">
+            <div class="font-medium text-success">
+              {{ similar!.length === 1 ? '1 more line looks the same' : `${similar!.length} more lines look the same` }}
+            </div>
+            <ul class="text-xs text-muted space-y-0.5">
+              <li v-for="s in similar!.slice(0, 4)" :key="s.id" class="flex gap-2">
+                <span class="whitespace-nowrap">{{ date(s.postedOn) }}</span><span class="flex-1 truncate">{{ s.description }}</span><span class="tabular-nums">{{ s.amountCents > 0 ? '+' : '−' }}{{ formatCents(Math.abs(s.amountCents)) }}</span>
+              </li>
+              <li v-if="similar!.length > 4">
+                and {{ similar!.length - 4 }} more
+              </li>
+            </ul>
+            <UCheckbox v-model="withSimilar" :label="similar!.length === 1 ? 'Enter it the same way now' : 'Enter them the same way now'" />
+          </div>
+          <div class="grid gap-3">
             <UFormField :label="line.amountCents < 0 ? 'Paid to' : 'Received from'" hint="Optional">
               <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
             </UFormField>
@@ -180,16 +234,16 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <UCheckbox v-model="onMatter" label="This is a cost for a client's matter" description="It is added to the matter as a billable cost, so it goes on the next invoice. The note becomes its description." />
             <USelectMenu v-if="onMatter" v-model="matterId" :items="matters" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" virtualize class="w-full" />
           </div>
-          <div v-if="parts.length === 1" class="flex items-center gap-3">
-            <UCheckbox v-model="remember" label="Suggest this account whenever the description contains" />
-            <UInput v-model="rememberText" size="sm" class="flex-1" :disabled="!remember" aria-label="Text to remember" />
+          <div v-if="parts.length === 1" class="space-y-2">
+            <UCheckbox v-model="remember" label="Remember this account for lines containing" />
+            <UInput v-if="remember" v-model="rememberText" size="sm" class="w-full" aria-label="Text to remember" />
           </div>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
           <div class="flex items-center gap-2">
-            <UButton color="neutral" variant="ghost" icon="i-lucide-eye-off" label="Leave out of the books" :disabled="busy" @click="run('ignore', { note: note || null }, 'Set aside')" />
+            <UButton type="submit" label="Enter and next" :loading="busy" :disabled="left !== 0" />
+            <UButton color="neutral" variant="outline" icon="i-lucide-eye-off" label="Leave out" :disabled="busy" @click="leaveOut" />
             <span class="flex-1" />
-            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
-            <UButton type="submit" label="Enter in the books" :loading="busy" :disabled="left !== 0" />
+            <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
           </div>
         </form>
 
@@ -201,7 +255,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <ul v-if="listed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">
             <li v-for="i in listed" :key="i.id" class="flex items-center gap-3 px-3 py-2">
               <UCheckbox :model-value="i.id in invoiceAmounts" :aria-label="`Invoice ${i.number}`" @update:model-value="toggleInvoice(i)" />
-              <span class="font-mono text-muted w-14">{{ i.number }}</span>
+              <span class="font-mono text-muted">{{ i.number }}</span>
               <span class="flex-1 min-w-0 truncate">{{ i.client }} <span class="text-muted">· {{ i.matter }}</span></span>
               <span class="tabular-nums text-muted whitespace-nowrap">owes {{ formatCents(i.balanceCents) }}</span>
               <UInput v-if="i.id in invoiceAmounts" v-model="invoiceAmounts[i.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for invoice ${i.number}`" />
@@ -217,7 +271,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <div class="flex items-center gap-2 text-sm">
             <span :class="invoiceLeft === 0 ? 'text-success' : 'text-muted'">{{ invoiceLeft === 0 ? 'Adds up to the deposit' : invoiceLeft > 0 ? `${formatCents(invoiceLeft)} of the deposit left to assign` : `${formatCents(-invoiceLeft)} more than the deposit` }}</span>
             <span class="flex-1" />
-            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
+            <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
             <UButton label="Record payment" :loading="busy" :disabled="invoiceLeft !== 0 || !Object.keys(invoiceAmounts).length" @click="payInvoices" />
           </div>
         </div>
@@ -242,7 +296,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <div class="flex items-center gap-2 text-sm">
             <span :class="billLeft === 0 ? 'text-success' : 'text-muted'">{{ billLeft === 0 ? 'Adds up to the transaction' : billLeft > 0 ? `${formatCents(billLeft)} left to assign` : `${formatCents(-billLeft)} more than the transaction` }}</span>
             <span class="flex-1" />
-            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
+            <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
             <UButton label="Record payment" :loading="busy" :disabled="billLeft !== 0 || !Object.keys(billAmounts).length" @click="payBills" />
           </div>
         </div>
@@ -270,12 +324,12 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <div class="flex items-center gap-2 text-sm">
             <span :class="pickedTotal === total ? 'text-success' : 'text-muted'">{{ formatCents(pickedTotal) }} of {{ formatCents(total) }} chosen</span>
             <span class="flex-1" />
-            <UButton v-if="trust" color="neutral" variant="ghost" icon="i-lucide-eye-off" label="Leave out" :disabled="busy" @click="run('ignore', { note: null }, 'Set aside')" />
-            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
-            <UButton label="Match" :loading="busy" :disabled="pickedTotal !== total || !picked.length" @click="run('match', { lineIds: picked }, 'Matched')" />
+            <UButton v-if="trust" color="neutral" variant="ghost" icon="i-lucide-eye-off" label="Leave out" :disabled="busy" @click="leaveOut" />
+            <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
+            <UButton label="Match and next" :loading="busy" :disabled="pickedTotal !== total || !picked.length" @click="matchPicked" />
           </div>
         </div>
       </div>
-    </template>
-  </UModal>
+    </div>
+  </aside>
 </template>
