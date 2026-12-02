@@ -55,7 +55,7 @@ export function parseCsv(text: string): string[][] {
   return rows.filter(r => r.some(c => c.trim() !== ''))
 }
 
-function parseDate(value: string): string | null {
+export function parseDate(value: string): string | null {
   const v = value.trim()
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(v)
   let y: number, mo: number, d: number
@@ -71,7 +71,7 @@ function parseDate(value: string): string | null {
   return date.toISOString().slice(0, 10)
 }
 
-function parseAmount(value: string): number | null {
+export function parseAmount(value: string): number | null {
   let v = value.trim()
   if (!v) return null
   const negative = /^\(.*\)$/.test(v) || v.startsWith('-')

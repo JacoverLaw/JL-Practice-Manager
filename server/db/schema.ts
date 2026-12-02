@@ -374,7 +374,7 @@ export const journalEntries = pgTable('journal_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   date: date('date').notNull(),
   memo: text('memo').notNull().default(''),
-  /** What made the entry: 'trust' | 'payment' | 'manual' | 'bank' | 'bill'. */
+  /** What made the entry: 'trust' | 'payment' | 'manual' | 'bank' | 'bill' | 'payroll'. */
   source: text('source').notNull(),
   reversesId: uuid('reverses_id').references((): AnyPgColumn => journalEntries.id).unique(),
   createdBy: uuid('created_by').references(() => users.id),
@@ -607,6 +607,65 @@ export const billPayments = pgTable('bill_payments', {
   index('bill_payments_bill_idx').on(t.billId),
   check('bill_payments_amount_positive', sql`${t.amountCents} > 0`)
 ])
+
+// ── Payroll ────────────────────────────────────────────────────────────────
+
+/**
+ * One payroll run from Gusto. Entered in the books in one entry on the day the
+ * money left the bank, with a separate bank line for each withdrawal Gusto made
+ * so each can be matched to its own line on the bank statement.
+ */
+export const payrollRuns = pgTable('payroll_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** gusto (read from Gusto's report) | manual (typed in) */
+  provider: text('provider').notNull().default('manual'),
+  checkDate: date('check_date').notNull(),
+  debitDate: date('debit_date').notNull(),
+  periodStart: date('period_start'),
+  periodEnd: date('period_end'),
+  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  grossCents: integer('gross_cents').notNull(),
+  employeeTaxesCents: integer('employee_taxes_cents').notNull(),
+  deductionsCents: integer('deductions_cents').notNull(),
+  reimbursementsCents: integer('reimbursements_cents').notNull(),
+  netPayCents: integer('net_pay_cents').notNull(),
+  employerTaxesCents: integer('employer_taxes_cents').notNull(),
+  employerContributionsCents: integer('employer_contributions_cents').notNull(),
+  /** Left owed in Payroll liabilities: deductions and contributions not paid through Gusto. */
+  liabilityCents: integer('liability_cents').notNull().default(0),
+  /** Each withdrawal Gusto made: [{ label, amountCents }]. */
+  withdrawals: jsonb('withdrawals').$type<{ label: string, amountCents: number }[]>().notNull(),
+  reimbursementAccountId: uuid('reimbursement_account_id').references(() => ledgerAccounts.id),
+  journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
+  /** posted | void */
+  status: text('status').notNull().default('posted'),
+  fileName: text('file_name'),
+  memo: text('memo'),
+  voidReason: text('void_reason'),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  voidedAt: timestamp('voided_at', { withTimezone: true })
+}, t => [
+  index('payroll_runs_check_date_idx').on(t.checkDate),
+  check('payroll_runs_status', sql`${t.status} in ('posted', 'void')`),
+  check('payroll_runs_amounts_sane', sql`${t.grossCents} >= 0 and ${t.netPayCents} >= 0 and ${t.liabilityCents} >= 0`)
+])
+
+/** One person's pay in a run. */
+export const payrollRunLines = pgTable('payroll_run_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  runId: uuid('run_id').notNull().references(() => payrollRuns.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  employeeName: text('employee_name').notNull(),
+  wageAccountId: uuid('wage_account_id').notNull().references(() => ledgerAccounts.id),
+  grossCents: integer('gross_cents').notNull(),
+  employeeTaxesCents: integer('employee_taxes_cents').notNull(),
+  deductionsCents: integer('deductions_cents').notNull(),
+  reimbursementsCents: integer('reimbursements_cents').notNull(),
+  netPayCents: integer('net_pay_cents').notNull(),
+  employerTaxesCents: integer('employer_taxes_cents').notNull(),
+  employerContributionsCents: integer('employer_contributions_cents').notNull()
+}, t => [index('payroll_run_lines_run_idx').on(t.runId)])
 
 export const integrations = pgTable('integrations', {
   key: text('key').primaryKey(),

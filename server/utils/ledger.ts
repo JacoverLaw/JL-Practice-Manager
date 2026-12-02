@@ -6,6 +6,7 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 export type SystemAccount = 'operating_bank' | 'trust_bank' | 'client_trust_funds' | 'fee_income' | 'reimbursed_costs'
   | 'client_costs_advanced' | 'client_costs_paid' | 'credit_card' | 'opening_balances'
+  | 'payroll_liabilities' | 'officer_salary' | 'staff_wages' | 'payroll_taxes' | 'payroll_fees' | 'employee_benefits'
 
 /** Accounts only the Trust screens may post to, so the trust ledger and the books can never drift apart. */
 export const TRUST_ONLY_ACCOUNTS: readonly string[] = ['trust_bank', 'client_trust_funds']
@@ -48,7 +49,7 @@ export async function mustBeOpen(tx: Tx, date: string) {
  * Writes one balanced entry to the books and returns its id. The database
  * checks the balance again when the transaction commits.
  */
-export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual' | 'bank' | 'bill', userId: string | null, lines: PostLine[] }) {
+export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual' | 'bank' | 'bill' | 'payroll', userId: string | null, lines: PostLine[] }) {
   const debit = input.lines.reduce((n, l) => n + (l.debitCents ?? 0), 0)
   const credit = input.lines.reduce((n, l) => n + (l.creditCents ?? 0), 0)
   if (debit !== credit || debit <= 0) throw ledgerFail(500, 'The entry does not balance, so nothing was saved.')

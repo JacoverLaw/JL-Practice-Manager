@@ -210,10 +210,23 @@ const near = (bankDay: string, bookDay: string) => {
 
 /** Candidates for one bank line: same direction and close in date. `exact` marks one whose amount is the whole line. */
 export function candidatesFor(row: { postedOn: string, amountCents: number }, lines: (MatchCandidate & { in: boolean })[]) {
-  return lines
-    .filter(l => l.in === row.amountCents > 0 && l.amountCents <= Math.abs(row.amountCents) && near(row.postedOn, l.date))
-    .map(({ in: _in, ...l }) => ({ ...l, exact: l.amountCents === Math.abs(row.amountCents) }))
-    .sort((a, b) => Number(b.exact) - Number(a.exact) || Math.abs(daysBetween(row.postedOn, a.date)) - Math.abs(daysBetween(row.postedOn, b.date)))
+  const total = Math.abs(row.amountCents)
+  const near_ = lines.filter(l => l.in === row.amountCents > 0 && l.amountCents <= total && near(row.postedOn, l.date))
+  // Several bank lines of one entry that together make up the whole amount, as when Gusto takes a payroll run's net pay and taxes in one withdrawal.
+  const together = new Map<string, string[]>()
+  if (!near_.some(l => l.amountCents === total)) {
+    const byEntry = new Map<string, typeof near_>()
+    for (const l of near_) byEntry.set(l.entryId, [...(byEntry.get(l.entryId) ?? []), l])
+    for (const [entryId, ls] of byEntry) {
+      if (ls.length > 1 && ls.reduce((n, l) => n + l.amountCents, 0) === total) together.set(entryId, ls.map(l => l.lineId))
+    }
+  }
+  return near_
+    .map(({ in: _in, ...l }) => {
+      const group = together.get(l.entryId)
+      return { ...l, exact: l.amountCents === total || group?.[0] === l.lineId, together: group ?? null }
+    })
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || Number(!!b.together) - Number(!!a.together) || Math.abs(daysBetween(row.postedOn, a.date)) - Math.abs(daysBetween(row.postedOn, b.date)))
     .slice(0, 12)
 }
 

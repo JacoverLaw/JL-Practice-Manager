@@ -136,7 +136,7 @@ const failed = (e: any) => toast.add({ title: e?.data?.statusMessage || 'Could n
 /** What accepting a recognised line does, and what to call it afterwards. */
 function quick(l: BankLine): [path: string, body: Record<string, unknown>, done: string] {
   const k = kindOf(l)
-  if (k === 'match') return ['match', { lineIds: [exact(l)!.lineId] }, 'Matched']
+  if (k === 'match') return ['match', { lineIds: exact(l)!.together ?? [exact(l)!.lineId] }, 'Matched']
   if (k === 'invoice') return ['invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment on invoice ${l.invoices[0]!.number ?? ''}`.trim()]
   if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the bill from ${l.bills[0]!.vendor}`]
   return ['categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, `Entered to ${accountLabel(chosen[l.id]) ?? 'the books'}`]
