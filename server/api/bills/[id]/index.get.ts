@@ -5,5 +5,7 @@ const Params = z.object({ id: z.string().uuid() })
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'accounting')
   const { id } = await getValidatedRouterParams(event, Params.parse)
-  return await loadBill(useDb(), id)
+  const db = useDb()
+  const [bill, orders] = await Promise.all([loadBill(db, id), billOrders(db, id)])
+  return { ...bill, orders }
 })

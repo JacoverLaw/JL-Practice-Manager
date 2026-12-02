@@ -70,6 +70,8 @@ export const contacts = pgTable('contacts', {
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   /** The same client at Confido, made the first time a payment link is created for them. */
   confidoClientId: text('confido_client_id'),
+  /** The same vendor at BILL, made the first time one of their bills is paid through BILL. */
+  billVendorId: text('bill_vendor_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -252,6 +254,8 @@ export const expenses = pgTable('expenses', {
   billedInClio: boolean('billed_in_clio').notNull().default(false),
   /** The invoice this entry is on. Null while it is still unbilled. */
   invoiceId: uuid('invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
+  /** Set on a bank or wire fee passed on to the client: the vendor payment it came with. Removing that payment removes it. */
+  billPaymentId: uuid('bill_payment_id').references((): AnyPgColumn => billPayments.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -596,6 +600,8 @@ export const bills = pgTable('bills', {
   paidCents: integer('paid_cents').notNull().default(0),
   /** open | paid | void */
   status: text('status').notNull().default('open'),
+  /** The same bill at BILL, once it has been sent there to pay. */
+  billExternalId: text('bill_external_id'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -632,11 +638,49 @@ export const billPayments = pgTable('bill_payments', {
   journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
   /** The bank or card line this payment was recorded from, so undoing that match takes the payment back off the bill. */
   bankTransactionId: uuid('bank_transaction_id').references(() => bankTransactions.id, { onDelete: 'set null' }),
+  /** How it was sent: ach, same_day_ach, wire, intl_wire, check, card, zelle or other. Null on payments recorded before this was asked. */
+  method: text('method'),
+  /** The bank's or BILL's charge for sending it, on top of the amount. Entered on its own bank line in the same entry. */
+  feeCents: integer('fee_cents').notNull().default(0),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
   index('bill_payments_bill_idx').on(t.billId),
-  check('bill_payments_amount_positive', sql`${t.amountCents} > 0`)
+  check('bill_payments_amount_positive', sql`${t.amountCents} > 0`),
+  check('bill_payments_fee_sane', sql`${t.feeCents} >= 0`)
+])
+
+/**
+ * A payment asked of BILL. It posts nothing until BILL takes the money from
+ * the bank; then it becomes a bill payment, which the bank line confirms.
+ */
+export const vendorPaymentOrders = pgTable('vendor_payment_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  billId: uuid('bill_id').notNull().references(() => bills.id),
+  provider: text('provider').notNull().default('bill'),
+  /** BILL's payment id. */
+  externalId: text('external_id').notNull().unique(),
+  amountCents: integer('amount_cents').notNull(),
+  feeCents: integer('fee_cents').notNull().default(0),
+  method: text('method').notNull(),
+  processOn: date('process_on').notNull(),
+  /** scheduled | processing | paid | failed | canceled */
+  status: text('status').notNull().default('scheduled'),
+  /** BILL's own word for where it stands, e.g. SCHEDULED, PROCESSED, SENT, CLEARED. */
+  providerStatus: text('provider_status'),
+  /** What went wrong, in words, when BILL reports a failure or a return. */
+  problem: text('problem'),
+  /** The bill payment made when the money left the bank. */
+  billPaymentId: uuid('bill_payment_id').references(() => billPayments.id, { onDelete: 'set null' }),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  checkedAt: timestamp('checked_at', { withTimezone: true })
+}, t => [
+  index('vendor_payment_orders_bill_idx').on(t.billId),
+  index('vendor_payment_orders_status_idx').on(t.status),
+  check('vendor_payment_orders_amount_positive', sql`${t.amountCents} > 0`),
+  check('vendor_payment_orders_status', sql`${t.status} in ('scheduled', 'processing', 'paid', 'failed', 'canceled')`)
 ])
 
 // ── Payroll ────────────────────────────────────────────────────────────────

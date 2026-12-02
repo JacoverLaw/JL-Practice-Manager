@@ -190,6 +190,13 @@
       "when": 1796229293778,
       "tag": "0026_online_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796242668551,
+      "tag": "0027_vendor_payments",
+      "breakpoints": true
     }
   ]
 }
