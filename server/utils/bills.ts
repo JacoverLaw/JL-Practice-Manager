@@ -255,7 +255,8 @@ export async function listBills(db: Db | Tx, filter: { status: 'open' | 'paid' |
     memo: bills.memo, totalCents: bills.totalCents, paidCents: bills.paidCents, status: bills.status,
     lastPaidOn: sql<string | null>`(select max(p.paid_on)::text from bill_payments p where p.bill_id = ${bills.id})`,
     accounts: sql<string>`(select string_agg(distinct a.name, ', ') from bill_lines l join ledger_accounts a on a.id = l.account_id where l.bill_id = ${bills.id})`,
-    onMatter: sql<boolean>`exists (select 1 from bill_lines l where l.bill_id = ${bills.id} and l.matter_id is not null)`
+    onMatter: sql<boolean>`exists (select 1 from bill_lines l where l.bill_id = ${bills.id} and l.matter_id is not null)`,
+    scheduledOn: sql<string | null>`(select min(o.process_on)::text from vendor_payment_orders o where o.bill_id = ${bills.id} and o.status in ('scheduled', 'processing'))`
   }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
     .where(and(filter.status === 'all' ? undefined : eq(bills.status, filter.status), filter.vendorId ? eq(bills.vendorId, filter.vendorId) : undefined))
     .orderBy(filter.status === 'open' ? sql`coalesce(${bills.dueOn}, ${bills.billedOn})` : desc(bills.billedOn), desc(bills.createdAt)).limit(2000)

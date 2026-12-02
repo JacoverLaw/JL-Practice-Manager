@@ -140,8 +140,8 @@ const checking = ref(false)
 async function checkBill() {
   checking.value = true
   try {
-    const r = await $fetch<{ recorded: string[], problems: string[] }>('/api/vendor-payments/sync', { method: 'POST' })
-    emit('done', r.recorded.length ? 'BILL has sent the payment; it is recorded on the bill' : r.problems[0] ?? 'Checked with BILL')
+    const r = await $fetch<{ recorded: string[], found?: string[], problems: string[] }>('/api/vendor-payments/sync', { method: 'POST' })
+    emit('done', r.recorded.length ? 'BILL has sent the payment; it is recorded on the bill' : r.found?.length ? 'Found a payment scheduled at BILL' : r.problems[0] ?? 'Checked with BILL')
     await load()
   }
   catch (e) {
@@ -421,15 +421,15 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <p v-if="bill.billExternalId && bill.status === 'open' && !bill.orders.some(o => ['scheduled', 'processing'].includes(o.status))" class="flex items-start gap-2 rounded-md border border-default px-3 py-2 text-sm">
           <UIcon name="i-lucide-file-check" class="size-4 mt-0.5 text-muted shrink-0" />
-          <span>This bill is at BILL. If you pay it there, BILL's withdrawal on the Bank tab matches this bill and records the payment.</span>
+          <span>This bill is at BILL with no payment scheduled. When you schedule one there, it shows here within a few minutes, or press Check now. It is recorded as paid when BILL takes the money from the bank.</span>
         </p>
 
-        <div v-if="bill.orders.length" class="space-y-1.5">
+        <div v-if="bill.orders.length || bill.billExternalId" class="space-y-1.5">
           <div class="flex items-center gap-2 text-sm font-medium">
             <span class="flex-1">Through BILL</span>
             <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" label="Check now" :loading="checking" @click="checkBill" />
           </div>
-          <ul class="divide-y divide-default rounded-md border border-default text-sm">
+          <ul v-if="bill.orders.length" class="divide-y divide-default rounded-md border border-default text-sm">
             <li v-for="o in bill.orders" :key="o.id" class="px-3 py-2 space-y-1">
               <div class="flex items-center gap-3">
                 <span class="text-muted whitespace-nowrap">{{ date(o.processOn) }}</span>

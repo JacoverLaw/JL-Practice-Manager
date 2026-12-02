@@ -370,6 +370,65 @@ export async function releaseFromBill(db: Db, c: BillConnection, billId: string,
 // ── Checking on payments ───────────────────────────────────────────────────
 
 /**
+ * Finds payments scheduled in BILL itself for bills that were added to BILL
+ * from here, and keeps each one as an order, as if it had been sent from
+ * here. Nothing is posted: the bill shows the payment as scheduled, and the
+ * usual check records it once BILL takes the money from the bank. BILL's
+ * payments cannot be looked up by bill, so each vendor's recent payments are
+ * read and matched to our bills.
+ */
+export async function discoverBillPayments(db: Db, api: BillApi) {
+  const open = await db.select({ id: bills.id, externalId: bills.billExternalId, totalCents: bills.totalCents, paidCents: bills.paidCents, billVendorId: contacts.billVendorId })
+    .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
+    .where(and(eq(bills.status, 'open'), sql`${bills.billExternalId} is not null`, sql`${contacts.billVendorId} is not null`)).limit(200)
+  if (!open.length) return { found: [] as string[], problems: [] as string[] }
+  const known = new Set((await db.select({ id: vendorPaymentOrders.externalId }).from(vendorPaymentOrders)).map(o => o.id))
+  const byExternal = new Map(open.map(b => [b.externalId!, b]))
+  const fees = await loadPaymentFees(db)
+  const found: string[] = []
+  const problems: string[] = []
+  for (const vendorId of new Set(open.map(b => b.billVendorId!))) {
+    let list: any
+    try {
+      list = await api('GET', `/v3/payments?max=100&sort=createdTime:desc&filters=${encodeURIComponent(`vendorId:eq:${vendorId}`)}`)
+    }
+    catch (e: any) {
+      problems.push(`Payments for BILL vendor ${vendorId}: ${e?.statusMessage ?? e?.message}`)
+      continue
+    }
+    for (const p of (list?.results ?? []) as any[]) {
+      if (!p?.id || known.has(String(p.id))) continue
+      const status = String(p.singleStatus ?? p.status ?? '')
+      const state = billPaymentState(status)
+      if (state === 'canceled' || state === 'failed') continue
+      const parts: { billId: string, amount: number }[] = Array.isArray(p.billPayments) && p.billPayments.length
+        ? p.billPayments.map((x: any) => ({ billId: String(x.billId), amount: Number(x.amount) }))
+        : p.billId ? [{ billId: String(p.billId), amount: Number(p.amount) }] : []
+      for (const part of parts) {
+        const bill = byExternal.get(part.billId)
+        if (!bill || !(part.amount > 0)) continue
+        const amountCents = Math.round(part.amount * 100)
+        const owed = bill.totalCents - bill.paidCents - await openOrderCents(db, bill.id)
+        if (amountCents > owed) {
+          problems.push(`BILL has a payment of ${part.amount.toFixed(2)} for a bill with ${(owed / 100).toFixed(2)} left to pay here; record it from the Bank tab.`)
+          continue
+        }
+        const method = methodOf(p.disbursementType)
+        const [order] = await db.insert(vendorPaymentOrders).values({
+          billId: bill.id, provider: 'bill', externalId: String(p.id), amountCents,
+          feeCents: method === 'other' ? 0 : feeFor(fees.bill[method], amountCents), method,
+          processOn: String(p.processDate ?? firmToday()).slice(0, 10), status: 'scheduled',
+          providerStatus: status || null, createdBy: null
+        }).onConflictDoNothing().returning()
+        if (order) found.push(order.id)
+        known.add(String(p.id))
+      }
+    }
+  }
+  return { found, problems }
+}
+
+/**
  * Asks BILL about every payment still on its way. One that has left the bank
  * is recorded on its bill, with its fee, dated the day BILL took the money,
  * and waits for that withdrawal on the Bank tab. A failure or return is
