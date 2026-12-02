@@ -84,7 +84,9 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
       <UDashboardNavbar title="Integrations" />
     </template>
     <template #body>
-      <UCard class="max-w-2xl">
+      <ConfidoCard class="mb-6 shrink-0" />
+
+      <UCard class="max-w-2xl shrink-0">
         <template #header>
           <div class="flex items-center justify-between gap-3">
             <div>

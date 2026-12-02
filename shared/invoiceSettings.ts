@@ -128,6 +128,7 @@ export const MERGE_FIELDS = [
   { key: 'last_payment_amount', label: 'Latest payment amount' },
   { key: 'last_payment_date', label: 'Latest payment date' },
   { key: 'payment_instructions', label: 'Payment instructions from Invoice settings' },
+  { key: 'pay_link', label: 'Link to pay online (Confido); added under the payment instructions when not used' },
   { key: 'firm_name', label: 'Firm name' },
   { key: 'firm_phone', label: 'Firm phone' }
 ] as const

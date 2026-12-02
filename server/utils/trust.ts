@@ -161,17 +161,23 @@ async function costPosition(tx: Tx, invoiceId: string) {
  * Books money arriving in the operating account against an invoice, divided
  * between reimbursed costs and fees. Call it before the payment row is saved.
  */
-export async function postPaymentEntry(tx: Tx, input: { invoiceId: string, date: string, amountCents: number, label: string, matterId: string, clientId: string }, userId: string | null) {
+/**
+ * Enters a receipt on an invoice in the books. `surchargeCents` is a card fee
+ * the client paid on top (online payments): it reaches the bank with the
+ * payment but is not applied to the invoice, so it offsets merchant fees.
+ */
+export async function postPaymentEntry(tx: Tx, input: { invoiceId: string, date: string, amountCents: number, label: string, matterId: string, clientId: string, surchargeCents?: number }, userId: string | null) {
   const who = { matterId: input.matterId, clientId: input.clientId }
   const { costsDueCents, advancedDueCents, costsAlreadyCents } = await costPosition(tx, input.invoiceId)
   const { feeCents, advanceCents, passedOnCents } = splitPayment(input.amountCents, costsDueCents, costsAlreadyCents, advancedDueCents)
   return await postEntry(tx, {
     date: input.date, memo: `Payment received on ${input.label}`, source: 'payment', userId,
     lines: [
-      { account: 'operating_bank', debitCents: input.amountCents, ...who },
+      { account: 'operating_bank', debitCents: input.amountCents + (input.surchargeCents ?? 0), ...who },
       ...(feeCents > 0 ? [{ account: 'fee_income' as const, creditCents: feeCents, ...who }] : []),
       ...(advanceCents > 0 ? [{ account: 'client_costs_advanced' as const, creditCents: advanceCents, ...who }] : []),
-      ...(passedOnCents > 0 ? [{ account: 'reimbursed_costs' as const, creditCents: passedOnCents, ...who }] : [])
+      ...(passedOnCents > 0 ? [{ account: 'reimbursed_costs' as const, creditCents: passedOnCents, ...who }] : []),
+      ...(input.surchargeCents ? [{ account: 'merchant_fees' as const, creditCents: input.surchargeCents }] : [])
     ]
   })
 }

@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit'
+import QRCode from 'qrcode'
 import type { InvoiceSettings } from '#shared/invoiceSettings'
 import { formatCents } from '#shared/practice'
 import { formatHours } from '#shared/time'
@@ -23,6 +24,8 @@ export interface PdfInvoice {
   clientAddress: string | null
   lines: { kind: 'time' | 'expense' | 'flat_fee' | 'adjustment', date: string | null, description: string, minutes: number | null, rateCents: number | null, amountCents: number }[]
   payments: { receivedOn: string, amountCents: number }[]
+  /** Where the client can pay online, while a link is open. */
+  payUrl?: string | null
 }
 
 const PAGE = { w: 612, h: 792, m: 54 }
@@ -294,11 +297,31 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
 
   // ── Words under the totals ───────────────────────────────────────────────
   if (inv.notes) paragraph(inv.notes)
-  if (text.paymentInstructions) {
-    ensure(40)
+  const payOnline = inv.payUrl && (inv.status === 'issued' || inv.status === 'draft') ? inv.payUrl : null
+  if (text.paymentInstructions || payOnline) {
+    ensure(payOnline ? 110 : 40)
     y = put('PAYMENT', left, y + 4, WIDTH, { size: 7.5, color: GREY, bold: true }) + 3
-    paragraph(text.paymentInstructions)
   }
+  if (payOnline) {
+    // A scannable code beside the address, drawn as squares so it stays sharp at any size.
+    const qr = QRCode.create(payOnline, { errorCorrectionLevel: 'M' })
+    const n = qr.modules.size
+    const side = 72
+    const cell = side / n
+    const top = y + 2
+    doc.save().fillColor(INK)
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) if (qr.modules.get(r, c)) doc.rect(left + c * cell, top + r * cell, cell, cell)
+    }
+    doc.fill().restore()
+    const tx = left + side + 14
+    let ty = put('Pay online by card or bank transfer', tx, top + 6, WIDTH - side - 14, { bold: true })
+    ty = put('Scan the code, or open this address:', tx, ty + 3, WIDTH - side - 14, { color: GREY })
+    doc.font('regular').fontSize(9.5).fillColor(accent)
+    doc.text(payOnline, tx, ty + 2, { width: WIDTH - side - 14, link: payOnline, underline: false })
+    y = Math.max(top + side, doc.y) + 10
+  }
+  if (text.paymentInstructions) paragraph(text.paymentInstructions)
   if (text.closing) {
     y += 4
     paragraph(text.closing)
