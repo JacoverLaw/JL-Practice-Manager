@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
-import { contacts, emailLog, expenses, invoiceCounters, invoiceLines, invoices, matters, payments, timeEntries } from '../db/schema'
+import { contacts, emailLog, expenses, invoiceCounters, invoiceLines, invoices, matters, paymentLinks, payments, timeEntries } from '../db/schema'
 import { addDays, invoiceTotals } from '#shared/billing'
 import { loadInvoiceSettings } from './settings'
 import { timeValueCents } from '#shared/time'
@@ -274,5 +274,8 @@ export async function loadInvoice(db: Db | Tx, id: string) {
     .orderBy(sql`case ${invoiceLines.kind} when 'flat_fee' then 0 when 'time' then 1 when 'expense' then 2 else 3 end`, asc(invoiceLines.date), asc(invoiceLines.createdAt))
   const paid = await db.select().from(payments).where(eq(payments.invoiceId, id)).orderBy(asc(payments.receivedOn), asc(payments.createdAt))
   const emails = await db.select().from(emailLog).where(eq(emailLog.invoiceId, id)).orderBy(desc(emailLog.at))
-  return { ...row, lines, payments: paid, emails }
+  // The open online payment link, else the latest one, so a paid or cancelled link still shows.
+  const [paymentLink] = await db.select().from(paymentLinks).where(eq(paymentLinks.invoiceId, id))
+    .orderBy(sql`case ${paymentLinks.status} when 'open' then 0 else 1 end`, desc(paymentLinks.createdAt)).limit(1)
+  return { ...row, lines, payments: paid, emails, paymentLink: paymentLink ?? null }
 }

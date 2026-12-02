@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
     const send = await mailSender(db)
     const [template] = await db.select().from(emailTemplates).where(eq(emailTemplates.id, body.templateId)).limit(1)
     if (!template || template.kind !== body.kind) throw createError({ statusCode: 400, statusMessage: 'Choose a template for this kind of email.' })
-    const plan = await planBulkEmail(body.invoiceIds, body.kind, body.templateId, body.today)
+    const plan = await planBulkEmail(body.invoiceIds, body.kind, body.templateId, body.today, user.id)
     const results: { invoiceId: string, number: string | null, clientName: string, to: string, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] = []
     for (const p of plan) {
       const base = { invoiceId: p.invoiceId, number: p.number, clientName: p.clientName, to: p.to }

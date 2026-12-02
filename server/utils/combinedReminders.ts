@@ -146,6 +146,8 @@ export async function planCombinedReminders(ids: string[], templateId: string, t
   const db = useDb()
   const template = (await listTemplates(db, 'statement')).find(t => t.id === templateId) ?? null
   if (!template) throw createError({ statusCode: 400, statusMessage: 'Choose a combined reminder template.' })
+  // Each invoice in a combined reminder gets its own link to pay online, listed beside it.
+  for (const id of new Set(ids)) await linkForEmail(db, id, null)
   return { template, plans: await buildCombinedReminders(db, ids, template, await loadInvoiceSettings(db), today) }
 }
 

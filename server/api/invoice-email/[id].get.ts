@@ -9,11 +9,13 @@ const Query = z.object({
 
 /** The email as it would go out for this invoice, ready to look over and change. */
 export default defineEventHandler(async (event) => {
-  await requireArea(event, 'billing')
+  const user = await requireArea(event, 'billing')
   const { id } = await getValidatedRouterParams(event, Params.parse)
   const q = await getValidatedQuery(event, Query.parse)
   const db = useDb()
   const [settings, email] = await Promise.all([loadInvoiceSettings(db), loadEmailSettings(db)])
+  // An invoice or reminder carries a link to pay online when Confido is set up for it.
+  const payLinkNote = q.kind === 'receipt' ? null : await linkForEmail(db, id, user.id)
   const draft = await draftEmail(db, id, q.kind, q.templateId, settings, q.today)
   return {
     ready: emailReady(email),
@@ -23,6 +25,7 @@ export default defineEventHandler(async (event) => {
     subject: draft.subject,
     body: draft.body,
     blocker: draft.blocker,
+    payLinkNote,
     attachment: invoiceFileName(draft.data.invoice, settings.firm.name)
   }
 })

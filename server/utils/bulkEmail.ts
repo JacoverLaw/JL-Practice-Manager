@@ -13,11 +13,12 @@ export interface BulkRow {
 }
 
 /** Works out the message for each chosen invoice, without sending anything. */
-export async function planBulkEmail(ids: string[], kind: EmailKind, templateId: string, today: string) {
+export async function planBulkEmail(ids: string[], kind: EmailKind, templateId: string, today: string, userId: string | null = null) {
   const db = useDb()
   const settings = await loadInvoiceSettings(db)
   const rows: BulkRow[] = []
   for (const id of ids) {
+    if (kind !== 'receipt') await linkForEmail(db, id, userId)
     const d = await draftEmail(db, id, kind, templateId, settings, today)
     rows.push({
       invoiceId: id,

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, uniqueIndex, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -68,6 +68,8 @@ export const contacts = pgTable('contacts', {
   /** Set on records copied from Clio: Clio's id, and Clio's last-changed time at the last copy. */
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
+  /** The same client at Confido, made the first time a payment link is created for them. */
+  confidoClientId: text('confido_client_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -341,11 +343,40 @@ export const payments = pgTable('payments', {
   journalEntryId: uuid('journal_entry_id').references((): AnyPgColumn => journalEntries.id),
   /** The bank deposit this payment was recorded from, so undoing that match takes the payment back off the invoice. */
   bankTransactionId: uuid('bank_transaction_id').references((): AnyPgColumn => bankTransactions.id, { onDelete: 'set null' }),
+  /** The Confido transaction this was recorded from, so checking again never records it twice. */
+  onlineTransactionId: text('online_transaction_id').unique(),
+  /** Confido's id for the deposit that carried it to the bank; payments in one deposit are matched to that bank line together. */
+  onlineDepositId: text('online_deposit_id'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
   index('payments_invoice_idx').on(t.invoiceId),
   check('payments_amount_positive', sql`${t.amountCents} > 0`)
+])
+
+/**
+ * A Confido page where the client pays an invoice online. One open link per
+ * invoice; its amount follows the balance due. `status`: 'open' (waiting for
+ * payment), 'paid', 'cancelled' (the invoice was paid another way or voided).
+ * `problem` holds a returned or refunded payment that needs a person to look.
+ */
+export const paymentLinks = pgTable('payment_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  invoiceId: uuid('invoice_id').notNull().references(() => invoices.id),
+  provider: text('provider').notNull().default('confido'),
+  externalId: text('external_id').notNull().unique(),
+  url: text('url').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  status: text('status').notNull().default('open'),
+  problem: text('problem'),
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('payment_links_invoice_idx').on(t.invoiceId),
+  uniqueIndex('payment_links_one_open').on(t.invoiceId).where(sql`${t.status} = 'open'`),
+  check('payment_links_status', sql`${t.status} in ('open', 'paid', 'cancelled')`)
 ])
 
 export const accountType = pgEnum('account_type', ['asset', 'liability', 'equity', 'income', 'expense'])

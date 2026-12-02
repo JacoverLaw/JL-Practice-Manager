@@ -2,6 +2,7 @@ import { and, asc, desc, eq, ilike, isNotNull } from 'drizzle-orm'
 import { appSettings, contacts, emailLog, emailTemplates, matterContacts } from '../db/schema'
 import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, fillTemplate, parseAddresses, type EmailKind, type InvoiceSettings, type MergeValues, type TemplateKind } from '#shared/invoiceSettings'
 import { formatCents, matterRef } from '#shared/practice'
+import { payLinkLine } from '#shared/onlinePayments'
 import { loadInvoice } from './billing'
 import type { PdfInvoice } from './invoicePdf'
 import type { SendFn } from './mailer'
@@ -16,8 +17,12 @@ const fail = (statusCode: number, statusMessage: string) => Object.assign(new Er
 const longDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' })
 const day = (d: string | null) => d ? longDay.format(new Date(`${d}T00:00:00Z`)) : ''
 
+/** The address where the client can pay this invoice online, while one is open. */
+export const payUrl = (d: Pick<Loaded, 'paymentLink'>) => d.paymentLink?.status === 'open' ? d.paymentLink.url : null
+
 export function toPdfInvoice(d: Loaded): PdfInvoice {
   return {
+    payUrl: payUrl(d),
     ...d.invoice,
     matterNumber: matterRef({ number: d.matterNumber, title: d.matterTitle, clientName: d.clientName }) ?? '',
     matterTitle: d.matterTitle,
@@ -55,7 +60,8 @@ const shortDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZon
 export function invoiceListLine(d: Loaded): string {
   const inv = d.invoice
   const due = inv.dueOn ? `, due ${shortDay.format(new Date(`${inv.dueOn}T00:00:00Z`))}` : ''
-  return `Invoice ${inv.number ?? ''} (${d.matterTitle})${due}: ${formatCents(Math.max(0, inv.totalCents - inv.paidCents))}`
+  const pay = payUrl(d)
+  return `Invoice ${inv.number ?? ''} (${d.matterTitle})${due}: ${formatCents(Math.max(0, inv.totalCents - inv.paidCents))}${pay ? `, pay online at ${pay}` : ''}`
 }
 
 /** What each {{placeholder}} becomes for this invoice. */
@@ -83,9 +89,24 @@ export function mergeValues(d: Loaded, settings: InvoiceSettings, today: string)
     last_payment_amount: last ? formatCents(last.amountCents) : '',
     last_payment_date: last ? day(last.receivedOn) : '',
     payment_instructions: settings.text.paymentInstructions,
+    pay_link: payUrl(d) ?? '',
     firm_name: settings.firm.name,
     firm_phone: settings.firm.phone
   }
+}
+
+/**
+ * Fills a message body. When the invoice can be paid online and the template
+ * does not place {{pay_link}} itself, the link goes in with the payment
+ * instructions (or at the end when there are none). Receipts never get one.
+ */
+export function fillBody(body: string, values: MergeValues, kind: EmailKind) {
+  if (kind === 'receipt') return fillTemplate(body, { ...values, pay_link: '' })
+  if (!values.pay_link || /\{\{\s*pay_link\s*\}\}/i.test(body)) return fillTemplate(body, values)
+  if (/\{\{\s*payment_instructions\s*\}\}/i.test(body)) {
+    return fillTemplate(body, { ...values, payment_instructions: [payLinkLine(values.pay_link), values.payment_instructions].filter(Boolean).join('\n\n') })
+  }
+  return `${fillTemplate(body, values)}\n\n${payLinkLine(values.pay_link)}`
 }
 
 /**
@@ -122,7 +143,7 @@ export async function draftEmail(db: Db, invoiceId: string, kind: EmailKind, tem
     template,
     to: await recipientsFor(db, d),
     subject: template ? fillTemplate(template.subject, values).replace(/\s*\n\s*/g, ' ') : '',
-    body: template ? fillTemplate(template.body, values) : '',
+    body: template ? fillBody(template.body, values, kind) : '',
     blocker: emailBlocker(d, kind)
   }
 }

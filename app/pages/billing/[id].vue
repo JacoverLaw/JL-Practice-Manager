@@ -185,6 +185,24 @@ async function savePay() {
 }
 const removePayment = (id: string) => act(() => $fetch(`/api/payments/${id}`, { method: 'DELETE' }), 'Payment removed')
 
+// Paying online (Confido)
+const link = computed(() => data.value!.paymentLink)
+const openLink = computed(() => link.value?.status === 'open' ? link.value : null)
+const canPayOnline = computed(() => inv.value.status === 'issued' && balance.value > 0)
+const linkStale = computed(() => !!openLink.value && openLink.value.amountCents < balance.value)
+const makeLink = () => act(() => $fetch(`${base.value}/payment-link`, { method: 'POST' }), openLink.value ? 'Payment link updated' : 'Payment link made')
+const removeLink = () => act(() => $fetch(`${base.value}/payment-link`, { method: 'DELETE' }), 'Payment link turned off')
+const clearProblem = () => act(() => $fetch(`${base.value}/payment-link/problem`, { method: 'DELETE' }), 'Warning cleared')
+const checkPayments = () => act(async () => {
+  const r = await $fetch('/api/online-payments/sync', { method: 'POST' })
+  toast.add({ title: r.recorded.length ? `Recorded ${r.recorded.length} online payment${r.recorded.length === 1 ? '' : 's'}` : 'No new online payments', color: 'success' })
+})
+async function copyLink() {
+  if (!openLink.value) return
+  await navigator.clipboard.writeText(openLink.value.url)
+  toast.add({ title: 'Link copied', color: 'success' })
+}
+
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : ''
 const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.label ?? m
@@ -328,6 +346,48 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             </template>
           </UCard>
 
+          <UCard v-if="!isDraft && inv.status !== 'void' && (data!.onlinePaymentsReady || link)">
+            <template #header>
+              <div class="flex items-center justify-between gap-3">
+                <h2 class="font-semibold">
+                  Pay online
+                </h2>
+                <UBadge v-if="openLink" color="success" variant="subtle" label="Link open" />
+                <UBadge v-else-if="link?.status === 'paid'" color="neutral" variant="subtle" label="Paid online" />
+              </div>
+            </template>
+            <div class="space-y-3 text-sm">
+              <UAlert v-if="link?.problem" color="error" variant="subtle" icon="i-lucide-triangle-alert" title="Check an online payment" :description="link.problem" :actions="[{ label: 'I have dealt with it', color: 'neutral', variant: 'outline', onClick: clearProblem }]" />
+              <template v-if="openLink">
+                <div class="flex items-center gap-2">
+                  <UInput :model-value="openLink.url" readonly class="flex-1 font-mono text-xs" />
+                  <UButton icon="i-lucide-copy" color="neutral" variant="outline" aria-label="Copy link" @click="copyLink" />
+                  <UButton icon="i-lucide-external-link" color="neutral" variant="outline" :to="openLink.url" target="_blank" aria-label="Open the payment page" />
+                </div>
+                <p class="text-muted">
+                  Asks for {{ formatCents(openLink.amountCents) }}. It is in emails and on the PDF, and payments are recorded here by themselves<span v-if="openLink.checkedAt">, last checked {{ stamp.format(new Date(openLink.checkedAt)) }}</span>.
+                </p>
+                <UAlert v-if="linkStale" color="warning" variant="subtle" title="The balance went up since the link was made." :actions="[{ label: 'Update the link', onClick: makeLink }]" />
+                <div class="flex flex-wrap gap-2">
+                  <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" label="Check for payments" :loading="busy" @click="checkPayments" />
+                  <UButton color="neutral" variant="ghost" label="Turn off the link" :loading="busy" @click="removeLink" />
+                </div>
+              </template>
+              <template v-else-if="canPayOnline && data!.onlinePaymentsReady">
+                <p class="text-muted">
+                  Let the client pay {{ formatCents(balance) }} by card or bank transfer. A link is also made by itself when you email this invoice.
+                </p>
+                <UButton icon="i-lucide-link" label="Make a payment link" :loading="busy" @click="makeLink" />
+              </template>
+              <p v-else-if="link?.status === 'paid'" class="text-muted">
+                Paid through the payment link, which is now closed. Each online payment is listed under Payments and waits for its Confido deposit on the Bank tab.
+              </p>
+              <p v-else-if="link?.status === 'cancelled'" class="text-muted">
+                The payment link was turned off.
+              </p>
+            </div>
+          </UCard>
+
           <UCard v-if="!isDraft && inv.status !== 'void'" :ui="{ body: 'p-0 sm:p-0' }">
             <template #header>
               <h2 class="font-semibold">
@@ -337,7 +397,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             <ul v-if="data!.payments.length" class="divide-y divide-default text-sm">
               <li v-for="p in data!.payments" :key="p.id" class="flex items-center gap-3 px-4 py-2.5">
                 <span class="w-28 text-muted">{{ date(p.receivedOn) }}</span>
-                <span class="flex-1">{{ methodLabel(p.method) }}<span v-if="p.reference" class="text-muted"> · {{ p.reference }}</span></span>
+                <span class="flex-1">{{ methodLabel(p.method) }}<span v-if="p.onlineTransactionId" class="text-muted"> · paid online</span><span v-else-if="p.reference" class="text-muted"> · {{ p.reference }}</span></span>
                 <span class="tabular-nums font-medium">{{ formatCents(p.amountCents) }}</span>
                 <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" aria-label="Remove payment" @click="removePayment(p.id)" />
               </li>

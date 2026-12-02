@@ -165,7 +165,8 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
   return after!
 }
 
-export interface MatchCandidate { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number }
+/** `group` is set on online payments: Confido's id for the deposit that carried them, so a deposit holding several is matched to all of them at once. */
+export interface MatchCandidate { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, group?: string | null }
 
 /**
  * Lines already in the books that a bank line could be: on the same bank
@@ -183,10 +184,12 @@ export async function unmatchedBookLines(db: Db | Tx, ledgerAccountId: string): 
     memo: journalEntries.memo,
     source: journalEntries.source,
     debitCents: journalLines.debitCents,
-    creditCents: journalLines.creditCents
+    creditCents: journalLines.creditCents,
+    depositId: payments.onlineDepositId
   }).from(journalLines)
     .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
     .leftJoin(bankMatches, eq(bankMatches.journalLineId, journalLines.id))
+    .leftJoin(payments, eq(payments.journalEntryId, journalEntries.id))
     .where(and(
       eq(journalLines.accountId, ledgerAccountId),
       isNull(bankMatches.journalLineId),
@@ -198,7 +201,7 @@ export async function unmatchedBookLines(db: Db | Tx, ledgerAccountId: string): 
     ))
     .orderBy(desc(journalEntries.date))
     .limit(5000)
-  return rows.map(r => ({ lineId: r.lineId, entryId: r.entryId, date: r.date, memo: r.memo, source: r.source, in: r.debitCents > 0, amountCents: r.debitCents || r.creditCents }))
+  return rows.map(r => ({ lineId: r.lineId, entryId: r.entryId, date: r.date, memo: r.memo, source: r.source, in: r.debitCents > 0, amountCents: r.debitCents || r.creditCents, group: r.depositId ? `deposit:${r.depositId}` : null }))
 }
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000)
@@ -212,18 +215,20 @@ const near = (bankDay: string, bookDay: string) => {
 export function candidatesFor(row: { postedOn: string, amountCents: number }, lines: (MatchCandidate & { in: boolean })[]) {
   const total = Math.abs(row.amountCents)
   const near_ = lines.filter(l => l.in === row.amountCents > 0 && l.amountCents <= total && near(row.postedOn, l.date))
-  // Several bank lines of one entry that together make up the whole amount, as when Gusto takes a payroll run's net pay and taxes in one withdrawal.
+  // Several book lines that together make up the whole amount: the lines of one entry, as when Gusto takes a
+  // payroll run's net pay and taxes in one withdrawal, or online payments Confido paid out in one deposit.
+  const groupOf = (l: { entryId: string, group?: string | null }) => l.group ?? l.entryId
   const together = new Map<string, string[]>()
   if (!near_.some(l => l.amountCents === total)) {
-    const byEntry = new Map<string, typeof near_>()
-    for (const l of near_) byEntry.set(l.entryId, [...(byEntry.get(l.entryId) ?? []), l])
-    for (const [entryId, ls] of byEntry) {
-      if (ls.length > 1 && ls.reduce((n, l) => n + l.amountCents, 0) === total) together.set(entryId, ls.map(l => l.lineId))
+    const byGroup = new Map<string, typeof near_>()
+    for (const l of near_) byGroup.set(groupOf(l), [...(byGroup.get(groupOf(l)) ?? []), l])
+    for (const [key, ls] of byGroup) {
+      if (ls.length > 1 && ls.reduce((n, l) => n + l.amountCents, 0) === total) together.set(key, ls.map(l => l.lineId))
     }
   }
   return near_
-    .map(({ in: _in, ...l }) => {
-      const group = together.get(l.entryId)
+    .map(({ in: _in, group: _group, ...l }) => {
+      const group = together.get(_group ?? l.entryId)
       return { ...l, exact: l.amountCents === total || group?.[0] === l.lineId, together: group ?? null }
     })
     .sort((a, b) => Number(b.exact) - Number(a.exact) || Number(!!b.together) - Number(!!a.together) || Math.abs(daysBetween(row.postedOn, a.date)) - Math.abs(daysBetween(row.postedOn, b.date)))

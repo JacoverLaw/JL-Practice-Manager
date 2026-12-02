@@ -11,7 +11,7 @@ const { data: templates } = await useFetch('/api/email-templates', { key: 'email
 const options = computed(() => (templates.value ?? []).filter(t => t.kind === props.kind).map(t => ({ label: t.name, value: t.id })))
 
 const form = reactive({ templateId: undefined as string | undefined, to: '', cc: '', subject: '', body: '', attachPdf: true })
-const info = ref<{ ready: boolean, from: string, blocker: string | null, attachment: string } | null>(null)
+const info = ref<{ ready: boolean, from: string, blocker: string | null, attachment: string, payLinkNote: string | null } | null>(null)
 const loading = ref(false)
 const sending = ref(false)
 const error = ref('')
@@ -21,7 +21,7 @@ async function load(templateId?: string) {
   error.value = ''
   try {
     const d = await $fetch(`/api/invoice-email/${props.invoiceId}`, { query: { kind: props.kind, templateId, today: today() } })
-    info.value = { ready: d.ready, from: d.from, blocker: d.blocker, attachment: d.attachment }
+    info.value = { ready: d.ready, from: d.from, blocker: d.blocker, attachment: d.attachment, payLinkNote: d.payLinkNote ?? null }
     // Keep an address the user already typed when only the template changes.
     Object.assign(form, { templateId: d.templateId ?? undefined, subject: d.subject, body: d.body, ...(templateId ? {} : { to: d.to, cc: '' }) })
   }
@@ -71,6 +71,7 @@ const kindHint = computed(() => EMAIL_KINDS.find(k => k.value === props.kind)?.h
       />
       <UAlert v-else-if="info?.blocker" color="warning" variant="subtle" :title="info.blocker" />
       <form v-else class="space-y-4" @submit.prevent="send">
+        <UAlert v-if="info?.payLinkNote" color="warning" variant="subtle" icon="i-lucide-credit-card" :title="info.payLinkNote" />
         <div class="grid sm:grid-cols-2 gap-4">
           <UFormField label="Template">
             <USelect v-model="form.templateId" :items="options" class="w-full" :disabled="loading" @update:model-value="v => load(v as string)" />
