@@ -13,6 +13,8 @@ const props = defineProps<{
   sources: { id: string, name: string, kind: string }[]
   /** Today at the firm, from the server, so dates agree with the books wherever the browser is. */
   today: string
+  /** The vendor a new bill starts with. */
+  vendorId?: string
   /** Open straight on the payment form. */
   paying?: boolean
 }>()
@@ -71,7 +73,7 @@ watch(open, async (on) => {
   }
   else {
     editing.value = true
-    Object.assign(form, { vendorId: undefined, number: '', billedOn: now.value, dueOn: '', memo: '', lines: [blank()] })
+    Object.assign(form, { vendorId: props.vendorId, number: '', billedOn: now.value, dueOn: '', memo: '', lines: [blank()] })
   }
 })
 
@@ -163,7 +165,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="form.lines.length === 1" aria-label="Remove line" @click="form.lines.splice(i, 1)" />
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
-              <UInput v-model="l.description" placeholder="Description (optional)" size="sm" class="w-full" :aria-label="`Description, line ${i + 1}`" />
+              <UInput v-model="l.description" placeholder="Description of this line (optional)" size="sm" class="w-full" :aria-label="`Description, line ${i + 1}`" />
               <USelectMenu v-model="l.matterId" :items="matters" value-key="id" placeholder="Cost for a client's matter? (optional)" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" :aria-label="`Matter, line ${i + 1}`" />
             </div>
           </div>
@@ -178,7 +180,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           </p>
         </div>
 
-        <UFormField label="Note" hint="Optional">
+        <UFormField label="Internal note" hint="Optional, never shown to a client">
           <UTextarea v-model="form.memo" :rows="2" autoresize class="w-full" />
         </UFormField>
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />

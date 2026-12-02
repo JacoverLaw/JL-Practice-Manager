@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { matterLabel } from '#shared/practice'
+import { canAccess } from '#shared/roles'
 definePageMeta({ area: 'practice' })
 
 const route = useRoute()
@@ -9,6 +10,8 @@ if (error.value) throw createError({ statusCode: 404, statusMessage: 'Contact no
 
 const contact = computed(() => data.value!.contact)
 const editing = ref(false)
+const { user } = useUserSession()
+const canBills = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
 
 async function onSaved() {
   editing.value = false
@@ -102,6 +105,8 @@ async function setArchived(archived: boolean) {
         </UCard>
 
         <div class="lg:col-span-2 space-y-6">
+          <VendorBills v-if="canBills" :vendor-id="contact.id" />
+
           <UCard :ui="{ body: 'p-0 sm:p-0' }">
             <template #header>
               <h2 class="font-semibold">

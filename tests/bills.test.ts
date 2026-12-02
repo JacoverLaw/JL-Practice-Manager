@@ -246,6 +246,19 @@ suite('bills', () => {
     await db.delete(expenses).where(eq(expenses.id, noVendor!.id))
   })
 
+  it('lists one vendor\'s bill history, and keeps the internal note off the client\'s cost', async () => {
+    const all = await listBills(db, { status: 'all' }, '2026-12-01')
+    const mine = await listBills(db, { status: 'all', vendorId: landlord }, '2026-12-01')
+    expect(mine.rows.length).toBeGreaterThan(0)
+    expect(mine.rows.length).toBeLessThan(all.rows.length)
+    expect(mine.rows.every(r => r.vendorId === landlord)).toBe(true)
+
+    const { bill } = await save(null, { number: 'N-1', memo: 'Internal: dispute this one', lines: [{ accountId: acct['6750']!, description: '', amountCents: 1200, matterId: matter }] })
+    const [cost] = await db.select().from(expenses).where(sql`${expenses.id} = (select expense_id from bill_lines where bill_id = ${bill.id})`)
+    expect(cost!.description).toBe('Bill N-1')
+    await db.transaction(tx => voidBill(tx, bill.id))
+  })
+
   it('respects a closed period', async () => {
     const [b] = await db.select().from(bills).where(eq(bills.status, 'open'))
     await db.transaction(tx => putSetting(tx, 'books', { lockedThrough: '2026-11-30' }))
