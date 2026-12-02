@@ -48,7 +48,7 @@ export async function mustBeOpen(tx: Tx, date: string) {
  * Writes one balanced entry to the books and returns its id. The database
  * checks the balance again when the transaction commits.
  */
-export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual' | 'bank', userId: string | null, lines: PostLine[] }) {
+export async function postEntry(tx: Tx, input: { date: string, memo: string, source: 'trust' | 'payment' | 'manual' | 'bank' | 'bill', userId: string | null, lines: PostLine[] }) {
   const debit = input.lines.reduce((n, l) => n + (l.debitCents ?? 0), 0)
   const credit = input.lines.reduce((n, l) => n + (l.creditCents ?? 0), 0)
   if (debit !== credit || debit <= 0) throw ledgerFail(500, 'The entry does not balance, so nothing was saved.')

@@ -53,7 +53,9 @@ const exact = (l: BankLine) => l.candidates.find(c => c.exact)
 const match = (l: BankLine) => act(l.id, 'match', { lineIds: [exact(l)!.lineId] }, 'Matched')
 const payInvoice = (l: BankLine) => act(l.id, 'invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment recorded on invoice ${l.invoices[0]!.number ?? ''}`)
 
-const suggested = computed(() => (lines.value ?? []).filter(l => view.value === 'new' && l.suggestedAccountId && chosen[l.id] === l.suggestedAccountId && !exact(l) && !l.invoices.length))
+const payBill = (l: BankLine) => act(l.id, 'bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Payment recorded on the bill from ${l.bills[0]!.vendor}`)
+
+const suggested = computed(() => (lines.value ?? []).filter(l => view.value === 'new' && l.suggestedAccountId && chosen[l.id] === l.suggestedAccountId && !exact(l) && !l.invoices.length && !l.bills.length))
 async function acceptAll() {
   busy.value = 'all'
   try {
@@ -81,8 +83,8 @@ function reconciled() {
 }
 const lineOpen = ref(false)
 const current = ref<BankLine | null>(null)
-const start = ref<'split' | 'match' | 'invoice'>('split')
-function openLine(l: BankLine, at: 'split' | 'match' | 'invoice' = 'split') {
+const start = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
+function openLine(l: BankLine, at: 'split' | 'match' | 'invoice' | 'bill' = 'split') {
   current.value = l
   start.value = at
   lineOpen.value = true
@@ -152,10 +154,15 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
               <UButton size="xs" label="Match" :loading="busy === l.id" @click="match(l)" />
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'match')" />
             </div>
-            <div v-else-if="l.invoices.length" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
+            <div v-else-if="l.invoices.length" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96 sm:max-w-xl min-w-0">
               <span class="flex-1 truncate text-muted" :title="`${l.invoices[0]!.client} · ${l.invoices[0]!.matter}`"><UIcon name="i-lucide-receipt" class="align-text-bottom" /> Unpaid invoice {{ l.invoices[0]!.number }} · {{ l.invoices[0]!.client }}<span v-if="l.invoices.length > 1"> (and {{ l.invoices.length - 1 }} more for this amount)</span></span>
               <UButton size="xs" label="Record payment" :loading="busy === l.id" @click="l.invoices.length > 1 ? openLine(l, 'invoice') : payInvoice(l)" />
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'invoice')" />
+            </div>
+            <div v-else-if="l.bills.length" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96 sm:max-w-xl min-w-0">
+              <span class="flex-1 truncate text-muted" :title="l.bills[0]!.vendor"><UIcon name="i-lucide-file-text" class="align-text-bottom" /> Unpaid bill from {{ l.bills[0]!.vendor }}<span v-if="l.bills[0]!.number"> · No. {{ l.bills[0]!.number }}</span><span v-if="l.bills.length > 1"> (and {{ l.bills.length - 1 }} more for this amount)</span></span>
+              <UButton size="xs" label="Record payment" :loading="busy === l.id" @click="l.bills.length > 1 ? openLine(l, 'bill') : payBill(l)" />
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'bill')" />
             </div>
             <div v-else-if="isTrust" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
               <span class="flex-1 truncate text-muted">No trust entry for this amount yet</span>
@@ -198,6 +205,6 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
-    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" :open-invoices="setup?.openInvoices ?? []" :can-pay-invoices="account?.kind === 'checking'" @done="lineDone" />
+    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :can-pay-invoices="account?.kind === 'checking'" @done="lineDone" />
   </div>
 </template>

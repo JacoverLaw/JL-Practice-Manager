@@ -1,0 +1,228 @@
+/** Accounts payable: vendor bills, paying them, and finding their payments in the bank feed. */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
+import { createDb } from '../server/utils/db'
+import { runMigrations } from '../server/utils/migrate'
+import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
+import { accountTotals } from '../server/utils/accounting'
+import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
+import { listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
+import { createDraft } from '../server/utils/billing'
+import { putSetting } from '../server/utils/settings'
+import { BillInput, billState, billSuggestions, splitBillPayment } from '../shared/bills'
+
+describe('bill arithmetic', () => {
+  it('pays lines off in order, across several payments', () => {
+    expect(splitBillPayment([30000, 5000], 0, 35000)).toEqual([30000, 5000])
+    expect(splitBillPayment([30000, 5000], 0, 10000)).toEqual([10000, 0])
+    expect(splitBillPayment([30000, 5000], 10000, 22000)).toEqual([20000, 2000])
+    expect(splitBillPayment([30000, 5000], 32000, 3000)).toEqual([0, 3000])
+  })
+  it('suggests bills for the exact amount, a named vendor first', () => {
+    const open = [
+      { id: 'a', vendorId: 'v1', vendor: 'Dana Reyes Design', number: '7', billedOn: '2026-11-01', dueOn: '2026-12-01', balanceCents: 45000 },
+      { id: 'b', vendorId: 'v2', vendor: 'Regus Management Group', number: null, billedOn: '2026-11-02', dueOn: '2026-11-15', balanceCents: 45000 },
+      { id: 'c', vendorId: 'v2', vendor: 'Regus Management Group', number: null, billedOn: '2026-11-02', dueOn: null, balanceCents: 99900 }
+    ]
+    expect(billSuggestions({ amountCents: -45000, description: 'ZELLE TO DANA REYES' }, open).map(b => b.id)).toEqual(['a', 'b'])
+    expect(billSuggestions({ amountCents: -45000, description: 'ACH DEBIT' }, open).map(b => b.id)).toEqual(['b', 'a'])
+    expect(billSuggestions({ amountCents: 45000, description: 'DEPOSIT' }, open)).toEqual([])
+  })
+  it('describes where a bill stands', () => {
+    expect(billState({ status: 'open', dueOn: '2026-12-10', paidCents: 0 }, '2026-12-01').label).toBe('Unpaid')
+    expect(billState({ status: 'open', dueOn: '2026-12-10', paidCents: 100 }, '2026-12-01').label).toBe('Part paid')
+    expect(billState({ status: 'open', dueOn: '2026-11-10', paidCents: 100 }, '2026-12-01').label).toBe('Overdue')
+    expect(billState({ status: 'paid', dueOn: '2026-11-10', paidCents: 100 }, '2026-12-01').label).toBe('Paid')
+  })
+  it('needs a vendor, a date and a line', () => {
+    expect(BillInput.safeParse({ vendorId: '00000000-0000-4000-8000-000000000000', billedOn: '2026-11-01', lines: [] }).success).toBe(false)
+  })
+})
+
+const url = process.env.TEST_DATABASE_URL
+const suite = url ? describe : describe.skip
+
+suite('bills', () => {
+  let db: ReturnType<typeof createDb>
+  let userId: string
+  let checking: string
+  let card: string
+  let trust: string
+  let vendor: string
+  let landlord: string
+  let matter: string
+  const acct: Record<string, string> = {}
+  const balance = async (code: string) => (await accountTotals(db)).find(a => a.code === code)!.balanceCents
+  const save = (id: string | null, input: Partial<BillInput> & Pick<BillInput, 'lines'>) =>
+    db.transaction(tx => saveBill(tx, id, BillInput.parse({ vendorId: vendor, billedOn: '2026-11-01', ...input }), userId))
+  const pay = (billId: string, amountCents: number, from: string, paidOn = '2026-11-10') =>
+    db.transaction(tx => payBill(tx, billId, { paidOn, amountCents, bankAccountId: from, reference: null }, userId))
+  const bring = (bankAccountId: string, text: string) =>
+    db.transaction(tx => importBankFile(tx, bankAccountId, { fileName: 'a.csv', text, flip: false, preview: false }, userId))
+  const line = async (like: string) => (await db.select().from(bankTransactions).where(sql`${bankTransactions.description} ilike ${`%${like}%`}`))[0]!
+
+  beforeAll(async () => {
+    db = createDb(url!)
+    await db.execute(sql`drop schema if exists public cascade`)
+    await db.execute(sql`drop schema if exists drizzle cascade`)
+    await db.execute(sql`create schema public`)
+    await runMigrations(url!)
+    const [user] = await db.insert(users).values({ email: 'o@example.com', name: 'Owner', role: 'owner', passwordHash: 'x' }).returning()
+    userId = user!.id
+    for (const a of await db.select().from(ledgerAccounts)) acct[a.code] = a.id
+    const banks = await db.select().from(bankAccounts)
+    checking = banks.find(b => b.kind === 'checking')!.id
+    card = banks.find(b => b.kind === 'credit_card')!.id
+    trust = banks.find(b => b.kind === 'trust')!.id
+    const people = await db.insert(contacts).values([
+      { type: 'person', displayName: 'Dana Reyes', firstName: 'Dana', lastName: 'Reyes', vendor1099: true },
+      { type: 'company', displayName: 'Regus Management Group', companyName: 'Regus Management Group' },
+      { type: 'company', displayName: 'Halcyon Robotics, Inc.', companyName: 'Halcyon Robotics, Inc.' }
+    ]).returning()
+    vendor = people[0]!.id
+    landlord = people[1]!.id
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [m] = await db.insert(matters).values({ clientId: people[2]!.id, statusId: status!.id, openedOn: '2026-10-01', number: '0001', title: 'Logo application', billingMode: 'hourly', hourlyRateCents: 40000 }).returning()
+    matter = m!.id
+  })
+  afterAll(async () => {
+    await db?.$client.end()
+  })
+
+  it('entering a bill posts nothing, and puts a matter line on the matter as a billable cost', async () => {
+    const { bill } = await save(null, { number: 'DR-7', dueOn: '2026-12-01', lines: [
+      { accountId: acct['6100']!, description: 'Brand design work', amountCents: 30000, matterId: null },
+      { accountId: acct['6750']!, description: 'Logo drawing for filing', amountCents: 5000, matterId: matter }
+    ] })
+    expect(bill).toMatchObject({ totalCents: 35000, paidCents: 0, status: 'open' })
+    expect(await db.select().from(journalEntries)).toHaveLength(0)
+    const costs = await db.select().from(expenses).where(eq(expenses.matterId, matter))
+    expect(costs).toHaveLength(1)
+    expect(costs[0]).toMatchObject({ amountCents: 5000, billable: true, kind: 'hard', vendorId: vendor, incurredOn: '2026-11-01', description: 'Logo drawing for filing' })
+    expect((await openBills(db)).map(b => b.balanceCents)).toEqual([35000])
+  })
+
+  it('changing an unpaid bill replaces its lines and its matter cost', async () => {
+    const [b] = await db.select().from(bills)
+    await save(b!.id, { number: 'DR-7', dueOn: '2026-12-01', lines: [
+      { accountId: acct['6100']!, description: 'Brand design work', amountCents: 30000, matterId: null },
+      { accountId: acct['6750']!, description: 'Logo drawing for filing', amountCents: 6000, matterId: matter }
+    ] })
+    const costs = await db.select().from(expenses).where(eq(expenses.matterId, matter))
+    expect(costs.map(c => c.amountCents)).toEqual([6000])
+    expect((await loadBill(db, b!.id)).totalCents).toBe(36000)
+  })
+
+  it('refuses accounts a bill cannot be for', async () => {
+    await expect(save(null, { lines: [{ accountId: acct['1000']!, description: '', amountCents: 100, matterId: null }] })).rejects.toThrow(/bank account/)
+    await expect(save(null, { lines: [{ accountId: acct['2100']!, description: '', amountCents: 100, matterId: null }] })).rejects.toThrow(/Trust/)
+    await expect(save(null, { dueOn: '2026-10-01', lines: [{ accountId: acct['6100']!, description: '', amountCents: 100, matterId: null }] })).rejects.toThrow(/due date/)
+  })
+
+  it('a part payment charges the first line, and the rest from the card finishes the bill', async () => {
+    const [b] = await db.select().from(bills)
+    const first = await pay(b!.id, 10000, checking)
+    expect(first.bill).toMatchObject({ paidCents: 10000, status: 'open' })
+    expect(await balance('6100')).toBe(10000)
+    expect(await balance('6750')).toBe(0)
+    expect(await balance('1000')).toBe(-10000)
+
+    await expect(pay(b!.id, 26001, card)).rejects.toThrow(/more than the balance/)
+    await expect(pay(b!.id, 100, trust)).rejects.toThrow(/trust/)
+    const rest = await pay(b!.id, 26000, card, '2026-11-12')
+    expect(rest.bill).toMatchObject({ paidCents: 36000, status: 'paid' })
+    expect(await balance('6100')).toBe(30000)
+    expect(await balance('6750')).toBe(6000)
+    expect(await balance('2000')).toBe(26000)
+    await expect(pay(b!.id, 1, checking)).rejects.toThrow(/already paid/)
+    expect(await openBills(db)).toHaveLength(0)
+  })
+
+  it('a paid bill cannot be changed or voided until its payments are removed', async () => {
+    const [b] = await db.select().from(bills)
+    await expect(save(b!.id, { lines: [{ accountId: acct['6100']!, description: '', amountCents: 100, matterId: null }] })).rejects.toThrow(/payments on it/)
+    await expect(db.transaction(tx => voidBill(tx, b!.id))).rejects.toThrow(/payments on it/)
+  })
+
+  it('removing a payment reverses it and reopens the bill', async () => {
+    const [b] = await db.select().from(bills)
+    const paid = await db.select().from(billPayments).where(eq(billPayments.amountCents, 26000))
+    const { bill } = await db.transaction(tx => removeBillPayment(tx, paid[0]!.id, userId, '2026-11-12'))
+    expect(bill).toMatchObject({ paidCents: 10000, status: 'open' })
+    expect(await balance('2000')).toBe(0)
+    expect(await balance('6750')).toBe(0)
+    expect(await balance('6100')).toBe(10000)
+    expect((await loadBill(db, b!.id)).payments).toHaveLength(1)
+  })
+
+  it('counts bill payments toward the vendor\'s 1099 total and the vendor summary', async () => {
+    const totals = await payeeTotals(db, 2026)
+    expect(totals.find(t => t.id === vendor)).toMatchObject({ bankCents: 10000, cardCents: 0, vendor1099: true })
+    const [v] = await vendorSummaries(db, 2026, '2026-12-05')
+    expect(v).toMatchObject({ id: vendor, bills: 1, openCents: 26000, overdueCents: 26000, billedCents: 36000, paidCents: 10000, lastPaid: '2026-11-10' })
+    const list = await listBills(db, { status: 'open' }, '2026-11-28')
+    expect(list.totals).toMatchObject({ openCents: 26000, openCount: 1, overdueCents: 0, soonCents: 26000, soonCount: 1 })
+    expect(list.rows[0]).toMatchObject({ vendor: 'Dana Reyes', onMatter: true, lastPaidOn: '2026-11-10' })
+  })
+
+  it('offers the unpaid bill on a matching bank line and records the payment from it', async () => {
+    await bring(checking, 'Posting Date,Description,Amount\n11/20/2026,ZELLE TO DANA REYES,-260.00\n11/21/2026,ACH DEBIT REGUS,-1200.00\n')
+    const rows = await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })
+    const zelle = rows.find(r => r.description.includes('DANA'))!
+    expect(zelle.bills.map(b => b.vendor)).toEqual(['Dana Reyes'])
+    expect(rows.find(r => r.description.includes('REGUS'))!.bills).toEqual([])
+
+    const [b] = await db.select().from(bills)
+    await expect(db.transaction(tx => payBillsFromBank(tx, zelle.id, { bills: [{ billId: b!.id, amountCents: 25000 }] }, userId))).rejects.toThrow(/do not add up/)
+    const { row } = await db.transaction(tx => payBillsFromBank(tx, zelle.id, { bills: [{ billId: b!.id, amountCents: 26000 }] }, userId))
+    expect(row).toMatchObject({ status: 'matched', payeeId: vendor })
+    const after = await loadBill(db, b!.id)
+    expect(after).toMatchObject({ status: 'paid', paidCents: 36000 })
+    expect(after.payments.at(-1)).toMatchObject({ paidOn: '2026-11-20', amountCents: 26000, matched: true, bankTransactionId: zelle.id })
+    expect(await balance('1000')).toBe(-36000)
+    expect(await balance('6750')).toBe(6000)
+    // Not counted twice: once as the bill payment, never again as the bank line.
+    expect((await payeeTotals(db, 2026)).find(t => t.id === vendor)).toMatchObject({ bankCents: 36000 })
+  })
+
+  it('a payment tied to a bank line is undone on the bank line, which reopens the bill', async () => {
+    const zelle = await line('DANA REYES')
+    const paid = await db.select().from(billPayments).where(eq(billPayments.bankTransactionId, zelle.id))
+    await expect(db.transaction(tx => removeBillPayment(tx, paid[0]!.id, userId))).rejects.toThrow(/Bank tab/)
+    await db.transaction(tx => undoTxn(tx, zelle.id, userId))
+    const [b] = await db.select().from(bills)
+    expect(b).toMatchObject({ status: 'open', paidCents: 10000 })
+    expect(await balance('1000')).toBe(-10000)
+    expect((await line('DANA REYES')).status).toBe('new')
+  })
+
+  it('a payment recorded by hand is found later as already in the books', async () => {
+    const { bill } = await db.transaction(tx => saveBill(tx, null, BillInput.parse({ vendorId: landlord, billedOn: '2026-11-15', dueOn: '2026-11-25', lines: [{ accountId: acct['6500']!, description: 'December rent', amountCents: 120000 }] }), userId))
+    await pay(bill.id, 120000, checking, '2026-11-20')
+    const rows = await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })
+    const regus = rows.find(r => r.description.includes('REGUS'))!
+    expect(regus.bills).toEqual([])
+    expect(regus.candidates.filter(c => c.exact)).toHaveLength(1)
+    await db.transaction(tx => matchToBooks(tx, regus.id, [regus.candidates[0]!.lineId]))
+    expect(await balance('1000')).toBe(-130000)
+    expect(await balance('6500')).toBe(120000)
+  })
+
+  it('voiding an unpaid bill takes its cost off the matter, unless that cost is already invoiced', async () => {
+    const { bill } = await save(null, { lines: [{ accountId: acct['6750']!, description: 'Search report', amountCents: 9000, matterId: matter }] })
+    const draft = await db.transaction(tx => createDraft(tx, { matterId: matter }, userId))
+    await expect(db.transaction(tx => voidBill(tx, bill.id))).rejects.toThrow(/on an invoice/)
+    await db.execute(sql`update expenses set invoice_id = null where invoice_id = ${draft.id}`)
+    const { bill: after } = await db.transaction(tx => voidBill(tx, bill.id))
+    expect(after.status).toBe('void')
+    expect((await db.select().from(expenses).where(eq(expenses.matterId, matter))).map(e => e.amountCents)).toEqual([6000])
+    await expect(pay(bill.id, 100, checking)).rejects.toThrow(/void/)
+  })
+
+  it('respects a closed period', async () => {
+    const [b] = await db.select().from(bills).where(eq(bills.status, 'open'))
+    await db.transaction(tx => putSetting(tx, 'books', { lockedThrough: '2026-11-30' }))
+    await expect(pay(b!.id, 100, checking, '2026-11-29')).rejects.toThrow(/closed through/)
+    await db.transaction(tx => putSetting(tx, 'books', { lockedThrough: null }))
+  })
+})

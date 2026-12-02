@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { formatCents, parseDollars } from '#shared/practice'
 import { guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
+import type { OpenBill } from '#shared/bills'
 
 /** Everything that can be done with one bank line: split it, match it to entries in the books, or set it aside. */
 export interface BankLine {
   id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null, bankType: string | null
   invoices: OpenInvoice[]
+  bills: OpenBill[]
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, start?: 'split' | 'match' | 'invoice', trust?: boolean }>()
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
 interface Part { accountId: string | undefined, amount: string }
-const mode = ref<'split' | 'match' | 'invoice'>('split')
+const mode = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
 const parts = ref<Part[]>([])
 const note = ref('')
 const payeeId = ref<string | undefined>()
@@ -34,6 +36,10 @@ watch(open, (on) => {
   for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
   const first = props.line.invoices[0]
   if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
+  billSearch.value = ''
+  for (const k of Object.keys(billAmounts)) delete billAmounts[k]
+  const owed = props.line.bills[0]
+  if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
   method.value = guessPaymentMethod(props.line.description, props.line.bankType)
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
@@ -71,6 +77,30 @@ function payInvoices() {
   const parts = Object.entries(invoiceAmounts).map(([invoiceId, v]) => ({ invoiceId, amountCents: cents(v) }))
   if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each invoice ticked')
   run('invoice-payment', { invoices: parts, method: method.value }, parts.length === 1 ? 'Payment recorded on the invoice' : `Payments recorded on ${parts.length} invoices`)
+}
+
+// Paying unpaid vendor bills with this withdrawal or card charge.
+const billSearch = ref('')
+const billAmounts = reactive<Record<string, string>>({})
+const showBills = computed(() => !props.trust && (props.line?.amountCents ?? 0) < 0)
+const billTotal = computed(() => Object.values(billAmounts).reduce((n, v) => n + cents(v), 0))
+const billLeft = computed(() => total.value - billTotal.value)
+const billsListed = computed(() => {
+  const q = billSearch.value.trim().toLowerCase()
+  const suggested = new Set((props.line?.bills ?? []).map(b => b.id))
+  return (props.openBills ?? [])
+    .filter(b => !q || `${b.vendor} ${b.number ?? ''}`.toLowerCase().includes(q))
+    .sort((a, b) => Number(suggested.has(b.id)) - Number(suggested.has(a.id)) || Number(b.id in billAmounts) - Number(a.id in billAmounts))
+    .slice(0, 60)
+})
+function toggleBill(b: OpenBill) {
+  if (b.id in billAmounts) delete billAmounts[b.id]
+  else billAmounts[b.id] = (Math.max(0, Math.min(b.balanceCents, billLeft.value)) / 100).toFixed(2)
+}
+function payBills() {
+  const parts = Object.entries(billAmounts).map(([billId, v]) => ({ billId, amountCents: cents(v) }))
+  if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each bill ticked')
+  run('bill-payment', { bills: parts }, parts.length === 1 ? 'Payment recorded on the bill' : `Payments recorded on ${parts.length} bills`)
 }
 const left = computed(() => total.value - parts.value.reduce((n, p) => n + cents(p.amount), 0))
 function addPart() {
@@ -110,14 +140,14 @@ function post() {
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill' }
 </script>
 
 <template>
   <UModal v-model:open="open" :title="line?.description ?? ''" :description="line ? `${date(line.postedOn)} · ${line.amountCents > 0 ? 'Money in' : 'Money out'} ${formatCents(total)}${line.checkNumber ? ` · Check ${line.checkNumber}` : ''}` : ''" :ui="{ content: 'sm:max-w-2xl' }">
     <template #body>
       <div v-if="line" class="space-y-4">
-        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : [])]" :content="false" size="xs" />
+        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays a bill', value: 'bill' }] : [])]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_8rem_2rem] gap-2 items-center">
@@ -181,6 +211,31 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <span class="flex-1" />
             <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
             <UButton label="Record payment" :loading="busy" :disabled="invoiceLeft !== 0 || !Object.keys(invoiceAmounts).length" @click="payInvoices" />
+          </div>
+        </div>
+
+        <div v-else-if="mode === 'bill'" class="space-y-3">
+          <p class="text-sm text-muted">
+            Tick the bill or bills this paid. The payment is recorded on each bill, entered in the books, and tied to this line in one step.
+          </p>
+          <UInput v-model="billSearch" icon="i-lucide-search" placeholder="Search by vendor or their invoice number" class="w-full" />
+          <ul v-if="billsListed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">
+            <li v-for="b in billsListed" :key="b.id" class="flex items-center gap-3 px-3 py-2">
+              <UCheckbox :model-value="b.id in billAmounts" :aria-label="`Bill from ${b.vendor}`" @update:model-value="toggleBill(b)" />
+              <span class="flex-1 min-w-0 truncate">{{ b.vendor }} <span v-if="b.number" class="text-muted">· No. {{ b.number }}</span><span v-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span></span>
+              <span class="tabular-nums text-muted whitespace-nowrap">owed {{ formatCents(b.balanceCents) }}</span>
+              <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the bill from ${b.vendor}`" />
+            </li>
+          </ul>
+          <p v-else class="text-sm">
+            No unpaid bills match. Enter the bill on the Bills tab, or use "Enter in the books" if there was no bill.
+          </p>
+          <UAlert v-if="error" color="error" variant="subtle" :title="error" />
+          <div class="flex items-center gap-2 text-sm">
+            <span :class="billLeft === 0 ? 'text-success' : 'text-muted'">{{ billLeft === 0 ? 'Adds up to the transaction' : billLeft > 0 ? `${formatCents(billLeft)} left to assign` : `${formatCents(-billLeft)} more than the transaction` }}</span>
+            <span class="flex-1" />
+            <UButton color="neutral" variant="ghost" label="Cancel" @click="open = false" />
+            <UButton label="Record payment" :loading="busy" :disabled="billLeft !== 0 || !Object.keys(billAmounts).length" @click="payBills" />
           </div>
         </div>
 

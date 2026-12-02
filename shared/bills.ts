@@ -1,0 +1,80 @@
+import { z } from 'zod'
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2027-01-15')
+const cents = z.number().int().min(1, 'Enter an amount').max(100_000_000)
+
+export const BillInput = z.object({
+  vendorId: z.string().uuid('Choose a vendor'),
+  number: z.string().trim().max(80).nullish().transform(v => v || null),
+  billedOn: isoDate,
+  dueOn: isoDate.nullish().transform(v => v || null),
+  memo: z.string().trim().max(2000).nullish().transform(v => v || null),
+  lines: z.array(z.object({
+    accountId: z.string().uuid('Choose an account for every line'),
+    description: z.string().trim().max(500).default(''),
+    amountCents: cents,
+    /** Set when the line is a cost for a client's matter. */
+    matterId: z.string().uuid().nullish().transform(v => v || null)
+  })).min(1, 'Add at least one line').max(50)
+})
+export type BillInput = z.infer<typeof BillInput>
+
+export const BillPaymentInput = z.object({
+  paidOn: isoDate,
+  amountCents: cents,
+  /** The operating account or the credit card it was paid from. */
+  bankAccountId: z.string().uuid('Choose what it was paid from'),
+  reference: z.string().trim().max(120).nullish().transform(v => v || null)
+})
+export type BillPaymentInput = z.infer<typeof BillPaymentInput>
+
+export const BankBillPaymentInput = z.object({
+  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose a bill').max(50)
+})
+
+export const BillListQuery = z.object({ status: z.enum(['open', 'paid', 'void', 'all']).default('open') })
+
+export interface OpenBill { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number }
+
+const FILLER = ['inc', 'llc', 'corp', 'company', 'group', 'the', 'and', 'services', 'service']
+
+/**
+ * Unpaid bills a withdrawal or card charge could be paying: those whose
+ * balance is exactly the amount, with vendors named in the bank's description
+ * first, then the one due soonest.
+ */
+export function billSuggestions(line: { amountCents: number, description: string }, open: OpenBill[]): OpenBill[] {
+  if (line.amountCents >= 0) return []
+  const text = line.description.toLowerCase()
+  const named = (b: OpenBill) => {
+    const words = b.vendor.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !FILLER.includes(w))
+    return words.some(w => text.includes(w)) ? 1 : 0
+  }
+  return open.filter(b => b.balanceCents === -line.amountCents)
+    .sort((a, b) => named(b) - named(a) || (a.dueOn ?? a.billedOn).localeCompare(b.dueOn ?? b.billedOn))
+    .slice(0, 5)
+}
+
+/** Where a bill stands, in a word. */
+export function billState(bill: { status: string, dueOn: string | null, paidCents: number }, today: string) {
+  if (bill.status === 'void') return { label: 'Void', color: 'neutral' as const }
+  if (bill.status === 'paid') return { label: 'Paid', color: 'success' as const }
+  if (bill.dueOn && bill.dueOn < today) return { label: 'Overdue', color: 'error' as const }
+  if (bill.paidCents > 0) return { label: 'Part paid', color: 'warning' as const }
+  return { label: 'Unpaid', color: 'info' as const }
+}
+
+/**
+ * How a payment divides across a bill's lines. Lines are paid off in order,
+ * so the parts always add up to the payment and never exceed a line.
+ * `alreadyCents` is what earlier payments covered.
+ */
+export function splitBillPayment(lineAmounts: number[], alreadyCents: number, amountCents: number): number[] {
+  let start = 0
+  return lineAmounts.map((a) => {
+    const from = Math.max(start, alreadyCents)
+    const to = Math.min(start + a, alreadyCents + amountCents)
+    start += a
+    return Math.max(0, to - from)
+  })
+}

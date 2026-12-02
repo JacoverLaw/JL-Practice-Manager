@@ -1,0 +1,231 @@
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters } from '../db/schema'
+import { splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
+import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
+
+type Db = ReturnType<typeof useDb>
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
+
+async function lockBill(tx: Tx, id: string) {
+  const [bill] = await tx.select().from(bills).where(eq(bills.id, id)).for('update').limit(1)
+  if (!bill) throw ledgerFail(404, 'Bill not found')
+  return bill
+}
+
+/** Takes a bill's client costs back off their matters. Refuses once one has gone on an invoice. */
+async function removeMatterCosts(tx: Tx, billId: string) {
+  const ids = (await tx.select({ id: billLines.expenseId }).from(billLines).where(eq(billLines.billId, billId))).map(l => l.id).filter((v): v is string => !!v)
+  if (!ids.length) return
+  const rows = await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(inArray(expenses.id, ids))
+  if (rows.some(r => r.invoiceId)) throw ledgerFail(409, 'A cost from this bill is on an invoice for its matter. Take it off the invoice first.')
+  await tx.update(billLines).set({ expenseId: null }).where(eq(billLines.billId, billId))
+  if (rows.length) await tx.delete(expenses).where(inArray(expenses.id, rows.map(r => r.id)))
+}
+
+/**
+ * Creates a bill, or replaces an unpaid one. Nothing is posted to the books:
+ * on the cash basis the cost counts when it is paid. A line on a matter puts
+ * a billable cost on that matter straight away, so it can go on the client's
+ * next invoice.
+ */
+export async function saveBill(tx: Tx, id: string | null, input: BillInput, userId: string | null) {
+  const before = id ? await lockBill(tx, id) : null
+  if (before && before.status === 'void') throw ledgerFail(409, 'This bill is void.')
+  if (before && before.paidCents > 0) throw ledgerFail(409, 'This bill has payments on it. Remove them before changing it.')
+
+  const [vendor] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, input.vendorId)).limit(1)
+  if (!vendor) throw ledgerFail(400, 'That vendor is no longer in your contacts.')
+  if (input.dueOn && input.dueOn < input.billedOn) throw ledgerFail(400, 'The due date is before the bill date.')
+
+  const accountIds = [...new Set(input.lines.map(l => l.accountId))]
+  const accounts = await tx.select().from(ledgerAccounts).where(inArray(ledgerAccounts.id, accountIds))
+  if (accounts.length !== accountIds.length) throw ledgerFail(400, 'One of the accounts no longer exists.')
+  const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts)).map(b => b.id))
+  for (const a of accounts) {
+    if (a.systemKey && TRUST_ONLY_ACCOUNTS.includes(a.systemKey)) throw ledgerFail(409, `"${a.name}" changes only through the Trust screens.`)
+    if (bankLedgers.has(a.id)) throw ledgerFail(400, `"${a.name}" is a bank account. Choose what the bill is for; what it is paid from is chosen when you pay it.`)
+    if (a.archived) throw ledgerFail(409, `"${a.name}" is archived.`)
+  }
+  const matterIds = [...new Set(input.lines.map(l => l.matterId).filter((v): v is string => !!v))]
+  const found = matterIds.length ? await tx.select({ id: matters.id }).from(matters).where(inArray(matters.id, matterIds)) : []
+  if (found.length !== matterIds.length) throw ledgerFail(400, 'One of the matters no longer exists.')
+  if (matterIds.length && !userId) throw ledgerFail(400, 'A client cost needs a signed-in user.')
+
+  const totalCents = input.lines.reduce((n, l) => n + l.amountCents, 0)
+  const values = { vendorId: input.vendorId, number: input.number, billedOn: input.billedOn, dueOn: input.dueOn, memo: input.memo, totalCents, updatedAt: new Date() }
+  let bill
+  if (before) {
+    await removeMatterCosts(tx, before.id)
+    await tx.delete(billLines).where(eq(billLines.billId, before.id))
+    ;[bill] = await tx.update(bills).set(values).where(eq(bills.id, before.id)).returning()
+  }
+  else {
+    ;[bill] = await tx.insert(bills).values({ ...values, createdBy: userId }).returning()
+  }
+  for (const [position, line] of input.lines.entries()) {
+    let expenseId: string | null = null
+    if (line.matterId) {
+      const [expense] = await tx.insert(expenses).values({
+        matterId: line.matterId, userId: userId!, incurredOn: input.billedOn, amountCents: line.amountCents,
+        description: line.description || input.memo || (input.number ? `Bill ${input.number}` : 'Vendor bill'),
+        kind: 'hard', billable: true, vendorId: input.vendorId
+      }).returning({ id: expenses.id })
+      expenseId = expense!.id
+    }
+    await tx.insert(billLines).values({ billId: bill!.id, position, accountId: line.accountId, description: line.description, amountCents: line.amountCents, matterId: line.matterId, expenseId })
+  }
+  return { before, bill: bill! }
+}
+
+/** Cancels an unpaid bill, keeping it on record. */
+export async function voidBill(tx: Tx, id: string) {
+  const before = await lockBill(tx, id)
+  if (before.status === 'void') throw ledgerFail(409, 'This bill is already void.')
+  if (before.paidCents > 0) throw ledgerFail(409, 'This bill has payments on it. Remove them before voiding it.')
+  await removeMatterCosts(tx, id)
+  const [bill] = await tx.update(bills).set({ status: 'void', updatedAt: new Date() }).where(eq(bills.id, id)).returning()
+  return { before, bill: bill! }
+}
+
+async function recalcBill(tx: Tx, id: string) {
+  const [sum] = await tx.select({ cents: sql<number>`coalesce(sum(${billPayments.amountCents}), 0)::int` }).from(billPayments).where(eq(billPayments.billId, id))
+  const paidCents = Number(sum?.cents ?? 0)
+  const [bill] = await tx.update(bills)
+    .set({ paidCents, status: sql`case when ${bills.status} = 'void' then 'void' when ${paidCents} >= ${bills.totalCents} then 'paid' else 'open' end`, updatedAt: new Date() })
+    .where(eq(bills.id, id)).returning()
+  return bill!
+}
+
+/**
+ * Records money paid toward a bill and enters it in the books: the bill's
+ * accounts are charged and the bank or card it was paid from goes down (or,
+ * for the card, what is owed on it goes up).
+ */
+export async function payBill(tx: Tx, billId: string, input: BillPaymentInput, userId: string | null, bankTransactionId: string | null = null) {
+  const bill = await lockBill(tx, billId)
+  if (bill.status === 'void') throw ledgerFail(409, 'This bill is void.')
+  const balance = bill.totalCents - bill.paidCents
+  if (input.amountCents > balance) throw ledgerFail(400, balance > 0 ? 'That is more than the balance due on this bill.' : 'This bill is already paid in full.')
+  if (input.paidOn > firmToday()) throw ledgerFail(400, 'The payment date cannot be in the future.')
+  const [from] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, input.bankAccountId)).limit(1)
+  if (!from) throw ledgerFail(400, 'That bank account no longer exists.')
+  if (from.kind === 'trust') throw ledgerFail(409, 'Firm bills are never paid from the trust account. A cost paid for a client from trust is a disbursement on the matter\'s trust ledger.')
+
+  const [vendor] = await tx.select({ name: contacts.displayName }).from(contacts).where(eq(contacts.id, bill.vendorId)).limit(1)
+  const lines = await tx.select({ accountId: billLines.accountId, amountCents: billLines.amountCents, matterId: billLines.matterId, clientId: matters.clientId })
+    .from(billLines).leftJoin(matters, eq(matters.id, billLines.matterId))
+    .where(eq(billLines.billId, billId)).orderBy(asc(billLines.position))
+  const parts = splitBillPayment(lines.map(l => l.amountCents), bill.paidCents, input.amountCents)
+  const journalEntryId = await postEntry(tx, {
+    date: input.paidOn,
+    memo: `Bill paid: ${vendor?.name ?? 'vendor'}${bill.number ? ` #${bill.number}` : ''}`,
+    source: 'bill',
+    userId,
+    lines: [
+      ...lines.map((l, i) => ({ account: { id: l.accountId }, debitCents: parts[i]!, matterId: l.matterId, clientId: l.clientId })).filter(l => l.debitCents > 0),
+      { account: { id: from.ledgerAccountId }, creditCents: input.amountCents }
+    ]
+  })
+  const [payment] = await tx.insert(billPayments).values({
+    billId, paidOn: input.paidOn, amountCents: input.amountCents, bankAccountId: from.id, reference: input.reference ?? null,
+    journalEntryId, bankTransactionId, createdBy: userId
+  }).returning()
+  return { payment: payment!, bill: await recalcBill(tx, billId), journalEntryId, bankLedgerAccountId: from.ledgerAccountId }
+}
+
+/** Takes a payment back off a bill and reverses its entry in the books. */
+export async function removeBillPayment(tx: Tx, paymentId: string, userId: string | null, reverseOn: string = firmToday()) {
+  const [before] = await tx.select().from(billPayments).where(eq(billPayments.id, paymentId)).for('update').limit(1)
+  if (!before) throw ledgerFail(404, 'Payment not found')
+  await lockBill(tx, before.billId)
+  await tx.delete(billPayments).where(eq(billPayments.id, paymentId))
+  await reverseEntry(tx, before.journalEntryId, { date: reverseOn, memo: 'Bill payment removed', userId })
+  return { before, bill: await recalcBill(tx, before.billId) }
+}
+
+const balance = sql<number>`${bills.totalCents} - ${bills.paidCents}`.mapWith(Number)
+
+/** Bills still owed, soonest due first. */
+export async function openBills(db: Db | Tx): Promise<OpenBill[]> {
+  return await db.select({
+    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn, balanceCents: balance
+  }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
+    .where(eq(bills.status, 'open'))
+    .orderBy(sql`coalesce(${bills.dueOn}, ${bills.billedOn})`, asc(bills.createdAt)).limit(5000)
+}
+
+export async function listBills(db: Db | Tx, filter: { status: 'open' | 'paid' | 'void' | 'all' }, today: string) {
+  const rows = await db.select({
+    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn,
+    memo: bills.memo, totalCents: bills.totalCents, paidCents: bills.paidCents, status: bills.status,
+    lastPaidOn: sql<string | null>`(select max(p.paid_on)::text from bill_payments p where p.bill_id = ${bills.id})`,
+    accounts: sql<string>`(select string_agg(distinct a.name, ', ') from bill_lines l join ledger_accounts a on a.id = l.account_id where l.bill_id = ${bills.id})`,
+    onMatter: sql<boolean>`exists (select 1 from bill_lines l where l.bill_id = ${bills.id} and l.matter_id is not null)`
+  }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
+    .where(filter.status === 'all' ? undefined : eq(bills.status, filter.status))
+    .orderBy(filter.status === 'open' ? sql`coalesce(${bills.dueOn}, ${bills.billedOn})` : desc(bills.billedOn), desc(bills.createdAt)).limit(2000)
+
+  const [t] = [...await db.execute<Record<string, string | number>>(sql`
+    select
+      coalesce(sum(total_cents - paid_cents) filter (where status = 'open'), 0) as open_cents,
+      count(*) filter (where status = 'open') as open_count,
+      coalesce(sum(total_cents - paid_cents) filter (where status = 'open' and due_on < ${today}), 0) as overdue_cents,
+      count(*) filter (where status = 'open' and due_on < ${today}) as overdue_count,
+      coalesce(sum(total_cents - paid_cents) filter (where status = 'open' and due_on >= ${today} and due_on <= (${today}::date + 7)), 0) as soon_cents,
+      count(*) filter (where status = 'open' and due_on >= ${today} and due_on <= (${today}::date + 7)) as soon_count,
+      (select coalesce(sum(p.amount_cents), 0) from bill_payments p where p.paid_on >= date_trunc('year', ${today}::date) and p.paid_on <= ${today}) as paid_year_cents
+    from bills`)]
+  const n = (k: string) => Number(t?.[k] ?? 0)
+  return {
+    rows,
+    totals: {
+      openCents: n('open_cents'), openCount: n('open_count'), overdueCents: n('overdue_cents'), overdueCount: n('overdue_count'),
+      soonCents: n('soon_cents'), soonCount: n('soon_count'), paidYearCents: n('paid_year_cents')
+    }
+  }
+}
+
+export async function loadBill(db: Db | Tx, id: string) {
+  const [bill] = await db.select({ bill: bills, vendor: contacts.displayName }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(eq(bills.id, id)).limit(1)
+  if (!bill) throw ledgerFail(404, 'Bill not found')
+  const lines = await db.select({
+    id: billLines.id, accountId: billLines.accountId, account: ledgerAccounts.name, code: ledgerAccounts.code, description: billLines.description,
+    amountCents: billLines.amountCents, matterId: billLines.matterId, matter: matters.title, expenseId: billLines.expenseId,
+    invoiced: sql<boolean>`exists (select 1 from expenses e where e.id = ${billLines.expenseId} and e.invoice_id is not null)`
+  }).from(billLines).innerJoin(ledgerAccounts, eq(ledgerAccounts.id, billLines.accountId)).leftJoin(matters, eq(matters.id, billLines.matterId))
+    .where(eq(billLines.billId, id)).orderBy(asc(billLines.position))
+  const paid = await db.select({
+    id: billPayments.id, paidOn: billPayments.paidOn, amountCents: billPayments.amountCents, reference: billPayments.reference,
+    from: bankAccounts.name, bankTransactionId: billPayments.bankTransactionId,
+    matched: sql<boolean>`exists (select 1 from bank_matches bm join journal_lines jl on jl.id = bm.journal_line_id where jl.entry_id = ${billPayments.journalEntryId})`
+  }).from(billPayments).innerJoin(bankAccounts, eq(bankAccounts.id, billPayments.bankAccountId))
+    .where(eq(billPayments.billId, id)).orderBy(asc(billPayments.paidOn), asc(billPayments.createdAt))
+  return { ...bill.bill, vendor: bill.vendor, lines, payments: paid }
+}
+
+/** Each vendor with what is owed to them now and what they were paid in a year. */
+export async function vendorSummaries(db: Db | Tx, year: number, today: string) {
+  const rows = [...await db.execute<Record<string, string | number | boolean | null>>(sql`
+    select c.id, c.display_name as name, c.vendor_1099,
+      count(b.id) filter (where b.status <> 'void') as bills,
+      coalesce(sum(b.total_cents - b.paid_cents) filter (where b.status = 'open'), 0) as open_cents,
+      coalesce(sum(b.total_cents - b.paid_cents) filter (where b.status = 'open' and b.due_on < ${today}), 0) as overdue_cents,
+      coalesce(sum(b.total_cents) filter (where b.status <> 'void' and b.billed_on >= ${`${year}-01-01`} and b.billed_on <= ${`${year}-12-31`}), 0) as billed_cents,
+      (select coalesce(sum(p.amount_cents), 0) from bill_payments p join bills pb on pb.id = p.bill_id
+        where pb.vendor_id = c.id and p.paid_on >= ${`${year}-01-01`} and p.paid_on <= ${`${year}-12-31`}) as paid_cents,
+      (select max(p.paid_on)::text from bill_payments p join bills pb on pb.id = p.bill_id where pb.vendor_id = c.id) as last_paid
+    from contacts c join bills b on b.vendor_id = c.id
+    group by c.id
+    order by 5 desc, 8 desc, c.display_name`)]
+  return rows.map(r => ({
+    id: String(r.id), name: String(r.name), vendor1099: !!r.vendor_1099, bills: Number(r.bills),
+    openCents: Number(r.open_cents), overdueCents: Number(r.overdue_cents), billedCents: Number(r.billed_cents), paidCents: Number(r.paid_cents),
+    lastPaid: r.last_paid == null ? null : String(r.last_paid)
+  }))
+}
+
+/** What the bill form chooses from: where a bill can be paid from. */
+export async function billPaySources(db: Db | Tx) {
+  return await db.select({ id: bankAccounts.id, name: bankAccounts.name, kind: bankAccounts.kind }).from(bankAccounts)
+    .where(and(sql`${bankAccounts.kind} <> 'trust'`)).orderBy(asc(bankAccounts.kind), asc(bankAccounts.name))
+}

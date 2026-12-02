@@ -7,6 +7,7 @@ export default defineEventHandler(async (event) => {
     rules: await listRules(db),
     ...await bankPickLists(db),
     openInvoices: await openInvoices(db),
+    openBills: await openBills(db),
     ledger: (await accountTotals(db)).map(({ id, code, name, type, systemKey, archived }) => ({ id, code, name, type, systemKey, archived }))
   }
 })

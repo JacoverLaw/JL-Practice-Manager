@@ -372,7 +372,7 @@ export const journalEntries = pgTable('journal_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   date: date('date').notNull(),
   memo: text('memo').notNull().default(''),
-  /** What made the entry: 'trust' | 'payment' | 'manual'. */
+  /** What made the entry: 'trust' | 'payment' | 'manual' | 'bank' | 'bill'. */
   source: text('source').notNull(),
   reversesId: uuid('reverses_id').references((): AnyPgColumn => journalEntries.id).unique(),
   createdBy: uuid('created_by').references(() => users.id),
@@ -545,6 +545,67 @@ export const bankReconciliations = pgTable('bank_reconciliations', {
  * Keys, secrets and tokens live only in `secretsEnc`, encrypted with
  * NUXT_SECRETS_KEY; the other columns are safe to show on screen.
  */
+// ── Accounts payable ───────────────────────────────────────────────────────
+
+/**
+ * A bill from a vendor. The books are kept on the cash basis, so a bill posts
+ * nothing by itself; each payment of it does.
+ */
+export const bills = pgTable('bills', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  vendorId: uuid('vendor_id').notNull().references(() => contacts.id),
+  /** The vendor's own invoice number. */
+  number: text('number'),
+  billedOn: date('billed_on').notNull(),
+  dueOn: date('due_on'),
+  memo: text('memo'),
+  totalCents: integer('total_cents').notNull(),
+  paidCents: integer('paid_cents').notNull().default(0),
+  /** open | paid | void */
+  status: text('status').notNull().default('open'),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('bills_vendor_idx').on(t.vendorId),
+  index('bills_status_idx').on(t.status, t.dueOn),
+  check('bills_amounts_sane', sql`${t.totalCents} > 0 and ${t.paidCents} >= 0 and ${t.paidCents} <= ${t.totalCents}`),
+  check('bills_status', sql`${t.status} in ('open', 'paid', 'void')`)
+])
+
+/** What a bill is for. A line on a matter also puts a billable cost on that matter. */
+export const billLines = pgTable('bill_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  billId: uuid('bill_id').notNull().references(() => bills.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  accountId: uuid('account_id').notNull().references(() => ledgerAccounts.id),
+  description: text('description').notNull().default(''),
+  amountCents: integer('amount_cents').notNull(),
+  matterId: uuid('matter_id').references(() => matters.id),
+  expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' })
+}, t => [
+  index('bill_lines_bill_idx').on(t.billId),
+  check('bill_lines_amount_positive', sql`${t.amountCents} > 0`)
+])
+
+/** Money paid toward a bill, from the operating account or the credit card. */
+export const billPayments = pgTable('bill_payments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  billId: uuid('bill_id').notNull().references(() => bills.id),
+  paidOn: date('paid_on').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  reference: text('reference'),
+  journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
+  /** The bank or card line this payment was recorded from, so undoing that match takes the payment back off the bill. */
+  bankTransactionId: uuid('bank_transaction_id').references(() => bankTransactions.id, { onDelete: 'set null' }),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('bill_payments_bill_idx').on(t.billId),
+  check('bill_payments_amount_positive', sql`${t.amountCents} > 0`)
+])
+
 export const integrations = pgTable('integrations', {
   key: text('key').primaryKey(),
   secretsEnc: text('secrets_enc'),

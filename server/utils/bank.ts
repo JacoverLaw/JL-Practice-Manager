@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { bankAccounts, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
+import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type OpenInvoice, type ReconcileItem } from '#shared/bank'
+import { billSuggestions, type OpenBill } from '#shared/bills'
 import { lockInvoice, recalcInvoice } from './billing'
+import { openBills, payBill, removeBillPayment } from './bills'
 import { postPaymentEntry, removePayment } from './trust'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
@@ -251,6 +253,9 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
     const made = await tx.select({ id: payments.id }).from(payments).where(eq(payments.bankTransactionId, id))
     // Reversed on the deposit's own date, so no period shows a payment that was never kept.
     for (const p of made) await removePayment(tx, p.id, userId, row.postedOn)
+    // The same for bill payments recorded from this withdrawal or charge.
+    const billsPaid = await tx.select({ id: billPayments.id }).from(billPayments).where(eq(billPayments.bankTransactionId, id))
+    for (const p of billsPaid) await removeBillPayment(tx, p.id, userId, row.postedOn)
   }
   const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   await applyRules(tx, row.bankAccountId)
@@ -282,7 +287,8 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
   if (filter.status === 'new') {
     const lines = await unmatchedBookLines(db, account.ledgerAccountId)
     const open = account.kind === 'checking' && rows.some(r => r.amountCents > 0) ? await openInvoices(db) : []
-    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), postedTo: [] as string[] }))
+    const owed = account.kind !== 'trust' && rows.some(r => r.amountCents < 0) ? await openBills(db) : []
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), postedTo: [] as string[] }))
   }
   const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
   const posted = entryIds.length
@@ -299,6 +305,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     ...r,
     candidates: [] as ReturnType<typeof candidatesFor>,
     invoices: [] as OpenInvoice[],
+    bills: [] as OpenBill[],
     postedTo: r.status === 'matched'
       ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
       : posted.filter(p => p.entryId === r.journalEntryId).map(p => `${p.code} ${p.name}`)
@@ -415,21 +422,55 @@ export async function bankPickLists(db: Db | Tx) {
  * reported to the IRS by the card company, not by the firm.
  */
 export async function payeeTotals(db: Db | Tx, year: number) {
+  const from = `${year}-01-01`
+  const to = `${year}-12-31`
+  // Money entered straight from a bank line with a payee, plus payments of that vendor's bills.
   const rows = [...await db.execute<{ id: string, name: string, vendor1099: boolean, address: string | null, bank: string, card: string, count: number }>(sql`
     select c.id, c.display_name as name, c.vendor_1099 as "vendor1099", c.address,
-      coalesce(sum(-t.amount_cents) filter (where ba.kind = 'checking'), 0)::text as bank,
-      coalesce(sum(-t.amount_cents) filter (where ba.kind = 'credit_card'), 0)::text as card,
+      coalesce(sum(x.cents) filter (where x.kind = 'checking'), 0)::text as bank,
+      coalesce(sum(x.cents) filter (where x.kind = 'credit_card'), 0)::text as card,
       count(*)::int as count
-    from bank_transactions t
-    join bank_accounts ba on ba.id = t.bank_account_id
-    join contacts c on c.id = t.payee_id
-    where t.status = 'posted' and t.posted_on >= ${`${year}-01-01`} and t.posted_on <= ${`${year}-12-31`}
+    from (
+      select t.payee_id as contact_id, ba.kind, -t.amount_cents as cents
+      from bank_transactions t join bank_accounts ba on ba.id = t.bank_account_id
+      where t.status = 'posted' and t.payee_id is not null and t.posted_on >= ${from} and t.posted_on <= ${to}
+      union all
+      select b.vendor_id, ba.kind, p.amount_cents
+      from bill_payments p join bills b on b.id = p.bill_id join bank_accounts ba on ba.id = p.bank_account_id
+      where p.paid_on >= ${from} and p.paid_on <= ${to}
+    ) x
+    join contacts c on c.id = x.contact_id
     group by c.id
-    order by c.vendor_1099 desc, sum(-t.amount_cents) desc, c.display_name`)]
+    order by c.vendor_1099 desc, sum(x.cents) desc, c.display_name`)]
   return rows.map(r => ({ id: r.id, name: r.name, vendor1099: r.vendor1099, address: r.address, bankCents: Number(r.bank), cardCents: Number(r.card), count: r.count }))
 }
 
-/** Issued invoices with something still owed, oldest first. */
+/** Bill payments found for a withdrawal or card charge are recorded, entered in the books and tied to the bank line in one step. */
+export async function payBillsFromBank(tx: Tx, id: string, input: { bills: { billId: string, amountCents: number }[] }, userId: string | null) {
+  const { row, account } = await lockTxn(tx, id)
+  mustBeNew(row)
+  if (account.kind === 'trust') throw ledgerFail(409, 'Firm bills are never paid from the trust account.')
+  if (row.amountCents >= 0) throw ledgerFail(400, 'Only money going out can pay a bill.')
+  if (new Set(input.bills.map(b => b.billId)).size !== input.bills.length) throw ledgerFail(400, 'The same bill was chosen twice.')
+  if (input.bills.reduce((n, b) => n + b.amountCents, 0) !== -row.amountCents) throw ledgerFail(400, 'The bill amounts do not add up to the transaction.')
+  const entryIds: string[] = []
+  const paid: { billId: string, amountCents: number, paymentId: string, vendorId: string }[] = []
+  for (const part of input.bills) {
+    const done = await payBill(tx, part.billId, { paidOn: row.postedOn, amountCents: part.amountCents, bankAccountId: account.id, reference: row.checkNumber ?? null }, userId, id)
+    entryIds.push(done.journalEntryId)
+    paid.push({ billId: part.billId, amountCents: part.amountCents, paymentId: done.payment.id, vendorId: done.bill.vendorId })
+  }
+  const bankSide = await tx.select({ id: journalLines.id }).from(journalLines)
+    .where(and(inArray(journalLines.entryId, entryIds), eq(journalLines.accountId, account.ledgerAccountId)))
+  if (bankSide.length !== entryIds.length) throw ledgerFail(500, 'The payment entries did not reach the bank account, so nothing was saved.')
+  await tx.insert(bankMatches).values(bankSide.map(l => ({ bankTransactionId: id, journalLineId: l.id })))
+  const vendors = [...new Set(paid.map(p => p.vendorId))]
+  const [after] = await tx.update(bankTransactions)
+    .set({ status: 'matched', payeeId: vendors.length === 1 ? vendors[0]! : row.payeeId, updatedAt: new Date() })
+    .where(eq(bankTransactions.id, id)).returning()
+  return { row: after!, paid }
+}
+
 export async function openInvoices(db: Db | Tx): Promise<OpenInvoice[]> {
   const rows = await db.select({
     id: invoices.id, number: invoices.number, client: contacts.displayName, matter: matters.title, issuedOn: invoices.issuedOn,
