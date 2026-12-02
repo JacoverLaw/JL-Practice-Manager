@@ -13,6 +13,7 @@ interface ContactRecord {
   phone: string | null
   address: string | null
   notes: string | null
+  isVendor?: boolean
 }
 
 const props = defineProps<{ contact?: ContactRecord | null, defaultType?: 'person' | 'company' }>()
@@ -28,7 +29,8 @@ const form = reactive({
   email: props.contact?.email ?? '',
   phone: props.contact?.phone ?? '',
   address: props.contact?.address ?? '',
-  notes: props.contact?.notes ?? ''
+  notes: props.contact?.notes ?? '',
+  isVendor: props.contact?.isVendor ?? false
 })
 
 const { data: companies } = await useFetch('/api/contacts', {
@@ -112,6 +114,8 @@ async function save() {
     <UFormField label="Notes">
       <UTextarea v-model="form.notes" :rows="2" autoresize class="w-full" />
     </UFormField>
+
+    <UCheckbox v-model="form.isVendor" label="Vendor" description="Someone the firm buys from. Vendors are listed first when you enter a bill or an expense." />
 
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />
 

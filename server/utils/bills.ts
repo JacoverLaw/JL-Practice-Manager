@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters } from '../db/schema'
+import { clientCostAccount } from '#shared/billing'
 import { splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
@@ -33,7 +34,7 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
   if (before && before.status === 'void') throw ledgerFail(409, 'This bill is void.')
   if (before && before.paidCents > 0) throw ledgerFail(409, 'This bill has payments on it. Remove them before changing it.')
 
-  const [vendor] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, input.vendorId)).limit(1)
+  const [vendor] = await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, input.vendorId)).returning({ id: contacts.id })
   if (!vendor) throw ledgerFail(400, 'That vendor is no longer in your contacts.')
   if (input.dueOn && input.dueOn < input.billedOn) throw ledgerFail(400, 'The due date is before the bill date.')
 
@@ -109,12 +110,13 @@ export async function billForExpense(tx: Tx, expenseId: string, opts: { number: 
   if (opts.dueOn && opts.dueOn < expense.incurredOn) throw ledgerFail(400, 'The due date is before the expense date.')
   const [account] = opts.accountId
     ? await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, opts.accountId)).limit(1)
-    : await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.systemKey, 'client_costs_paid')).limit(1)
+    : await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.systemKey, clientCostAccount(expense))).limit(1)
   if (!account) throw ledgerFail(400, 'Choose an account for the bill.')
   if (account.systemKey && TRUST_ONLY_ACCOUNTS.includes(account.systemKey)) throw ledgerFail(409, `"${account.name}" changes only through the Trust screens.`)
   if (account.archived) throw ledgerFail(409, `"${account.name}" is archived.`)
   const [isBank] = await tx.select({ id: bankAccounts.id }).from(bankAccounts).where(eq(bankAccounts.ledgerAccountId, account.id)).limit(1)
   if (isBank) throw ledgerFail(400, `"${account.name}" is a bank account. Choose what the bill is for.`)
+  await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, expense.vendorId))
   const [bill] = await tx.insert(bills).values({
     vendorId: expense.vendorId, number: opts.number, billedOn: expense.incurredOn, dueOn: opts.dueOn, memo: null, totalCents: expense.amountCents, createdBy: userId
   }).returning()

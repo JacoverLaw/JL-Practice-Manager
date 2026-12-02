@@ -3,11 +3,12 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
+import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, payments, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
 import { billForExpense, expenseBill, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
-import { createDraft } from '../server/utils/billing'
+import { createDraft, issueInvoice } from '../server/utils/billing'
+import { postPaymentEntry } from '../server/utils/trust'
 import { putSetting } from '../server/utils/settings'
 import { BillInput, billState, billSuggestions, splitBillPayment } from '../shared/bills'
 
@@ -257,6 +258,39 @@ suite('bills', () => {
     const [cost] = await db.select().from(expenses).where(sql`${expenses.id} = (select expense_id from bill_lines where bill_id = ${bill.id})`)
     expect(cost!.description).toBe('Bill N-1')
     await db.transaction(tx => voidBill(tx, bill.id))
+  })
+
+  it('a cost advanced for a client and its repayment cancel out, leaving profit untouched', async () => {
+    const [client] = await db.insert(contacts).values({ type: 'company', companyName: 'Fresh Client', displayName: 'Fresh Client' }).returning()
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [m] = await db.insert(matters).values({ number: 9001, title: 'Advance test', clientId: client!.id, statusId: status!.id, openedOn: '2026-11-01', billingMode: 'hourly' } as typeof matters.$inferInsert).returning()
+    const [newVendor] = await db.insert(contacts).values({ type: 'company', companyName: 'Foreign Associates', displayName: 'Foreign Associates' }).returning()
+    expect(newVendor!.isVendor).toBe(false)
+    const before = { advanced: await balance('1300'), paidCosts: await balance('6750'), passedOn: await balance('4100') }
+
+    // A filing fee billed by a vendor (advanced) and postage passed on (overhead).
+    const [fee] = await db.insert(expenses).values({ matterId: m!.id, userId, incurredOn: '2026-11-20', amountCents: 50000, description: 'Filing fee', kind: 'hard', billable: true, vendorId: newVendor!.id }).returning()
+    await db.insert(expenses).values({ matterId: m!.id, userId, incurredOn: '2026-11-20', amountCents: 1500, description: 'Postage', kind: 'soft', billable: true })
+    const bill = await db.transaction(tx => billForExpense(tx, fee!.id, { number: null, dueOn: null, accountId: null }, userId))
+    expect((await loadBill(db, bill.id))!.lines[0]!.code).toBe('1300')
+    // Entering a bill for someone makes them a vendor.
+    expect((await db.select().from(contacts).where(eq(contacts.id, newVendor!.id)))[0]!.isVendor).toBe(true)
+
+    await pay(bill.id, 50000, checking, '2026-11-21')
+    expect(await balance('1300') - before.advanced).toBe(50000)
+
+    const invoiceId = await db.transaction(async (tx) => {
+      const draft = await createDraft(tx, { matterId: m!.id }, userId)
+      return (await issueInvoice(tx, draft.id, '2026-11-22')).id
+    })
+    await db.transaction(async (tx) => {
+      const journalEntryId = await postPaymentEntry(tx, { invoiceId, date: '2026-11-25', amountCents: 51500, label: 'invoice', matterId: m!.id, clientId: client!.id }, userId)
+      await tx.insert(payments).values({ invoiceId, receivedOn: '2026-11-25', amountCents: 51500, method: 'check', journalEntryId })
+    })
+    // The advance is repaid in full, the postage counts as income, and no expense was recorded for the fee.
+    expect(await balance('1300') - before.advanced).toBe(0)
+    expect(await balance('4100') - before.passedOn).toBe(1500)
+    expect(await balance('6750') - before.paidCosts).toBe(0)
   })
 
   it('respects a closed period', async () => {

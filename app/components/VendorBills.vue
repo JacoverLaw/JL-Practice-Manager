@@ -3,7 +3,7 @@ import { formatCents } from '#shared/practice'
 import { billState } from '#shared/bills'
 
 /** A vendor's bill history on their contact page. Shown once they have a bill. */
-const props = defineProps<{ vendorId: string }>()
+const props = defineProps<{ vendorId: string, isVendor?: boolean }>()
 const toast = useToast()
 const { data, refresh } = await useFetch('/api/bills', { query: computed(() => ({ status: 'all', vendorId: props.vendorId })) })
 
@@ -20,6 +20,8 @@ const accounts = computed(() => (data.value?.ledger ?? [])
   .filter(a => !['operating_bank', 'trust_bank', 'client_trust_funds', 'credit_card', 'opening_balances'].includes(a.systemKey ?? '') && (a.type === 'expense' || a.type === 'asset' || a.type === 'liability'))
   .sort((a, b) => Number(b.type === 'expense') - Number(a.type === 'expense') || a.code.localeCompare(b.code))
   .map(a => ({ id: a.id, label: `${a.code} ${a.name}` })))
+
+const advanceId = computed(() => data.value?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id)
 
 const modalOpen = ref(false)
 const current = ref<string | null>(null)
@@ -39,7 +41,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 </script>
 
 <template>
-  <UCard v-if="rows.length" :ui="{ body: 'p-0 sm:p-0' }">
+  <UCard v-if="rows.length || isVendor" :ui="{ body: 'p-0 sm:p-0' }">
     <template #header>
       <div class="flex items-center gap-3">
         <h2 class="font-semibold flex-1">
@@ -48,7 +50,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
         <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" label="New bill" @click="openBill(null)" />
       </div>
     </template>
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--ui-border) border-b border-default">
+    <p v-if="!rows.length" class="px-4 py-6 text-muted text-sm">
+      No bills from this vendor yet.
+    </p>
+    <div v-if="rows.length" class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--ui-border) border-b border-default">
       <div class="bg-default px-4 py-3">
         <div class="text-xs text-muted">
           Owed now
@@ -88,7 +93,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
         </div>
       </div>
     </div>
-    <div class="overflow-x-auto">
+    <div v-if="rows.length" class="overflow-x-auto">
       <table class="w-full text-sm">
         <thead>
           <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
@@ -156,7 +161,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
     </div>
 
     <BillModal
-      v-model:open="modalOpen" :bill-id="current" :today="now" :paying="paying" :vendor-id="vendorId" :accounts="accounts"
+      v-model:open="modalOpen" :bill-id="current" :today="now" :paying="paying" :vendor-id="vendorId" :accounts="accounts" :advance-account-id="advanceId"
       :vendors="data?.payees ?? []" :matters="data?.matters ?? []" :sources="data?.sources ?? []" @done="done"
     />
   </UCard>

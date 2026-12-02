@@ -18,6 +18,8 @@ const accounts = computed(() => (data.value?.ledger ?? [])
   .sort((a, b) => Number(b.type === 'expense') - Number(a.type === 'expense') || a.code.localeCompare(b.code))
   .map(a => ({ id: a.id, label: `${a.code} ${a.name}` })))
 
+const advanceId = computed(() => data.value?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id)
+
 const q = ref('')
 const rows = computed(() => {
   const s = q.value.trim().toLowerCase()
@@ -243,7 +245,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
     </UCard>
 
     <BillModal
-      v-model:open="modalOpen" :bill-id="current" :today="now" :paying="paying" :accounts="accounts"
+      v-model:open="modalOpen" :bill-id="current" :today="now" :paying="paying" :accounts="accounts" :advance-account-id="advanceId"
       :vendors="data?.payees ?? []" :matters="data?.matters ?? []" :sources="data?.sources ?? []" @done="done"
     />
   </div>

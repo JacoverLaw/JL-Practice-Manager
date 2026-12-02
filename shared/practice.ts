@@ -37,7 +37,9 @@ export const ContactInput = z.object({
   email: z.union([z.string().trim().email(), z.literal('')]).optional().nullable().transform(v => v || null),
   phone: optionalText,
   address: optionalText,
-  notes: z.string().trim().max(20000).optional().nullable().transform(v => v || null)
+  notes: z.string().trim().max(20000).optional().nullable().transform(v => v || null),
+  /** Left out, the flag is kept as it is. */
+  isVendor: z.boolean().optional()
 }).superRefine((c, ctx) => {
   if (c.type === 'person' && !c.firstName && !c.lastName) {
     ctx.addIssue({ code: 'custom', path: ['lastName'], message: 'Enter a first or last name' })
