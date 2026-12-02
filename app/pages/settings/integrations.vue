@@ -85,6 +85,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
     </template>
     <template #body>
       <ConfidoCard class="mb-6 shrink-0" />
+      <BillComCard class="mb-6 shrink-0" />
 
       <UCard class="max-w-2xl shrink-0">
         <template #header>

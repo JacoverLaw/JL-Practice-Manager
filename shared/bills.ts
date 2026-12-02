@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PAY_METHODS } from './vendorPayments'
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2027-01-15')
 const cents = z.number().int().min(1, 'Enter an amount').max(100_000_000)
@@ -24,7 +25,11 @@ export const BillPaymentInput = z.object({
   amountCents: cents,
   /** The operating account or the credit card it was paid from. */
   bankAccountId: z.string().uuid('Choose what it was paid from'),
-  reference: z.string().trim().max(120).nullish().transform(v => v || null)
+  reference: z.string().trim().max(120).nullish().transform(v => v || null),
+  /** How it was sent (ACH, wire, check...). Optional for payments found in the bank feed. */
+  method: z.enum(PAY_METHODS).nullish().transform(v => v ?? null),
+  /** The bank's charge for sending it, on top of the amount. */
+  feeCents: z.number().int().min(0).max(1_000_000).default(0)
 })
 export type BillPaymentInput = z.infer<typeof BillPaymentInput>
 

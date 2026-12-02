@@ -1,7 +1,9 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
-import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters } from '../db/schema'
+import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters, vendorPaymentOrders } from '../db/schema'
 import { clientCostAccount } from '#shared/billing'
 import { splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
+import { PaymentFees, allocateFee, feeDescription, type PayMethod } from '#shared/vendorPayments'
+import { getSetting } from './settings'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
 type Db = ReturnType<typeof useDb>
@@ -154,12 +156,24 @@ async function recalcBill(tx: Tx, id: string) {
   return bill!
 }
 
+/** The firm's per-payment fees, and whether a client's share is passed on. */
+export async function loadPaymentFees(db: Db | Tx) {
+  const parsed = PaymentFees.safeParse(await getSetting(db, 'payment_fees') ?? {})
+  return parsed.success ? parsed.data : PaymentFees.parse({})
+}
+
 /**
  * Records money paid toward a bill and enters it in the books: the bill's
  * accounts are charged and the bank or card it was paid from goes down (or,
  * for the card, what is owed on it goes up).
+ *
+ * A fee for sending it (a wire fee, BILL's charge) is entered in the same
+ * entry on its own bank line, so the bank's separate fee line matches it. A
+ * share of the fee for a client's matter becomes its own billable cost on that
+ * matter, booked as a cost advanced, when the firm passes fees on; the rest is
+ * the firm's bank fee.
  */
-export async function payBill(tx: Tx, billId: string, input: BillPaymentInput, userId: string | null, bankTransactionId: string | null = null) {
+export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInput, 'method' | 'feeCents'> & { method?: PayMethod | null, feeCents?: number }, userId: string | null, bankTransactionId: string | null = null) {
   const bill = await lockBill(tx, billId)
   if (bill.status === 'void') throw ledgerFail(409, 'This bill is void.')
   const balance = bill.totalCents - bill.paidCents
@@ -168,12 +182,17 @@ export async function payBill(tx: Tx, billId: string, input: BillPaymentInput, u
   const [from] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, input.bankAccountId)).limit(1)
   if (!from) throw ledgerFail(400, 'That bank account no longer exists.')
   if (from.kind === 'trust') throw ledgerFail(409, 'Firm bills are never paid from the trust account. A cost paid for a client from trust is a disbursement on the matter\'s trust ledger.')
+  const feeCents = input.feeCents ?? 0
 
   const [vendor] = await tx.select({ name: contacts.displayName }).from(contacts).where(eq(contacts.id, bill.vendorId)).limit(1)
   const lines = await tx.select({ accountId: billLines.accountId, amountCents: billLines.amountCents, matterId: billLines.matterId, clientId: matters.clientId })
     .from(billLines).leftJoin(matters, eq(matters.id, billLines.matterId))
     .where(eq(billLines.billId, billId)).orderBy(asc(billLines.position))
   const parts = splitBillPayment(lines.map(l => l.amountCents), bill.paidCents, input.amountCents)
+  const fees = feeCents > 0
+    ? allocateFee(lines.map((l, i) => ({ amountCents: parts[i]!, matterId: l.matterId })), feeCents, (await loadPaymentFees(tx)).passThrough)
+    : []
+  const clientOf = new Map(lines.map(l => [l.matterId, l.clientId]))
   const journalEntryId = await postEntry(tx, {
     date: input.paidOn,
     memo: `Bill paid: ${vendor?.name ?? 'vendor'}${bill.number ? ` #${bill.number}` : ''}`,
@@ -181,21 +200,39 @@ export async function payBill(tx: Tx, billId: string, input: BillPaymentInput, u
     userId,
     lines: [
       ...lines.map((l, i) => ({ account: { id: l.accountId }, debitCents: parts[i]!, matterId: l.matterId, clientId: l.clientId })).filter(l => l.debitCents > 0),
-      { account: { id: from.ledgerAccountId }, creditCents: input.amountCents }
+      ...fees.map(f => f.matterId
+        ? { account: 'client_costs_advanced' as const, debitCents: f.cents, matterId: f.matterId, clientId: clientOf.get(f.matterId) ?? null }
+        : { account: 'merchant_fees' as const, debitCents: f.cents }),
+      { account: { id: from.ledgerAccountId }, creditCents: input.amountCents },
+      ...(feeCents > 0 ? [{ account: { id: from.ledgerAccountId }, creditCents: feeCents }] : [])
     ]
   })
   const [payment] = await tx.insert(billPayments).values({
     billId, paidOn: input.paidOn, amountCents: input.amountCents, bankAccountId: from.id, reference: input.reference ?? null,
-    journalEntryId, bankTransactionId, createdBy: userId
+    method: input.method ?? null, feeCents, journalEntryId, bankTransactionId, createdBy: userId
   }).returning()
+  const costUser = userId ?? bill.createdBy
+  for (const f of fees) {
+    if (!f.matterId) continue
+    if (!costUser) throw ledgerFail(400, 'A fee passed on to a client needs a signed-in user.')
+    await tx.insert(expenses).values({
+      matterId: f.matterId, userId: costUser, incurredOn: input.paidOn, amountCents: f.cents,
+      description: feeDescription(input.method ?? null, vendor?.name ?? 'vendor', bill.number),
+      kind: 'hard', billable: true, vendorId: null, billPaymentId: payment!.id
+    })
+  }
   return { payment: payment!, bill: await recalcBill(tx, billId), journalEntryId, bankLedgerAccountId: from.ledgerAccountId }
 }
 
-/** Takes a payment back off a bill and reverses its entry in the books. */
+/** Takes a payment back off a bill and reverses its entry in the books, with any fee it passed on to a client. */
 export async function removeBillPayment(tx: Tx, paymentId: string, userId: string | null, reverseOn: string = firmToday()) {
   const [before] = await tx.select().from(billPayments).where(eq(billPayments.id, paymentId)).for('update').limit(1)
   if (!before) throw ledgerFail(404, 'Payment not found')
   await lockBill(tx, before.billId)
+  const feeCosts = await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(eq(expenses.billPaymentId, paymentId))
+  if (feeCosts.some(c => c.invoiceId)) throw ledgerFail(409, 'The fee from this payment is on a client\'s invoice. Take it off the invoice first.')
+  if (feeCosts.length) await tx.delete(expenses).where(inArray(expenses.id, feeCosts.map(c => c.id)))
+  await tx.update(vendorPaymentOrders).set({ billPaymentId: null, updatedAt: new Date() }).where(eq(vendorPaymentOrders.billPaymentId, paymentId))
   await tx.delete(billPayments).where(eq(billPayments.id, paymentId))
   await reverseEntry(tx, before.journalEntryId, { date: reverseOn, memo: 'Bill payment removed', userId })
   return { before, bill: await recalcBill(tx, before.billId) }
@@ -254,7 +291,7 @@ export async function loadBill(db: Db | Tx, id: string) {
     .where(eq(billLines.billId, id)).orderBy(asc(billLines.position))
   const paid = await db.select({
     id: billPayments.id, paidOn: billPayments.paidOn, amountCents: billPayments.amountCents, reference: billPayments.reference,
-    from: bankAccounts.name, bankTransactionId: billPayments.bankTransactionId,
+    method: billPayments.method, feeCents: billPayments.feeCents, from: bankAccounts.name, bankTransactionId: billPayments.bankTransactionId,
     matched: sql<boolean>`exists (select 1 from bank_matches bm join journal_lines jl on jl.id = bm.journal_line_id where jl.entry_id = ${billPayments.journalEntryId})`
   }).from(billPayments).innerJoin(bankAccounts, eq(bankAccounts.id, billPayments.bankAccountId))
     .where(eq(billPayments.billId, id)).orderBy(asc(billPayments.paidOn), asc(billPayments.createdAt))

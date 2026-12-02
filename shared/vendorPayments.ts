@@ -1,0 +1,123 @@
+import { z } from 'zod'
+
+/** How a vendor payment can be sent. */
+export const PAY_METHODS = ['ach', 'same_day_ach', 'wire', 'intl_wire', 'check', 'card', 'zelle', 'other'] as const
+export type PayMethod = typeof PAY_METHODS[number]
+export const PAY_METHOD_LABELS: Record<PayMethod, string> = {
+  ach: 'ACH',
+  same_day_ach: 'Same-day ACH',
+  wire: 'Wire (US)',
+  intl_wire: 'International wire',
+  check: 'Check',
+  card: 'Card',
+  zelle: 'Zelle',
+  other: 'Other'
+}
+/** What BILL can send for us. */
+export const BILL_METHODS = ['ach', 'check', 'intl_wire'] as const satisfies readonly PayMethod[]
+
+/** A charge for sending one payment: a flat amount plus a percentage, never more than the cap. */
+export const FeeRule = z.object({
+  fixedCents: z.number().int().min(0).max(100_000).default(0),
+  percent: z.number().min(0).max(10).default(0),
+  maxCents: z.number().int().min(0).max(1_000_000).nullable().default(null)
+})
+export type FeeRule = z.infer<typeof FeeRule>
+
+const rules = (defaults: Partial<Record<PayMethod, Partial<FeeRule>>>) =>
+  z.object(Object.fromEntries(PAY_METHODS.map(m => [m, FeeRule.default(FeeRule.parse(defaults[m] ?? {}))])) as Record<PayMethod, z.ZodDefault<typeof FeeRule>>)
+
+/**
+ * What the bank and BILL charge per payment, and whether a fee on a client's
+ * cost is passed on to the client. Firm-wide, kept in app_settings 'payment_fees'.
+ * The defaults are the published prices as of December 2026; change them when the bank does.
+ */
+export const PaymentFees = z.object({
+  /** A fee on a payment for a client's matter goes on that matter as its own billable cost line. */
+  passThrough: z.boolean().default(true),
+  /** Paid from the bank's own website (Chase). */
+  bank: rules({ ach: { fixedCents: 250 }, same_day_ach: { percent: 1, maxCents: 2500 }, wire: { fixedCents: 2500 }, intl_wire: { fixedCents: 4000 } }).prefault({}),
+  /** Paid through BILL. */
+  bill: rules({ ach: { fixedCents: 59 }, same_day_ach: { fixedCents: 1199 }, check: { fixedCents: 199 }, intl_wire: { fixedCents: 1999 } }).prefault({})
+})
+export type PaymentFees = z.infer<typeof PaymentFees>
+
+export function feeFor(rule: FeeRule | undefined, amountCents: number) {
+  if (!rule) return 0
+  const fee = rule.fixedCents + Math.round(amountCents * rule.percent / 100)
+  return rule.maxCents == null ? fee : Math.min(fee, rule.maxCents)
+}
+
+/**
+ * Who bears a payment's fee. Each bill line carries its share of the fee by
+ * amount; a line on a client's matter passes its share to that matter when
+ * the firm passes fees on, and the rest is the firm's own bank fee. Shares
+ * always add up to the fee, any odd cent going to the largest line.
+ */
+export function allocateFee(lines: { amountCents: number, matterId: string | null }[], feeCents: number, passThrough: boolean) {
+  const out: { matterId: string | null, cents: number }[] = []
+  if (feeCents <= 0) return out
+  const total = lines.reduce((n, l) => n + l.amountCents, 0)
+  if (!passThrough || total <= 0 || !lines.some(l => l.matterId)) return [{ matterId: null, cents: feeCents }]
+  const shares = lines.map(l => Math.floor(feeCents * l.amountCents / total))
+  const largest = lines.reduce((best, l, i) => l.amountCents > lines[best]!.amountCents ? i : best, 0)
+  shares[largest]! += feeCents - shares.reduce((n, s) => n + s, 0)
+  const byMatter = new Map<string | null, number>()
+  lines.forEach((l, i) => byMatter.set(l.matterId, (byMatter.get(l.matterId) ?? 0) + shares[i]!))
+  for (const [matterId, cents] of byMatter) if (cents > 0) out.push({ matterId, cents })
+  return out
+}
+
+/** The billable line a client sees for a passed-on fee. */
+export function feeDescription(method: string | null, vendor: string, number: string | null) {
+  const kind = method === 'intl_wire' ? 'International wire fee' : method === 'wire' ? 'Wire transfer fee' : method === 'check' ? 'Check fee' : 'Payment fee'
+  return `${kind}, ${vendor}${number ? ` invoice ${number}` : ''}`
+}
+
+// ── BILL ───────────────────────────────────────────────────────────────────
+
+export const BillSettings = z.object({
+  environment: z.enum(['sandbox', 'production']).default('sandbox'),
+  /** The BILL user the app signs in as, and their organization. */
+  username: z.string().trim().max(200).default(''),
+  organizationId: z.string().trim().max(80).default(''),
+  /** BILL's id for the bank account it pays from, which must be the operating account. */
+  fundingAccountId: z.string().trim().max(80).nullable().default(null),
+  /** Our operating account, where BILL's withdrawals show up. */
+  bankAccountId: z.string().uuid().nullable().default(null)
+})
+export type BillSettings = z.infer<typeof BillSettings>
+
+export const BillSave = BillSettings.extend({
+  devKey: z.string().trim().max(200).optional(),
+  password: z.string().max(200).optional()
+})
+
+export const BillPayInput = z.object({
+  method: z.enum(BILL_METHODS),
+  amountCents: z.number().int().min(1).max(100_000_000),
+  processOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+})
+export type BillPayInput = z.infer<typeof BillPayInput>
+
+/**
+ * BILL's payment status in our words. `out` means the money has left the bank,
+ * which is when a cash-basis payment counts.
+ */
+export function billPaymentState(status: string | null | undefined): 'scheduled' | 'out' | 'failed' | 'canceled' {
+  const s = String(status ?? '').toUpperCase()
+  if (/CANCEL|VOID/.test(s)) return 'canceled'
+  if (/FAIL|RETURN|REJECT|DECLIN|ERROR/.test(s)) return 'failed'
+  if (['PROCESSED', 'SENT', 'DELIVERED', 'CLEARED', 'PAID', 'DISBURSED', 'COMPLETED'].includes(s)) return 'out'
+  return 'scheduled'
+}
+
+export const BILL_STATUS_WORDS: Record<string, string> = {
+  SCHEDULED: 'Scheduled',
+  WAITING_ON_APPROVAL: 'Waiting for approval at BILL',
+  READY_TO_FUND: 'Waiting for funds',
+  PROCESSED: 'Taken from the bank',
+  SENT: 'Sent to the vendor',
+  DELIVERED: 'Delivered',
+  CLEARED: 'Cleared'
+}
