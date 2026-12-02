@@ -65,9 +65,11 @@ export function billSuggestions(line: { amountCents: number, description: string
 }
 
 /** Where a bill stands, in a word. */
-export function billState(bill: { status: string, dueOn: string | null, paidCents: number }, today: string) {
+export function billState(bill: { status: string, dueOn: string | null, paidCents: number, scheduledOn?: string | null }, today: string) {
   if (bill.status === 'void') return { label: 'Void', color: 'neutral' as const }
   if (bill.status === 'paid') return { label: 'Paid', color: 'success' as const }
+  // Still unpaid in the books until BILL takes the money.
+  if (bill.scheduledOn) return { label: 'Scheduled at BILL', color: 'primary' as const }
   if (bill.dueOn && bill.dueOn < today) return { label: 'Overdue', color: 'error' as const }
   if (bill.paidCents > 0) return { label: 'Part paid', color: 'warning' as const }
   return { label: 'Unpaid', color: 'info' as const }

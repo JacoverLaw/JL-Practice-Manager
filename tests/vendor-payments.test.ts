@@ -9,7 +9,7 @@ import { bankAccounts, bills, contacts, expenses, journalLines, ledgerAccounts, 
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks } from '../server/utils/bank'
 import { loadBill, payBill, removeBillPayment, saveBill } from '../server/utils/bills'
-import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, releaseFromBill, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
+import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, discoverBillPayments, releaseFromBill, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
 import { putSetting } from '../server/utils/settings'
 import { BillInput } from '../shared/bills'
 import { BillSettings, PaymentFees, allocateFee, billPaymentState, feeDescription, feeFor } from '../shared/vendorPayments'
@@ -99,6 +99,11 @@ function standIn() {
           b.archived = true
         }
         return send(200, b)
+      }
+      if (path.startsWith('/v3/payments?')) {
+        const q = new URL(`http://x${path}`).searchParams
+        const vendorId = /^vendorId:eq:(.+)$/.exec(q.get('filters') ?? '')?.[1]
+        return send(200, { results: [...state.payments.values()].filter(p => !vendorId || p.vendorId === vendorId).reverse() })
       }
       if (path.startsWith('/v3/payments/options')) return send(200, { fundingOptions: { banks: [{ id: 'bac01', available: true, fee: 0, processDate: '2026-12-03', deliveryDate: '2026-12-04' }] } })
       if (path === '/v3/payments' && req.method === 'POST') {
@@ -316,5 +321,31 @@ suite('vendor payments', () => {
     const third = (await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.billExternalId!
     expect(third).not.toBe(second)
     expect([...bill.payments.values()].at(-1)).toMatchObject({ billId: third })
+  })
+
+  it('a payment scheduled in BILL itself shows as scheduled here, and is recorded only when BILL takes the money', async () => {
+    const c = await loadBillCom(db)
+    const b = await enter([{ accountId: acct['6100']!, description: 'Foreign associate', amountCents: 50000, matterId: null }], 'W-77')
+    const { billExternalId } = await sendBillToBill(db, c, b.id)
+    const { api } = await billComSession(c)
+    // Only added to BILL: nothing to find.
+    expect((await discoverBillPayments(db, api)).found).toHaveLength(0)
+
+    const vendorId = [...bill.bills.values()].find(x => x.id === billExternalId)!.vendorId
+    bill.payments.set('stpW1', { id: 'stpW1', vendorId, billPayments: [{ billId: billExternalId, amount: 500 }], amount: 500, disbursementType: 'WIRE', processDate: '2026-12-04', singleStatus: 'SCHEDULED', confirmationNumber: 'PW1' })
+    // A cancelled one is ignored.
+    bill.payments.set('stpW0', { id: 'stpW0', vendorId, billId: billExternalId, amount: 500, disbursementType: 'ACH', singleStatus: 'CANCELED' })
+    const r = await discoverBillPayments(db, api)
+    expect(r.found).toHaveLength(1)
+    const [o] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.externalId, 'stpW1'))
+    expect(o).toMatchObject({ billId: b.id, status: 'scheduled', amountCents: 50000, method: 'intl_wire', feeCents: 1999, processOn: '2026-12-04', createdBy: null })
+    expect((await discoverBillPayments(db, api)).found).toHaveLength(0)
+    expect((await loadBill(db, b.id)).paidCents).toBe(0)
+
+    await syncVendorPayments(db, api, c.settings)
+    expect((await loadBill(db, b.id)).status).toBe('open')
+    bill.payments.get('stpW1').singleStatus = 'PROCESSED'
+    expect((await syncVendorPayments(db, api, c.settings)).recorded).toEqual([o!.id])
+    expect(await loadBill(db, b.id)).toMatchObject({ status: 'paid', paidCents: 50000 })
   })
 })
