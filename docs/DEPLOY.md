@@ -110,3 +110,16 @@ docker compose -f deploy/compose.yml up -d --build
 2. Start only the database: `docker compose -f deploy/compose.yml up -d db`
 3. Restore: `age -d -i ~/jlpm-backup.key BACKUP_FILE | docker compose -f deploy/compose.yml exec -T db pg_restore -U jlpm -d jlpm --no-owner`
 4. Start the app: `docker compose -f deploy/compose.yml up -d --build`
+
+## Bank feed (Plaid)
+
+The Bank tab can bring Chase transactions in by itself through Plaid, instead of waiting for a file.
+
+1. In the Plaid dashboard, under Developers, Keys, copy the client ID and the secret for the mode you want (Sandbox and Production each have their own secret). Production also needs Plaid's approval and its Chase (OAuth) registration to be finished.
+2. In the app, Settings, Integrations, Bank feed: choose the mode, paste the keys and Save. The app checks them with Plaid first.
+3. Press Connect the bank. Plaid's window opens Chase's own sign-in; share only the firm's accounts.
+4. For each account, choose which of our accounts it feeds and press Save. Leaving Starting empty starts the day after the last line already brought in from a file.
+
+The Mini asks Plaid for new transactions every two hours (and when you press Check the bank). Nothing is opened to the internet and no webhook is used. Posted lines land on the Bank tab to review; pending ones are listed above the review list. A file brought in later skips lines the feed already has, and the feed skips lines a file already has, matching on day and amount.
+
+Access tokens and the secret are stored encrypted with `NUXT_SECRETS_KEY`. To cut access: Disconnect in the app (which also tells Plaid, so billing stops), or "Linked apps & websites" in Chase's Security & Privacy Center.

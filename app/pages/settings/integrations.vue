@@ -84,6 +84,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
       <AppNavbar title="Integrations" />
     </template>
     <template #body>
+      <PlaidCard class="mb-6 shrink-0" />
       <ConfidoCard class="mb-6 shrink-0" />
       <BillComCard class="mb-6 shrink-0" />
 

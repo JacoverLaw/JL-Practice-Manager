@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type OpenInvoice, type ReconcileItem } from '#shared/bank'
 import { billSuggestions, type OpenBill } from '#shared/bills'
+import { pairSameDay } from '#shared/bankFeed'
 import { lockInvoice, recalcInvoice } from './billing'
 import { openBills, payBill, removeBillPayment } from './bills'
 import { postPaymentEntry, removePayment } from './trust'
@@ -53,11 +54,21 @@ export async function importBankFile(tx: Tx, bankAccountId: string, input: { fil
   const prints = file.rows.map(r => fingerprint(r.key))
   const existing = new Set((await tx.select({ f: bankTransactions.fingerprint }).from(bankTransactions)
     .where(and(eq(bankTransactions.bankAccountId, bankAccountId), inArray(bankTransactions.fingerprint, prints)))).map(r => r.f))
-  const fresh = file.rows.map((r, i) => ({ ...r, fingerprint: prints[i]! })).filter(r => !existing.has(r.fingerprint))
+  const unseen = file.rows.map((r, i) => ({ ...r, fingerprint: prints[i]! })).filter(r => !existing.has(r.fingerprint))
+  // Lines the bank feed already brought in for the same day and amount are not added again.
+  const fed = unseen.length
+    ? await tx.select({ id: bankTransactions.id, date: sql<string>`${bankTransactions.postedOn}::text`, amountCents: bankTransactions.amountCents }).from(bankTransactions)
+      .where(and(eq(bankTransactions.bankAccountId, bankAccountId), sql`${bankTransactions.fingerprint} like 'plaid:%'`, inArray(bankTransactions.postedOn, [...new Set(unseen.map(r => r.postedOn))])))
+      .orderBy(asc(bankTransactions.createdAt))
+    : []
+  const fromFeed = pairSameDay(unseen.map(r => ({ date: r.postedOn, amountCents: r.amountCents })), fed)
+  const fresh = unseen.filter((_, i) => !fromFeed[i])
   const summary = {
     rowsRead: file.rows.length,
     added: fresh.length,
     duplicates: file.rows.length - fresh.length,
+    /** Of the duplicates, how many the bank feed had already brought in. */
+    fromFeed: unseen.length - fresh.length,
     skipped: file.skipped,
     columns: file.columns,
     from: file.rows.reduce((d, r) => r.postedOn < d ? r.postedOn : d, file.rows[0]!.postedOn),

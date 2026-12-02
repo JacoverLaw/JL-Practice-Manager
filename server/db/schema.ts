@@ -562,6 +562,64 @@ export const bankRules = pgTable('bank_rules', {
 })
 
 /**
+ * One bank sign-in connected through Plaid (one Chase login covers operating,
+ * IOLTA and the card). Plaid's access token is kept encrypted. `cursor` is
+ * where the last transactions sync left off.
+ */
+export const plaidItems = pgTable('plaid_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  itemId: text('item_id').notNull().unique(),
+  accessTokenEnc: text('access_token_enc').notNull(),
+  institutionName: text('institution_name').notNull().default(''),
+  cursor: text('cursor'),
+  /** ok | login_required | error */
+  status: text('status').notNull().default('ok'),
+  lastError: text('last_error'),
+  lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+})
+
+/**
+ * An account at the bank as Plaid reports it. Its transactions go to the Bank
+ * tab only once it is tied to one of our bank accounts, and only from `startsOn`.
+ */
+export const plaidAccounts = pgTable('plaid_accounts', {
+  /** Plaid's account_id. */
+  id: text('id').primaryKey(),
+  itemId: uuid('item_id').notNull().references(() => plaidItems.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  mask: text('mask'),
+  type: text('type'),
+  subtype: text('subtype'),
+  bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id, { onDelete: 'set null' }).unique(),
+  startsOn: date('starts_on'),
+  /** As the bank reports it: money in the account, or owed on a card. */
+  currentCents: bigint('current_cents', { mode: 'number' }),
+  availableCents: bigint('available_cents', { mode: 'number' }),
+  balanceAt: timestamp('balance_at', { withTimezone: true })
+})
+
+/**
+ * Every transaction Plaid has sent, pending or posted, as last reported.
+ * Posted ones on a tied account become bank lines; `bankTransactionId` is that
+ * line (or a line already brought in from a file for the same day and amount).
+ * Pending ones are only shown.
+ */
+export const plaidTransactions = pgTable('plaid_transactions', {
+  /** Plaid's transaction_id. */
+  id: text('id').primaryKey(),
+  plaidAccountId: text('plaid_account_id').notNull().references(() => plaidAccounts.id, { onDelete: 'cascade' }),
+  date: date('date').notNull(),
+  description: text('description').notNull(),
+  /** Our sign: negative is money out or a charge on the card. */
+  amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+  pending: boolean('pending').notNull(),
+  checkNumber: text('check_number'),
+  bankTransactionId: uuid('bank_transaction_id').references(() => bankTransactions.id, { onDelete: 'set null' }).unique(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [index('plaid_transactions_account_idx').on(t.plaidAccountId, t.pending, t.date)])
+
+/**
  * A finished check of a bank account against its statement: on that date the
  * statement balance and the books agreed once timing items were allowed for.
  * `result` keeps the figures and the items as they stood.
