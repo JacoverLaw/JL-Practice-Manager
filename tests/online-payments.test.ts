@@ -10,7 +10,8 @@ import { candidatesFor, unmatchedBookLines } from '../server/utils/bank'
 import { cancelPaymentLink, ensurePaymentLink, syncOnlinePayments, type ConfidoApi } from '../server/utils/confido'
 import { postPaymentEntry } from '../server/utils/trust'
 import { fillBody, mergeValues } from '../server/utils/invoiceEmail'
-import { ConfidoSettings } from '../shared/onlinePayments'
+import { ConfidoSettings, payLinkLine } from '../shared/onlinePayments'
+import { textToHtml } from '../server/utils/mailer'
 import { InvoiceSettings } from '../shared/invoiceSettings'
 
 let next = 1
@@ -51,6 +52,25 @@ function fakeConfido() {
   }
   return { api, calls, links, txns, pay }
 }
+
+describe('pay links in emails', () => {
+  const link = 'https://pay.confidolegal.com/paylink/44269e43-61bd-4c9e-96ac-ad3b70c97252'
+  it('shows the line added under the instructions as a large button, without the address', () => {
+    const html = textToHtml(`Hello\n\n${payLinkLine(link)}\n\nThanks`, { color: '#c2410c' })
+    expect(html).toContain(`<a href="${link}" style="display:inline-block;background:#c2410c`)
+    expect(html).toContain('>Pay invoice online</a>')
+    expect(html).not.toContain('Pay online by card or bank transfer:')
+    expect(html.split(link)).toHaveLength(2)
+  })
+  it('turns a link inside other text into a small button and keeps the rest escaped', () => {
+    const html = textToHtml(`Invoice 1042 (A & B): $10.00 · ${link}\nInvoice 1043: $5.00`)
+    expect(html).toContain(`A &amp; B): $10.00 · <a href="${link}"`)
+    expect(html).toContain('>Pay online</a><br>Invoice 1043')
+  })
+  it('leaves other addresses as text', () => {
+    expect(textToHtml('See https://example.com/x')).not.toContain('<a ')
+  })
+})
 
 const url = process.env.TEST_DATABASE_URL
 const suite = url ? describe : describe.skip

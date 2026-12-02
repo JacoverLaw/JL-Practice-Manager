@@ -34,4 +34,8 @@ export const PROBLEM_WORDS: Record<string, string> = {
 }
 
 /** The line added to an email when its template has no {{pay_link}}. */
-export const payLinkLine = (url: string) => `Pay online by card or bank transfer: ${url}`
+export const payLinkLine = (url: string) => `${PAY_LINE_PREFIX}${url}`
+
+/** Confido's pages where a client pays; in an email these become buttons. */
+export const PAY_URL = /https:\/\/(?:pay|app)(?:\.sandbox)?\.confidolegal\.com\/[^\s<>"')]+/g
+export const PAY_LINE_PREFIX = 'Pay online by card or bank transfer: '

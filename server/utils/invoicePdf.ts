@@ -315,10 +315,19 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
     }
     doc.fill().restore()
     const tx = left + side + 14
-    let ty = put('Pay online by card or bank transfer', tx, top + 6, WIDTH - side - 14, { bold: true })
-    ty = put('Scan the code, or open this address:', tx, ty + 3, WIDTH - side - 14, { color: GREY })
-    doc.font('regular').fontSize(9.5).fillColor(accent)
-    doc.text(payOnline, tx, ty + 2, { width: WIDTH - side - 14, link: payOnline, underline: false })
+    let ty = put('Pay online by card or bank transfer', tx, top + 4, WIDTH - side - 14, { bold: true })
+    ty = put('Scan the code with your phone, or click the button.', tx, ty + 2, WIDTH - side - 14, { color: GREY })
+    // A button that opens the payment page from the PDF; the address itself stays out of sight.
+    const label = 'Pay invoice online'
+    set({ bold: true, size: 10.5 })
+    const bw = doc.widthOfString(label) + 32
+    const bh = 26
+    const by = ty + 8
+    doc.save().roundedRect(tx, by, bw, bh, 5).fill(accent).restore()
+    doc.font('bold').fontSize(10.5).fillColor('#ffffff')
+      .text(label, tx, by + (bh - doc.currentLineHeight()) / 2 + 1, { width: bw, align: 'center', lineBreak: false })
+    doc.link(tx, by, bw, bh, payOnline)
+    doc.y = by + bh
     y = Math.max(top + side, doc.y) + 10
   }
   if (text.paymentInstructions) paragraph(text.paymentInstructions)
