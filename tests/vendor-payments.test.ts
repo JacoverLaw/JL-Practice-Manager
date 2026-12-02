@@ -9,7 +9,7 @@ import { bankAccounts, bills, contacts, expenses, journalLines, ledgerAccounts, 
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks } from '../server/utils/bank'
 import { loadBill, payBill, removeBillPayment, saveBill } from '../server/utils/bills'
-import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
+import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, releaseFromBill, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
 import { putSetting } from '../server/utils/settings'
 import { BillInput } from '../shared/bills'
 import { BillSettings, PaymentFees, allocateFee, billPaymentState, feeDescription, feeFor } from '../shared/vendorPayments'
@@ -89,6 +89,16 @@ function standIn() {
         const b = { id: `00n${++state.n}`, ...body }
         state.bills.set(b.id, b)
         return send(201, b)
+      }
+      const billPath = path.match(/^\/v3\/bills\/([^/?]+)(\/archive)?$/)
+      if (billPath) {
+        const b = state.bills.get(billPath[1]!)
+        if (!b) return send(404, [{ code: 'BDC_1121', message: 'Bill not found' }])
+        if (billPath[2]) {
+          if ([...state.payments.values()].some(p => p.billId === b.id && p.singleStatus === 'SCHEDULED')) return send(400, [{ code: 'BDC_1200', message: 'Bill has a scheduled payment' }])
+          b.archived = true
+        }
+        return send(200, b)
       }
       if (path.startsWith('/v3/payments/options')) return send(200, { fundingOptions: { banks: [{ id: 'bac01', available: true, fee: 0, processDate: '2026-12-03', deliveryDate: '2026-12-04' }] } })
       if (path === '/v3/payments' && req.method === 'POST') {
@@ -274,5 +284,37 @@ suite('vendor payments', () => {
     await sendBillPayment(db, c, b.id, { method: 'ach', amountCents: 4500, processOn: '2099-01-02' }, userId)
     expect(bill.bills.size).toBe(before.bills + 1)
     expect([...bill.payments.values()].at(-1)).toMatchObject({ billId: first.billExternalId })
+  })
+
+  it('voiding a bill here cancels its scheduled BILL payment and removes it at BILL', async () => {
+    const c = await loadBillCom(db)
+    const b = await enter([{ accountId: acct['6100']!, description: 'Courier', amountCents: 2500, matterId: null }], 'V-1')
+    const order = await sendBillPayment(db, c, b.id, { method: 'ach', amountCents: 2500, processOn: '2099-01-02' }, userId)
+    const externalId = (await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.billExternalId!
+    await expect(releaseFromBill(db, c, b.id, 'edit')).rejects.toThrow(/Cancel it under "Through BILL"/)
+    expect(await releaseFromBill(db, c, b.id, 'void')).toEqual({ wasAtBill: true })
+    expect(bill.payments.get(order.externalId).singleStatus).toBe('CANCELED')
+    expect(bill.bills.get(externalId).archived).toBe(true)
+    expect((await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, order.id)))[0]!.status).toBe('canceled')
+    expect((await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.billExternalId).toBeNull()
+  })
+
+  it('a bill changed here replaces its copy at BILL, and one deleted at BILL is added again', async () => {
+    const c = await loadBillCom(db)
+    const b = await enter([{ accountId: acct['6100']!, description: 'Docs', amountCents: 1000, matterId: null }], 'E-1')
+    const { billExternalId: first } = await sendBillToBill(db, c, b.id)
+    expect(await releaseFromBill(db, c, b.id, 'edit')).toEqual({ wasAtBill: true })
+    expect(bill.bills.get(first).archived).toBe(true)
+    await db.transaction(tx => saveBill(tx, b.id, BillInput.parse({ vendorId: vendor, billedOn: '2026-11-01', number: 'E-1', lines: [{ accountId: acct['6100']!, description: 'Docs', amountCents: 1500, matterId: null }] }), userId))
+    const { billExternalId: second } = await sendBillToBill(db, c, b.id)
+    expect(second).not.toBe(first)
+    expect(bill.bills.get(second)).toMatchObject({ billLineItems: [{ amount: 15 }] })
+
+    // Deleted at BILL: paying from here adds the bill again rather than failing.
+    bill.bills.delete(second)
+    await sendBillPayment(db, c, b.id, { method: 'ach', amountCents: 1500, processOn: '2099-01-02' }, userId)
+    const third = (await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.billExternalId!
+    expect(third).not.toBe(second)
+    expect([...bill.payments.values()].at(-1)).toMatchObject({ billId: third })
   })
 })
