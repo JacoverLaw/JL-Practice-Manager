@@ -61,7 +61,7 @@ export function invoiceListLine(d: Loaded): string {
   const inv = d.invoice
   const due = inv.dueOn ? `, due ${shortDay.format(new Date(`${inv.dueOn}T00:00:00Z`))}` : ''
   const pay = payUrl(d)
-  return `Invoice ${inv.number ?? ''} (${d.matterTitle})${due}: ${formatCents(Math.max(0, inv.totalCents - inv.paidCents))}${pay ? `, pay online at ${pay}` : ''}`
+  return `Invoice ${inv.number ?? ''} (${d.matterTitle})${due}: ${formatCents(Math.max(0, inv.totalCents - inv.paidCents))}${pay ? ` · ${pay}` : ''}`
 }
 
 /** What each {{placeholder}} becomes for this invoice. */
