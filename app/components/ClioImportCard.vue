@@ -36,6 +36,7 @@ async function run() {
     const done = await $fetch<{ summary: ImportSummary }>('/api/clio/import/run', { method: 'POST' })
     preview.value = null
     await refresh()
+    await refreshNuxtData('integrations')
     const s = done.summary
     toast.add({
       title: 'Import finished',

@@ -58,6 +58,7 @@ async function save() {
     form.apiKey = ''
     editingKey.value = false
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: res.firmName ? `Connected to Confido as ${res.firmName}` : 'Confido settings saved', color: 'success' })
   }
   catch (e: any) {
@@ -96,6 +97,7 @@ async function disconnect() {
     confirmRemove.value = false
     accounts.value = []
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Disconnected from Confido', color: 'success' })
   }
   finally {
