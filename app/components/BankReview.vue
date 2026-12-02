@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
-import type { BankLine } from '~/components/BankLineModal.vue'
-import { guessPaymentMethod } from '#shared/bank'
+import type { BankLine } from '~/components/BankLinePanel.vue'
+import { bankDisplayName, bankGroupKey, guessPaymentMethod } from '#shared/bank'
 
-/** The bank and card: bring in transactions, then enter each in the books, match it to what is already there, or set it aside. */
+/**
+ * The bank and card: bring in transactions, then work down the list. Lines the
+ * app recognises can be accepted in one go; the rest are opened in the panel
+ * beside the list, entered, and the next one comes up.
+ */
 const emit = defineEmits<{ changed: [] }>()
 const toast = useToast()
 
@@ -26,6 +30,7 @@ async function reload() {
 const choices = computed(() => (setup.value?.ledger ?? [])
   .filter(a => !a.archived && a.systemKey !== 'trust_bank' && a.systemKey !== 'client_trust_funds' && a.id !== account.value?.ledgerAccountId)
   .map(a => ({ id: a.id, label: `${a.code} ${a.name}` })))
+const accountLabel = (id: string | null | undefined) => choices.value.find(c => c.id === id)?.label
 
 /** The account chosen on each row; starts as what a rule suggests. */
 const chosen = reactive<Record<string, string | undefined>>({})
@@ -33,43 +38,225 @@ watch(lines, (rows) => {
   for (const r of rows ?? []) if (!chosen[r.id]) chosen[r.id] = r.suggestedAccountId ?? undefined
 }, { immediate: true })
 
+// What the app makes of a line, in the order it is surest.
+type Kind = 'match' | 'invoice' | 'bill' | 'rule' | 'none'
+const exact = (l: BankLine) => l.candidates.find(c => c.exact)
+function kindOf(l: BankLine): Kind {
+  if (exact(l)) return 'match'
+  if (l.invoices.length) return 'invoice'
+  if (l.bills.length) return 'bill'
+  if (!isTrust.value && l.suggestedAccountId) return 'rule'
+  return 'none'
+}
+const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 'success' | 'info' | 'neutral', action: string }> = {
+  match: { label: 'Already in the books', color: 'primary', action: 'Match' },
+  invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
+  bill: { label: 'Pays a bill', color: 'info', action: 'Record payment' },
+  rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
+}
+function hintText(l: BankLine) {
+  const k = kindOf(l)
+  if (k === 'match') return exact(l)!.memo
+  if (k === 'invoice') return `Invoice ${l.invoices[0]!.number ?? ''} · ${l.invoices[0]!.client}${l.invoices.length > 1 ? ` (and ${l.invoices.length - 1} more for this amount)` : ''}`
+  if (k === 'bill') return `${l.bills[0]!.vendor}${l.bills[0]!.number ? ` · No. ${l.bills[0]!.number}` : ''}${l.bills.length > 1 ? ` (and ${l.bills.length - 1} more for this amount)` : ''}`
+  if (k === 'rule') return accountLabel(l.suggestedAccountId) ?? ''
+  return ''
+}
+/** One click is enough when there is a single thing the line can be. */
+const oneClick = (l: BankLine) => {
+  const k = kindOf(l)
+  return k === 'match' || k === 'rule' || (k === 'invoice' && l.invoices.length === 1) || (k === 'bill' && l.bills.length === 1)
+}
+const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
+
+// Filters over the list.
+const direction = ref<'all' | 'in' | 'out'>('all')
+const q = ref('')
+const shown = computed(() => {
+  const s = q.value.trim().toLowerCase()
+  return (lines.value ?? []).filter(l =>
+    (direction.value === 'all' || (direction.value === 'in') === (l.amountCents > 0))
+    && (!s || `${l.description} ${bankDisplayName(l.description)} ${(Math.abs(l.amountCents) / 100).toFixed(2)} ${l.checkNumber ?? ''} ${hintText(l)} ${l.postedTo.join(' ')}`.toLowerCase().includes(s)))
+})
+const ready = computed(() => view.value === 'new' ? shown.value.filter(l => kindOf(l) !== 'none') : [])
+const undecided = computed(() => view.value === 'new' ? shown.value.filter(l => kindOf(l) === 'none') : [])
+const acceptable = computed(() => ready.value.filter(oneClick))
+/** The list in the order it is drawn, which is the order the keyboard and "next" follow. */
+const ordered = computed(() => view.value === 'new' ? [...ready.value, ...undecided.value] : shown.value)
+const sections = computed(() => view.value === 'new'
+  ? [
+      { key: 'ready', title: 'Ready to accept', note: 'the app already recognises these', rows: ready.value },
+      { key: 'undecided', title: isTrust.value ? 'No trust entry found yet' : 'Needs your decision', note: isTrust.value ? 'record these on the matter in Trust, then match them here' : 'open a line, or tick several to enter them together', rows: undecided.value }
+    ].filter(s => s.rows.length)
+  : [{ key: 'all', title: '', note: '', rows: shown.value }])
+
+// The line open in the panel.
+const selectedId = ref<string | null>(null)
+const selected = computed(() => view.value === 'new' ? ordered.value.find(l => l.id === selectedId.value) ?? null : null)
+const start = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
+function select(l: BankLine | null, at?: 'split' | 'match' | 'invoice' | 'bill') {
+  selectedId.value = l?.id ?? null
+  if (l) start.value = at ?? startFor(l)
+}
+function step(by: 1 | -1) {
+  const rows = ordered.value
+  if (!rows.length) return
+  const i = rows.findIndex(l => l.id === selectedId.value)
+  select(rows[Math.max(0, Math.min(rows.length - 1, i < 0 ? 0 : i + by))] ?? null)
+}
+/** The line to open once these are dealt with: the next one down, else the one above. */
+function after(ids: string[]) {
+  const rows = ordered.value
+  const i = rows.findIndex(l => l.id === selectedId.value)
+  if (i < 0) return null
+  return rows.slice(i + 1).find(l => !ids.includes(l.id))?.id ?? rows.slice(0, i).reverse().find(l => !ids.includes(l.id))?.id ?? null
+}
+const similar = computed(() => {
+  const l = selected.value
+  if (!l || isTrust.value) return []
+  const key = bankGroupKey(l)
+  return undecided.value.filter(o => o.id !== l.id && bankGroupKey(o) === key)
+})
+watch([accountId, view], () => {
+  selectedId.value = null
+  ticked.value = []
+  recent.value = []
+})
+
+// Lines finished in this sitting stay in view, so a slip can be undone at once.
+const recent = ref<{ id: string, name: string, amountCents: number, what: string }[]>([])
+function remember(ids: string[], what: string) {
+  const rows = (lines.value ?? []).filter(l => ids.includes(l.id)).map(l => ({ id: l.id, name: bankDisplayName(l.description), amountCents: l.amountCents, what }))
+  recent.value = [...rows, ...recent.value.filter(r => !ids.includes(r.id))].slice(0, 6)
+}
+
 const busy = ref<string | null>(null)
-async function act(id: string, path: string, body: Record<string, unknown>, message: string) {
+const send = (id: string, path: string, body: Record<string, unknown>) => $fetch(`/api/bank/transactions/${id}/${path}`, { method: 'POST', body })
+const failed = (e: any) => toast.add({ title: e?.data?.statusMessage || 'Could not do that', color: 'error' })
+/** What accepting a recognised line does, and what to call it afterwards. */
+function quick(l: BankLine): [path: string, body: Record<string, unknown>, done: string] {
+  const k = kindOf(l)
+  if (k === 'match') return ['match', { lineIds: [exact(l)!.lineId] }, 'Matched']
+  if (k === 'invoice') return ['invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment on invoice ${l.invoices[0]!.number ?? ''}`.trim()]
+  if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the bill from ${l.bills[0]!.vendor}`]
+  return ['categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, `Entered to ${accountLabel(chosen[l.id]) ?? 'the books'}`]
+}
+async function finish(ids: string[], what: string, message: string) {
+  const next = after(ids)
+  remember(ids, what)
+  ticked.value = ticked.value.filter(id => !ids.includes(id))
+  toast.add({ title: message, color: 'success' })
+  await reload()
+  if (selectedId.value && ids.includes(selectedId.value)) select(ordered.value.find(l => l.id === next) ?? null)
+}
+async function accept(l: BankLine) {
+  if (!oneClick(l)) return select(l)
+  busy.value = l.id
+  try {
+    const [path, body, what] = quick(l)
+    await send(l.id, path, body)
+    await finish([l.id], what, what)
+  }
+  catch (e) {
+    failed(e)
+  }
+  finally {
+    busy.value = null
+  }
+}
+async function enter(l: BankLine) {
+  if (!chosen[l.id]) return select(l)
+  busy.value = l.id
+  try {
+    const [path, body, what] = quick(l)
+    await send(l.id, path, body)
+    await finish([l.id], what, what)
+  }
+  catch (e) {
+    failed(e)
+  }
+  finally {
+    busy.value = null
+  }
+}
+/** Runs the same kind of step over several lines, and says plainly if any did not go through. */
+async function each(rows: BankLine[], key: string, work: (l: BankLine) => Promise<string>, noun: string) {
+  busy.value = key
+  const done: string[] = []
+  let what = ''
+  for (const l of rows) {
+    try {
+      what = await work(l)
+      done.push(l.id)
+    }
+    catch { /* counted below */ }
+  }
+  busy.value = null
+  if (done.length) await finish(done, rows.length === 1 ? what : noun, `${done.length} ${noun.toLowerCase()}`)
+  if (done.length < rows.length) toast.add({ title: `${rows.length - done.length} could not be done and ${rows.length - done.length === 1 ? 'is' : 'are'} still in the list`, color: 'warning' })
+}
+const acceptAll = () => each(acceptable.value, 'all', async (l) => {
+  const [path, body, what] = quick(l)
+  await send(l.id, path, body)
+  return what
+}, 'Accepted')
+
+// Several undecided lines entered to one account together.
+const ticked = ref<string[]>([])
+const bulkAccount = ref<string | undefined>()
+const tick = (id: string) => ticked.value = ticked.value.includes(id) ? ticked.value.filter(x => x !== id) : [...ticked.value, id]
+const tickedRows = computed(() => undecided.value.filter(l => ticked.value.includes(l.id)))
+const enterTicked = () => each(tickedRows.value, 'bulk', async (l) => {
+  await send(l.id, 'categorize', { splits: [{ accountId: bulkAccount.value, amountCents: Math.abs(l.amountCents) }] })
+  return `Entered to ${accountLabel(bulkAccount.value) ?? 'the books'}`
+}, 'Entered in the books')
+const leaveOutTicked = () => each(tickedRows.value, 'bulk', async (l) => {
+  await send(l.id, 'ignore', { note: null })
+  return 'Left out'
+}, 'Left out')
+
+async function undo(id: string) {
   busy.value = id
   try {
-    await $fetch(`/api/bank/transactions/${id}/${path}`, { method: 'POST', body })
-    toast.add({ title: message, color: 'success' })
+    await send(id, 'undo', {})
+    recent.value = recent.value.filter(r => r.id !== id)
+    toast.add({ title: 'Back in the review list', color: 'success' })
     await reload()
   }
-  catch (e: any) {
-    toast.add({ title: e?.data?.statusMessage || 'Could not do that', color: 'error' })
+  catch (e) {
+    failed(e)
   }
   finally {
     busy.value = null
   }
 }
-const post = (l: BankLine) => act(l.id, 'categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, 'Entered in the books')
-const exact = (l: BankLine) => l.candidates.find(c => c.exact)
-const match = (l: BankLine) => act(l.id, 'match', { lineIds: [exact(l)!.lineId] }, 'Matched')
-const payInvoice = (l: BankLine) => act(l.id, 'invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment recorded on invoice ${l.invoices[0]!.number ?? ''}`)
 
-const payBill = (l: BankLine) => act(l.id, 'bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Payment recorded on the bill from ${l.bills[0]!.vendor}`)
+// From the panel.
+const panel = useTemplateRef<{ submit: () => void, leaveOut: () => void }>('panel')
+const panelDone = (message: string, ids: string[]) => finish(ids, ids.length > 1 ? 'Entered in the books' : message, message)
 
-const suggested = computed(() => (lines.value ?? []).filter(l => view.value === 'new' && l.suggestedAccountId && chosen[l.id] === l.suggestedAccountId && !exact(l) && !l.invoices.length && !l.bills.length))
-async function acceptAll() {
-  busy.value = 'all'
-  try {
-    const r = await $fetch('/api/bank/transactions/accept', { method: 'POST', body: { ids: suggested.value.map(l => l.id) } })
-    toast.add({ title: `${r.posted} entered in the books`, color: 'success' })
-    await reload()
-  }
-  catch (e: any) {
-    toast.add({ title: e?.data?.statusMessage || 'Could not do that', color: 'error' })
-  }
-  finally {
-    busy.value = null
-  }
+// Arrow keys move through the list, Enter does the panel's main action, X leaves the line out.
+function onKey(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey || view.value !== 'new' || busy.value) return
+  const t = e.target as HTMLElement | null
+  if (t && t.closest('input, textarea, select, button, a, [role=combobox], [role=listbox], [role=option], [role=dialog], [contenteditable=true]')) return
+  if (e.key === 'ArrowDown' || e.key === 'j') step(1)
+  else if (e.key === 'ArrowUp' || e.key === 'k') step(-1)
+  else if (e.key === 'Enter' && selected.value) panel.value?.submit()
+  else if ((e.key === 'x' || e.key === 'X') && selected.value) panel.value?.leaveOut()
+  else if (e.key === 'Escape' && selected.value) select(null)
+  else return
+  e.preventDefault()
 }
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+watch(selectedId, id => id && nextTick(() => document.getElementById(`bank-line-${id}`)?.scrollIntoView({ block: 'nearest' })))
+
+async function removeRule(id: string) {
+  await $fetch(`/api/bank/rules/${id}`, { method: 'DELETE' })
+  await reload()
+}
+const rulesOpen = ref(false)
 
 const importOpen = ref(false)
 async function imported(added: number) {
@@ -81,59 +268,66 @@ const reconcileOpen = ref(false)
 function reconciled() {
   toast.add({ title: 'Reconciliation recorded', color: 'success' })
 }
-const lineOpen = ref(false)
-const current = ref<BankLine | null>(null)
-const start = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
-function openLine(l: BankLine, at: 'split' | 'match' | 'invoice' | 'bill' = 'split') {
-  current.value = l
-  start.value = at
-  lineOpen.value = true
-}
-async function lineDone(message: string) {
-  toast.add({ title: message, color: 'success' })
-  await reload()
-}
-async function removeRule(id: string) {
-  await $fetch(`/api/bank/rules/${id}`, { method: 'DELETE' })
-  await reload()
-}
 
 const payeeName = (id: string | null) => id ? setup.value?.payees.find(p => p.id === id)?.label : undefined
-
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
-const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
-const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'done' }, { label: 'Left out', value: 'ignored' }]
+const thisYear = new Date().getFullYear()
+const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const long = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
+const date = (d: string) => (Number(d.slice(0, 4)) === thisYear ? short : long).format(new Date(`${d}T00:00:00Z`))
+const money = (c: number) => `${c > 0 ? '+' : '−'}${formatCents(Math.abs(c))}`
+const total = computed(() => account.value ? account.value.toReview + account.value.done + account.value.ignored : 0)
+const reviewed = computed(() => account.value ? account.value.done + account.value.ignored : 0)
+const VIEWS = computed(() => [
+  { label: `To review · ${account.value?.toReview ?? 0}`, value: 'new' },
+  { label: `Done · ${account.value?.done ?? 0}`, value: 'done' },
+  { label: `Left out · ${account.value?.ignored ?? 0}`, value: 'ignored' }
+])
+const DIRECTIONS = [{ label: 'All', value: 'all' }, { label: 'Money in', value: 'in' }, { label: 'Money out', value: 'out' }]
+// With the panel open the list keeps to date, name, amount and a tag; the detail is in the panel.
+const cols = computed(() => selected.value
+  ? 'grid-cols-[4.5rem_minmax(0,1fr)_7rem_minmax(0,10rem)]'
+  : view.value === 'new'
+    ? 'grid-cols-[1.25rem_4.5rem_minmax(11rem,1.3fr)_7rem_minmax(12rem,1.2fr)_11rem] min-w-[47rem]'
+    : 'grid-cols-[5.5rem_minmax(14rem,1.2fr)_7.5rem_minmax(18rem,1.4fr)_6rem] min-w-[56rem]')
 </script>
 
 <template>
-  <div class="max-w-5xl space-y-4">
+  <div class="space-y-4">
     <div class="grid sm:grid-cols-3 gap-3">
       <button
         v-for="a in setup?.accounts ?? []"
         :key="a.id"
         type="button"
-        class="rounded-lg border px-4 py-3 text-left transition-colors"
-        :class="a.id === accountId ? 'border-primary bg-primary/5' : 'border-default hover:bg-elevated/50'"
+        class="rounded-lg border px-4 py-3 text-left transition-colors bg-default"
+        :class="a.id === accountId ? 'border-primary ring-1 ring-primary' : 'border-default hover:bg-elevated/50'"
         :aria-pressed="a.id === accountId"
         @click="accountId = a.id"
       >
         <div class="flex items-center gap-2">
           <UIcon :name="a.kind === 'credit_card' ? 'i-lucide-credit-card' : a.kind === 'trust' ? 'i-lucide-shield' : 'i-lucide-landmark'" class="text-muted" />
-          <span class="font-medium flex-1">{{ a.name }}</span>
+          <span class="font-medium flex-1 truncate">{{ a.name }}</span>
           <UBadge v-if="a.toReview" color="warning" variant="subtle" size="sm" :label="`${a.toReview} to review`" />
+          <UBadge v-else-if="a.latest" color="success" variant="subtle" size="sm" label="All reviewed" />
         </div>
-        <div class="mt-1 text-sm text-muted">
-          {{ a.kind === 'credit_card' ? 'Owed, by the books' : a.kind === 'trust' ? 'Held for clients, by the books' : 'Balance, by the books' }}:
-          <span class="tabular-nums text-default font-medium">{{ formatCents(a.booksCents) }}</span>
-          <span v-if="a.latest"> · through {{ date(a.latest) }}</span>
+        <div class="mt-1 text-xl font-semibold tabular-nums text-highlighted">
+          {{ formatCents(a.booksCents) }}
+        </div>
+        <div class="text-xs text-muted">
+          {{ a.kind === 'credit_card' ? 'Owed by the books' : a.kind === 'trust' ? 'Held for clients, by the books' : 'Balance by the books' }}<span v-if="a.latest"> · bank activity through {{ date(a.latest) }}</span>
         </div>
       </button>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <UTabs v-model="view" :items="VIEWS" :content="false" size="xs" />
+      <UTabs v-model="direction" :items="DIRECTIONS" :content="false" size="xs" variant="link" />
+      <UInput v-model="q" icon="i-lucide-search" placeholder="Search description, name or amount" size="sm" class="w-56" aria-label="Search transactions" />
       <span class="flex-1" />
-      <UButton v-if="suggested.length" color="neutral" variant="subtle" icon="i-lucide-check-check" :label="`Accept ${suggested.length} suggestion${suggested.length === 1 ? '' : 's'}`" :loading="busy === 'all'" @click="acceptAll" />
+      <div v-if="total" class="flex items-center gap-2 text-xs text-muted">
+        <span>{{ reviewed }} of {{ total }} reviewed</span>
+        <UProgress :model-value="reviewed" :max="total" size="xs" color="success" class="w-16 hidden 2xl:block" aria-hidden="true" />
+      </div>
+      <UButton v-if="setup?.rules.length && !isTrust" color="neutral" variant="ghost" size="sm" icon="i-lucide-bookmark" :label="`Remembered (${setup.rules.length})`" title="Remembered choices" @click="rulesOpen = true" />
       <UButton v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
       <UButton v-else color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
       <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" @click="importOpen = true" />
@@ -141,70 +335,139 @@ const VIEWS = [{ label: 'To review', value: 'new' }, { label: 'Done', value: 'do
 
     <UAlert v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-shield" title="Trust lines are matched, never entered here" description="Record each deposit and payment on its matter in Trust. Then match the bank's line to it here, so every dollar stays tied to a client." />
 
-    <UCard :ui="{ body: 'p-0 sm:p-0' }">
-      <ul v-if="lines?.length" class="divide-y divide-default text-sm">
-        <li v-for="l in lines" :key="l.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-          <span class="text-muted whitespace-nowrap w-24">{{ date(l.postedOn) }}</span>
-          <span class="flex-1 min-w-48 truncate" :title="l.description">{{ l.description }}<span v-if="l.checkNumber" class="text-muted"> · Check {{ l.checkNumber }}</span></span>
-          <span class="w-28 text-right tabular-nums font-medium" :class="l.amountCents > 0 ? 'text-success' : ''">{{ l.amountCents > 0 ? '+' : '−' }}{{ formatCents(Math.abs(l.amountCents)) }}</span>
+    <div class="flex flex-col xl:flex-row gap-5 items-start">
+      <div class="w-full xl:flex-1 min-w-0 space-y-3">
+        <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+          <span class="font-medium">{{ ticked.length }} ticked</span>
+          <USelectMenu v-model="bulkAccount" :items="choices" value-key="id" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
+          <UButton size="sm" :label="`Enter ${ticked.length}`" :disabled="!bulkAccount" :loading="busy === 'bulk'" @click="enterTicked" />
+          <UButton size="sm" color="neutral" variant="outline" icon="i-lucide-eye-off" label="Leave out" :disabled="busy === 'bulk'" @click="leaveOutTicked" />
+          <span class="flex-1" />
+          <UButton size="sm" color="neutral" variant="ghost" label="Clear" @click="ticked = []" />
+        </div>
 
-          <template v-if="view === 'new'">
-            <div v-if="exact(l)" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
-              <span class="flex-1 truncate text-muted" :title="exact(l)!.memo"><UIcon name="i-lucide-link" class="align-text-bottom" /> {{ exact(l)!.memo }}</span>
-              <UButton size="xs" label="Match" :loading="busy === l.id" @click="match(l)" />
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'match')" />
+        <UCard :ui="{ body: 'p-0 sm:p-0' }">
+          <div v-if="ordered.length" class="overflow-x-auto text-sm">
+            <div class="grid items-center gap-x-4 px-4 h-9 border-b border-default bg-elevated/50 text-xs font-medium uppercase tracking-wide text-muted" :class="cols">
+              <span v-if="view === 'new' && !selected" />
+              <span>Date</span>
+              <span>Description</span>
+              <span class="text-right">Amount</span>
+              <span>{{ view === 'new' ? 'What it is' : view === 'done' ? 'Where it went' : 'Why' }}</span>
+              <span v-if="!selected" />
             </div>
-            <div v-else-if="l.invoices.length" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96 sm:max-w-xl min-w-0">
-              <span class="flex-1 truncate text-muted" :title="`${l.invoices[0]!.client} · ${l.invoices[0]!.matter}`"><UIcon name="i-lucide-receipt" class="align-text-bottom" /> Unpaid invoice {{ l.invoices[0]!.number }} · {{ l.invoices[0]!.client }}<span v-if="l.invoices.length > 1"> (and {{ l.invoices.length - 1 }} more for this amount)</span></span>
-              <UButton size="xs" label="Record payment" :loading="busy === l.id" @click="l.invoices.length > 1 ? openLine(l, 'invoice') : payInvoice(l)" />
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'invoice')" />
-            </div>
-            <div v-else-if="l.bills.length" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96 sm:max-w-xl min-w-0">
-              <span class="flex-1 truncate text-muted" :title="l.bills[0]!.vendor"><UIcon name="i-lucide-file-text" class="align-text-bottom" /> Unpaid bill from {{ l.bills[0]!.vendor }}<span v-if="l.bills[0]!.number"> · No. {{ l.bills[0]!.number }}</span><span v-if="l.bills.length > 1"> (and {{ l.bills.length - 1 }} more for this amount)</span></span>
-              <UButton size="xs" label="Record payment" :loading="busy === l.id" @click="l.bills.length > 1 ? openLine(l, 'bill') : payBill(l)" />
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l, 'bill')" />
-            </div>
-            <div v-else-if="isTrust" class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
-              <span class="flex-1 truncate text-muted">No trust entry for this amount yet</span>
-              <UButton size="xs" color="neutral" variant="subtle" label="Find it" @click="openLine(l, 'match')" />
-            </div>
-            <div v-else class="flex items-center gap-2 w-full sm:w-auto sm:min-w-96">
-              <USelectMenu v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="flex-1 min-w-0" :aria-label="`Account for ${l.description}`" />
-              <UButton size="xs" label="Enter" :disabled="!chosen[l.id]" :loading="busy === l.id" @click="post(l)" />
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis" :aria-label="`More for ${l.description}`" @click="openLine(l)" />
-            </div>
-          </template>
-          <template v-else>
-            <span class="w-full sm:w-auto sm:min-w-72 flex-1 truncate text-muted">
-              <UBadge v-if="l.status === 'matched'" color="neutral" variant="outline" size="sm" label="Matched" class="mr-1" />{{ l.postedTo.join(', ') }}{{ payeeName(l.payeeId) ? ` · ${payeeName(l.payeeId)}` : '' }}{{ l.expenseId ? ' · on a matter' : '' }}{{ l.note ? ` (${l.note})` : '' }}
-            </span>
-            <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Undo" :loading="busy === l.id" @click="act(l.id, 'undo', {}, 'Back in the review list')" />
-          </template>
-        </li>
-      </ul>
-      <p v-else-if="status !== 'pending'" class="px-4 py-6 text-sm text-muted">
-        {{ view === 'new' ? (account?.latest ? 'Nothing left to review. Bring in a newer file when the bank has more.' : 'Nothing here yet. Download the activity file from the bank and bring it in.') : view === 'done' ? 'Nothing has been entered or matched yet.' : 'Nothing has been left out.' }}
-      </p>
-    </UCard>
 
-    <UCard v-if="setup?.rules.length && !isTrust" :ui="{ body: 'p-0 sm:p-0' }">
-      <template #header>
-        <h2 class="font-semibold">
-          Remembered choices
-        </h2>
+            <template v-for="s in sections" :key="s.key">
+              <div v-if="s.title" class="flex items-center gap-3 px-4 py-2 border-b border-default" :class="[s.key === 'ready' ? 'bg-primary/5' : 'bg-elevated/40', selected ? '' : view === 'new' ? 'min-w-[47rem]' : '']">
+                <span class="font-medium text-highlighted">{{ s.title }}</span>
+                <span class="flex-1 truncate text-xs text-muted">{{ s.rows.length }} {{ s.rows.length === 1 ? 'line' : 'lines' }}<template v-if="!selected"> · {{ s.note }}</template></span>
+                <UButton v-if="s.key === 'ready' && acceptable.length > 1" size="xs" icon="i-lucide-check-check" :label="`Accept all ${acceptable.length}`" :loading="busy === 'all'" @click="acceptAll" />
+              </div>
+
+              <div
+                v-for="l in s.rows"
+                :id="`bank-line-${l.id}`"
+                :key="l.id"
+                class="grid items-center gap-x-4 px-4 py-2.5 min-h-14 border-b border-default last:border-b-0"
+                :class="[cols, view === 'new' ? 'cursor-pointer' : '', l.id === selectedId ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--ui-primary)]' : view === 'new' ? 'hover:bg-elevated/50' : '']"
+                @click="view === 'new' && select(l)"
+              >
+                <span v-if="view === 'new' && !selected" class="flex" @click.stop>
+                  <UCheckbox v-if="kindOf(l) === 'none' && !isTrust" :model-value="ticked.includes(l.id)" :aria-label="`Tick ${bankDisplayName(l.description)}`" @update:model-value="tick(l.id)" />
+                </span>
+                <span class="text-muted whitespace-nowrap">{{ date(l.postedOn) }}</span>
+                <div class="min-w-0">
+                  <div class="font-medium text-highlighted truncate">
+                    {{ bankDisplayName(l.description) }}
+                  </div>
+                  <div class="text-xs text-muted truncate" :title="l.description">
+                    {{ l.description }}<span v-if="l.checkNumber"> · Check {{ l.checkNumber }}</span>
+                  </div>
+                </div>
+                <span class="text-right tabular-nums font-semibold" :class="l.amountCents > 0 ? 'text-success' : 'text-highlighted'">{{ money(l.amountCents) }}</span>
+
+                <template v-if="view === 'new'">
+                  <div class="min-w-0" @click.stop="selected && select(l)">
+                    <template v-if="kindOf(l) !== 'none'">
+                      <UBadge :color="KIND[kindOf(l) as 'match'].color" variant="subtle" size="sm" :label="KIND[kindOf(l) as 'match'].label" />
+                      <div v-if="!selected" class="mt-0.5 truncate" :title="hintText(l)">
+                        {{ hintText(l) }}
+                      </div>
+                    </template>
+                    <span v-else-if="selected || isTrust" class="text-xs text-muted">{{ isTrust ? 'No trust entry for this amount yet' : 'Not recognised' }}</span>
+                    <USelectMenu v-else v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
+                  </div>
+                  <div v-if="!selected" class="flex justify-end items-center gap-1" @click.stop>
+                    <UButton v-if="kindOf(l) !== 'none'" size="xs" :color="kindOf(l) === 'rule' ? 'primary' : 'primary'" :variant="oneClick(l) ? 'solid' : 'outline'" :label="oneClick(l) ? KIND[kindOf(l) as 'match'].action : 'Choose'" :loading="busy === l.id" @click="accept(l)" />
+                    <UButton v-else-if="isTrust" size="xs" color="neutral" variant="subtle" label="Find it" @click="select(l)" />
+                    <UButton v-else size="xs" label="Enter" :variant="chosen[l.id] ? 'solid' : 'outline'" :loading="busy === l.id" @click="enter(l)" />
+                    <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-panel-right-open" :aria-label="`Open ${bankDisplayName(l.description)}`" @click="select(l)" />
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="min-w-0 truncate text-muted">
+                    <UBadge v-if="l.status === 'matched'" color="neutral" variant="outline" size="sm" label="Matched" class="mr-1" />{{ l.postedTo.join(', ') }}{{ payeeName(l.payeeId) ? ` · ${payeeName(l.payeeId)}` : '' }}{{ l.expenseId ? ' · on a matter' : '' }}{{ l.note ? ` (${l.note})` : '' }}
+                  </div>
+                  <div class="flex justify-end">
+                    <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Undo" :loading="busy === l.id" @click="undo(l.id)" />
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+          <div v-else-if="status !== 'pending'" class="flex flex-col items-center text-center gap-2 py-14 px-4">
+            <UIcon :name="view === 'new' && account?.latest && !q && direction === 'all' ? 'i-lucide-circle-check' : 'i-lucide-inbox'" class="size-9" :class="view === 'new' && account?.latest && !q && direction === 'all' ? 'text-success' : 'text-muted'" />
+            <p class="font-medium">
+              {{ q || direction !== 'all' ? 'No lines match.' : view === 'new' ? (account?.latest ? 'Nothing left to review.' : 'Nothing here yet.') : view === 'done' ? 'Nothing has been entered or matched yet.' : 'Nothing has been left out.' }}
+            </p>
+            <p v-if="view === 'new' && !q && direction === 'all'" class="text-sm text-muted">
+              {{ account?.latest ? 'Bring in a newer file when the bank has more.' : 'Download the activity file from the bank and bring it in.' }}
+            </p>
+          </div>
+        </UCard>
+
+        <UCard v-if="view === 'new' && recent.length" :ui="{ body: 'p-0 sm:p-0' }">
+          <div class="px-4 py-2 border-b border-default bg-elevated/40 text-sm font-medium text-highlighted">
+            Just done
+          </div>
+          <ul class="divide-y divide-default text-sm">
+            <li v-for="r in recent" :key="r.id" class="flex items-center gap-4 px-4 py-2 text-muted">
+              <UIcon name="i-lucide-check" class="text-success shrink-0" />
+              <span class="font-medium truncate">{{ r.name }}</span>
+              <span class="flex-1 truncate">{{ r.what }}</span>
+              <span class="tabular-nums">{{ money(r.amountCents) }}</span>
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Undo" :loading="busy === r.id" @click="undo(r.id)" />
+            </li>
+          </ul>
+        </UCard>
+
+        <p v-if="view === 'new' && ordered.length" class="text-xs text-muted">
+          Click a line to open it beside the list. <UKbd value="↑" /> <UKbd value="↓" /> move between lines, <UKbd value="Enter" /> does the main action, <UKbd value="X" /> leaves a line out, <UKbd value="Esc" /> closes the panel.
+        </p>
+      </div>
+
+      <BankLinePanel
+        v-if="selected" ref="panel" class="w-full xl:w-[28rem] shrink-0 order-first xl:order-none xl:sticky xl:top-4"
+        :line="selected" :similar="similar" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust"
+        :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id"
+        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)"
+      />
+    </div>
+
+    <UModal v-model:open="rulesOpen" title="Remembered choices" description="When a line's description contains this text, the app suggests the account. Forget one to stop the suggestion." :ui="{ content: 'sm:max-w-2xl' }">
+      <template #body>
+        <ul class="divide-y divide-default text-sm">
+          <li v-for="r in setup?.rules ?? []" :key="r.id" class="flex items-center gap-3 py-2">
+            <span class="flex-1 min-w-0 truncate">Contains <span class="font-medium">"{{ r.contains }}"</span><span v-if="r.bankAccount" class="text-muted"> on {{ r.bankAccount }}</span></span>
+            <span v-if="r.payee" class="text-muted truncate">{{ r.payee }}</span>
+            <span class="text-muted whitespace-nowrap">{{ r.accountCode }} {{ r.accountName }}</span>
+            <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="`Forget ${r.contains}`" @click="removeRule(r.id)" />
+          </li>
+        </ul>
       </template>
-      <ul class="divide-y divide-default text-sm">
-        <li v-for="r in setup.rules" :key="r.id" class="flex items-center gap-3 px-4 py-2">
-          <span class="flex-1">Description contains <span class="font-medium">"{{ r.contains }}"</span><span v-if="r.bankAccount" class="text-muted"> on {{ r.bankAccount }}</span></span>
-          <span v-if="r.payee" class="text-muted">{{ r.payee }}</span>
-          <span class="text-muted">{{ r.accountCode }} {{ r.accountName }}</span>
-          <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="`Forget ${r.contains}`" @click="removeRule(r.id)" />
-        </li>
-      </ul>
-    </UCard>
+    </UModal>
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
-    <BankLineModal v-model:open="lineOpen" :line="current" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust" :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id" :can-pay-invoices="account?.kind === 'checking'" @done="lineDone" />
   </div>
 </template>

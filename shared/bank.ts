@@ -189,6 +189,47 @@ export function ruleTextFrom(description: string): string {
   return (kept.join(' ') || description).slice(0, 60).trim()
 }
 
+const KEEP_UPPER = new Set(['LLC', 'LLP', 'PLLC', 'PC', 'PA', 'USPTO', 'IRS', 'ATM', 'ACH', 'UPS', 'USPS', 'IOLTA', 'IL', 'USA', 'AT&T', 'IBM', 'ADP', 'TTAB', 'WIPO'])
+const NOISE = /^(?:orig co name:|online (?:payment|transfer)(?: \d+)? (?:to|from) |(?:pos |recurring )?(?:debit|credit) card (?:purchase|payment) |pos (?:debit|purchase) |checkcard \d* ?|ach (?:debit|credit|pmt) |payment to |zelle payment (?:to|from) |sq \*|tst\* ?|paypal \*|pp\*)/i
+
+/**
+ * A readable name for a bank line, worked out from the bank's description:
+ * the leading boilerplate, reference numbers, phone numbers and the trailing
+ * city and state are dropped, and the rest is put in ordinary capitals. It is
+ * only for reading. Rules and matching still use the bank's own text.
+ */
+export function bankDisplayName(description: string): string {
+  let s = description.trim()
+  for (let i = 0; i < 3 && NOISE.test(s); i++) s = s.replace(NOISE, '')
+  // Chase's ACH lines carry the name first, then labelled fields.
+  s = s.split(/\s+(?:orig id|desc date|co entry descr|sec|trace#|eed|ind id|ind name|trn|ppd id|web id|ccd id)\s*:/i)[0]!
+  const words = s.replace(/[*#]/g, ' ').split(/\s+/).filter(Boolean)
+  const kept: string[] = []
+  for (const w of words) {
+    // A reference number, a phone number or a date ends the name.
+    if (/\d{4,}/.test(w) || /^\d{3}-\d{3}-\d{4}$/.test(w) || /^\d{1,2}\/\d{1,2}/.test(w)) {
+      if (kept.length) break
+      continue
+    }
+    kept.push(w)
+    if (kept.length === 5) break
+  }
+  // A trailing two-letter state code is where the merchant is, not who.
+  if (kept.length > 1 && /^[A-Z]{2}$/.test(kept.at(-1)!) && !KEEP_UPPER.has(kept.at(-1)!)) kept.pop()
+  const name = kept.map((w) => {
+    const up = w.toUpperCase()
+    if (KEEP_UPPER.has(up)) return up
+    if (/\d/.test(w)) return w
+    return w.length <= 1 ? up : up[0] + w.slice(1).toLowerCase()
+  }).join(' ')
+  return name || description.trim()
+}
+
+/** Lines with the same key look like the same payee, so one choice can be offered for all of them. */
+export function bankGroupKey(line: { description: string, amountCents: number }): string {
+  return `${line.amountCents > 0 ? 'in' : 'out'}:${ruleTextFrom(line.description).toLowerCase()}`
+}
+
 export const BankReconcileInput = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the statement date'),
   /** As printed on the statement: the ending balance, or for a card the amount owed. */
