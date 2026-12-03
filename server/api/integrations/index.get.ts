@@ -47,6 +47,14 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'bill', state: 'attention', label: 'Choose accounts', detail: 'Choose the account BILL pays from' }
         : { key: 'bill', state: bill.settings.environment === 'sandbox' ? 'test' : 'ok', label: bill.settings.environment === 'sandbox' ? 'Sandbox' : 'Ready to pay', detail: `${bill.accountLabel ? `Connected as ${bill.accountLabel}` : 'Connected'}${trustedUntil(bill) ? '' : ' · text code needed before paying'}` }
 
+  // Gmail and Calendar
+  const google = await loadGoogle(db)
+  const googleStatus: IntegrationStatus = !google.secrets?.clientId
+    ? { key: 'google', state: 'off', label: 'Not set up', detail: 'Draft time entries from sent email and meetings' }
+    : !google.secrets.refreshToken
+        ? { key: 'google', state: 'attention', label: 'Not connected', detail: 'Client ID saved; connect from the Mini' }
+        : { key: 'google', state: 'ok', label: 'Connected', detail: `${google.row?.accountLabel ?? 'Connected'} · read only when you capture time` }
+
   // Clio
   const { row, secrets } = await loadClio()
   const [lastImport] = await db.select({ at: clioImports.at }).from(clioImports).orderBy(desc(clioImports.at)).limit(1)
@@ -57,5 +65,5 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'clio', state: 'attention', label: 'Not connected', detail: 'Keys saved; connect from the Mini' }
         : { key: 'clio', state: 'ok', label: 'Connected', detail: `${row?.accountLabel ? `Signed in as ${row.accountLabel}` : 'Signed in'}${lastImport ? ` · last copied ${day(lastImport.at)}` : ' · nothing copied yet'}` }
 
-  return [plaidStatus, confidoStatus, billStatus, clioStatus]
+  return [plaidStatus, confidoStatus, billStatus, googleStatus, clioStatus]
 })
