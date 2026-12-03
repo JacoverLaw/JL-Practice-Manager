@@ -857,3 +857,45 @@ export const emailLog = pgTable('email_log', {
 
 export type Contact = typeof contacts.$inferSelect
 export type Matter = typeof matters.$inferSelect
+
+// ── Time capture from Gmail and Google Calendar ────────────────────────────
+
+export const captureSource = pgEnum('capture_source', ['gmail', 'calendar'])
+export const captureStatus = pgEnum('capture_status', ['pending', 'accepted', 'dismissed'])
+
+/**
+ * A sent email or calendar event read when time was captured for a day. Kept so
+ * one already turned into time, or dismissed, is not offered again. Only the
+ * subject, a short snippet and the addresses are stored, never the body.
+ */
+export const captureItems = pgTable('capture_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  source: captureSource('source').notNull(),
+  /** Gmail's message id or Calendar's event id (with the start time for a repeating event). */
+  externalId: text('external_id').notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  workedOn: date('worked_on').notNull(),
+  subject: text('subject').notNull().default(''),
+  snippet: text('snippet').notNull().default(''),
+  people: jsonb('people').$type<{ email: string, name: string | null }[]>().notNull().default([]),
+  durationMinutes: integer('duration_minutes'),
+  isCall: boolean('is_call').notNull().default(false),
+  /** The matter it seemed to belong to when it was read, and why. */
+  matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'set null' }),
+  matchReason: text('match_reason'),
+  alternatives: jsonb('alternatives').$type<string[]>().notNull().default([]),
+  status: captureStatus('status').notNull().default('pending'),
+  timeEntryId: uuid('time_entry_id').references(() => timeEntries.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  uniqueIndex('capture_items_source_external_idx').on(t.source, t.externalId),
+  index('capture_items_status_day_idx').on(t.status, t.workedOn)
+])
+
+/** Learned when a draft is put on a different matter than suggested: mail with this address goes to that matter. */
+export const captureRules = pgTable('capture_rules', {
+  email: text('email').primaryKey(),
+  matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+})

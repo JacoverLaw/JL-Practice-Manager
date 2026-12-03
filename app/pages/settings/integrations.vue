@@ -15,6 +15,7 @@ const GROUPS = [
   { title: 'Bank and books', items: [{ key: 'plaid', name: 'Bank feed', by: 'Plaid', icon: 'i-lucide-landmark' }] },
   { title: 'Getting paid', items: [{ key: 'confido', name: 'Online invoice payments', by: 'Confido', icon: 'i-lucide-credit-card' }] },
   { title: 'Paying vendors', items: [{ key: 'bill', name: 'Vendor bill payments', by: 'BILL', icon: 'i-lucide-send' }] },
+  { title: 'Capturing time', items: [{ key: 'google', name: 'Gmail and Calendar', by: 'Google', icon: 'i-lucide-mail-search' }] },
   { title: 'Moving from Clio', items: [{ key: 'clio', name: 'Clio import', by: 'Clio', icon: 'i-lucide-import' }] }
 ] as const
 type Key = typeof GROUPS[number]['items'][number]['key']
@@ -30,7 +31,7 @@ const STATE = {
 
 /** Opens what the address asks for; else the first one needing attention; else the first. */
 const selected = computed<Key>(() => {
-  const asked = String(route.query.i ?? (route.query.clio ? 'clio' : ''))
+  const asked = String(route.query.i ?? (route.query.clio ? 'clio' : route.query.google ? 'google' : ''))
   if (KEYS.includes(asked as Key)) return asked as Key
   return (statuses.value?.find(s => s.state === 'attention')?.key ?? KEYS[0]!) as Key
 })
@@ -83,6 +84,7 @@ const working = computed(() => (statuses.value ?? []).filter(s => s.state === 'o
           <PlaidCard v-if="selected === 'plaid'" />
           <ConfidoCard v-else-if="selected === 'confido'" />
           <BillComCard v-else-if="selected === 'bill'" />
+          <GoogleCard v-else-if="selected === 'google'" />
           <ClioCard v-else-if="selected === 'clio'" />
         </div>
       </div>

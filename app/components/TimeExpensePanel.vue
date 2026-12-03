@@ -217,6 +217,7 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
         size="sm"
       />
       <span class="flex-1" />
+      <UButton v-if="!matterId" color="neutral" variant="outline" icon="i-lucide-mail-search" label="Capture time" to="/time/capture" />
       <UButton color="neutral" variant="outline" icon="i-lucide-timer" label="Start timer" @click="startTimer" />
       <UButton color="neutral" variant="outline" icon="i-lucide-receipt" label="Add expense" @click="editingCost = 'new'" />
       <UButton icon="i-lucide-plus" label="Add time" @click="editingTime = 'new'" />
