@@ -28,6 +28,7 @@ async function saveKeys() {
     form.secret = ''
     editingKeys.value = false
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Plaid accepted the keys', color: 'success' })
   }
   catch (e: any) {
@@ -75,6 +76,7 @@ async function openLink(itemId?: string) {
             toast.add({ title: `Connected ${metadata?.institution?.name ?? 'the bank'}`, description: 'Now choose which of our accounts each one feeds.', color: 'success' })
           }
           await refresh()
+          await refreshNuxtData('integrations')
         }
         catch (e: any) {
           toast.add({ title: failed(e, 'Could not finish connecting'), color: 'error' })
@@ -119,6 +121,7 @@ async function tie(a: { id: string, name: string }) {
     const after = await $fetch(`/api/integrations/plaid/accounts/${a.id}`, { method: 'PUT', body: { bankAccountId: tied ? d.bankAccountId : null, startsOn: tied ? d.startsOn || null : null } })
     draft[a.id] = { bankAccountId: after.bankAccountId ?? NONE, startsOn: after.startsOn ?? '' }
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: after.bankAccountId ? `${a.name} now feeds the Bank tab from ${date(after.startsOn)}` : `${a.name} no longer feeds the Bank tab`, color: 'success' })
   }
   catch (e: any) {
@@ -139,6 +142,7 @@ async function syncNow() {
       color: r.problems.length ? 'warning' : 'success'
     })
     await refresh()
+    await refreshNuxtData('integrations')
   }
   catch (e: any) {
     toast.add({ title: failed(e, 'Plaid did not answer'), color: 'error' })
@@ -155,6 +159,7 @@ async function removeConnection(id: string) {
     const r = await $fetch(`/api/integrations/plaid/items/${id}`, { method: 'DELETE' })
     confirmRemove.value = null
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Disconnected. Lines already brought in stay on the Bank tab.', description: r.warning ?? undefined, color: r.warning ? 'warning' : 'success' })
   }
   finally {
@@ -167,6 +172,7 @@ async function forgetAll() {
     await $fetch('/api/integrations/plaid', { method: 'DELETE' })
     confirmRemove.value = null
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Plaid disconnected and keys forgotten', color: 'success' })
   }
   finally {

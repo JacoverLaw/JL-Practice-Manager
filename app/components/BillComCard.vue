@@ -50,6 +50,7 @@ async function save() {
     funding.value = res.fundingAccounts
     editingLogin.value = false
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Connected to BILL', color: 'success' })
   }
   catch (e: any) {
@@ -82,6 +83,7 @@ async function checkCode() {
     await $fetch('/api/integrations/bill/trust', { method: 'POST', body: { challengeId: trust.challengeId, token: trust.token } })
     Object.assign(trust, { challengeId: '', token: '' })
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'BILL trusts this computer for 30 days', color: 'success' })
   }
   catch (e: any) {
@@ -100,6 +102,7 @@ async function disconnect() {
     confirmRemove.value = false
     funding.value = []
     await refresh()
+    await refreshNuxtData('integrations')
     toast.add({ title: 'Disconnected from BILL', color: 'success' })
   }
   finally {
