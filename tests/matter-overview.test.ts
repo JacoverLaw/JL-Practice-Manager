@@ -3,21 +3,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, expenses, matterNotes, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
+import { contacts, expenses, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice, recalcInvoice, unbilledByMatter } from '../server/utils/billing'
 import { recordTrust } from '../server/utils/trust'
 import { matterActivity, matterMoney } from '../server/utils/matterOverview'
-import { MatterNoteInput, MatterNoteUpdate } from '../shared/practice'
-
-describe('note input', () => {
-  it('needs a body and a date', () => {
-    expect(MatterNoteInput.safeParse({ notedOn: '2026-12-01', body: '  ' }).success).toBe(false)
-    expect(MatterNoteInput.parse({ notedOn: '2026-12-01', body: ' Call with client ' })).toEqual({ notedOn: '2026-12-01', subject: '', body: 'Call with client', pinned: false })
-  })
-  it('leaves untouched fields alone on an edit', () => {
-    expect(MatterNoteUpdate.parse({ pinned: true })).toEqual({ pinned: true })
-  })
-})
 
 const url = process.env.TEST_DATABASE_URL
 const suite = url ? describe : describe.skip
@@ -70,7 +59,6 @@ suite('matter overview', () => {
     await db.insert(timeEntries).values({ ...t, workedOn: '2026-10-02', minutes: 120, description: 'Reviewed answer' })
     await db.insert(expenses).values({ matterId: hourly, userId, incurredOn: '2026-10-03', amountCents: 2500, description: 'Courier', billable: false })
     await db.transaction(tx => recordTrust(tx, { kind: 'deposit', matterId: hourly, date: '2026-10-05', amountCents: 100000, party: 'Halcyon Robotics, Inc.', memo: 'Retainer' }, userId))
-    await db.insert(matterNotes).values({ matterId: hourly, userId, notedOn: '2026-10-06', subject: 'Strategy call', body: 'Client wants to settle.' })
 
     await db.insert(timeEntries).values({ matterId: flat, userId, workedOn: '2026-09-20', minutes: 60, description: 'Prepared application', rateCents: null })
   })
@@ -121,11 +109,10 @@ suite('matter overview', () => {
   it('lists what happened, newest first', async () => {
     const { rows, more } = await matterActivity(db, hourly, { limit: 50 })
     expect(more).toBe(false)
-    expect(rows.map(r => r.kind)).toEqual(['note', 'trust', 'expense', 'time', 'payment', 'invoice', 'time', 'time', 'expense', 'time', 'time', 'matter'])
-    expect(rows[0]).toMatchObject({ title: 'Strategy call', detail: 'Client wants to settle.', who: 'Owner' })
-    expect(rows[1]).toMatchObject({ title: 'Trust deposit', cents: 100000 })
-    expect(rows[4]).toMatchObject({ date: '2026-09-20', cents: 50000, detail: 'Check · 1042' })
-    expect(rows[4]!.invoiceId).toBe(rows[5]!.invoiceId)
+    expect(rows.map(r => r.kind)).toEqual(['trust', 'expense', 'time', 'payment', 'invoice', 'time', 'time', 'expense', 'time', 'time', 'matter'])
+    expect(rows[0]).toMatchObject({ title: 'Trust deposit', cents: 100000 })
+    expect(rows[3]).toMatchObject({ date: '2026-09-20', cents: 50000, detail: 'Check · 1042' })
+    expect(rows[3]!.invoiceId).toBe(rows[4]!.invoiceId)
     expect(rows.at(-1)).toMatchObject({ title: 'Matter opened', date: '2026-09-01' })
     for (let i = 1; i < rows.length; i++) expect(rows[i - 1]!.date >= rows[i]!.date).toBe(true)
   })

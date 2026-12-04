@@ -13,6 +13,14 @@ const editing = ref(false)
 const { user } = useUserSession()
 const canBills = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
 
+
+// Tasks and notes for this client's matters, read from Notion once the page is up.
+const { data: notion, status: notionStatus } = useFetch(() => `/api/contacts/${route.params.id}/notion`, { lazy: true, server: false })
+const notionMatters = computed(() => (notion.value?.matters ?? []).filter(m => m.state === 'ok'))
+const notionTasks = computed(() => notionMatters.value.reduce((n, m) => n + m.tasks.length, 0))
+const notionProblem = computed(() => notionMatters.value.find(m => m.problem)?.problem ?? null)
+const several = computed(() => notionMatters.value.length > 1)
+
 async function onSaved() {
   editing.value = false
   await refresh()
@@ -130,6 +138,57 @@ async function setArchived(archived: boolean) {
               Not tied to any matters yet.
             </p>
           </UCard>
+
+          <template v-if="notionStatus === 'pending' && data!.matters.some(m => m.role === 'Client')">
+            <p class="text-sm text-muted">
+              Reading Notion…
+            </p>
+          </template>
+          <template v-else-if="notionMatters.length">
+            <UAlert v-if="notionProblem" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="notionProblem" />
+            <UCard>
+              <template #header>
+                <h2 class="font-semibold">
+                  Open tasks
+                  <span v-if="notionTasks" class="ml-1 text-muted font-normal tabular-nums">{{ notionTasks }}</span>
+                </h2>
+              </template>
+              <p v-if="!notionTasks" class="text-sm text-muted">
+                No open tasks.
+              </p>
+              <div v-else class="space-y-4">
+                <template v-for="m in notionMatters" :key="m.matterId">
+                  <div v-if="m.tasks.length">
+                    <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=tasks`" class="text-xs font-medium uppercase tracking-wide text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
+                    <NotionTasks :tasks="m.tasks" />
+                  </div>
+                </template>
+              </div>
+            </UCard>
+
+            <UCard>
+              <template #header>
+                <h2 class="font-semibold">
+                  Notes
+                </h2>
+              </template>
+              <div class="space-y-4">
+                <template v-for="m in notionMatters" :key="m.matterId">
+                  <div v-if="m.pageUrl">
+                    <div class="flex items-center justify-between gap-2">
+                      <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=notes`" class="text-xs font-medium uppercase tracking-wide text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
+                      <span v-else />
+                      <UButton color="neutral" variant="ghost" size="xs" label="Open in Notion" trailing-icon="i-lucide-external-link" :to="m.pageUrl" target="_blank" />
+                    </div>
+                    <NotionNotes :notes="m.notes" compact @all="navigateTo(`/matters/${m.matterId}?tab=notes`)" />
+                  </div>
+                </template>
+                <p v-if="!notionMatters.some(m => m.pageUrl)" class="text-sm text-muted">
+                  None of this client's matters has a Client Hub page yet.
+                </p>
+              </div>
+            </UCard>
+          </template>
 
           <UCard v-if="contact.type === 'company'" :ui="{ body: 'p-0 sm:p-0' }">
             <template #header>
