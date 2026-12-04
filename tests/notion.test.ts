@@ -210,10 +210,13 @@ function standIn() {
         return list([
           { id: 'b0', type: 'paragraph' },
           { id: 'db-notes', type: 'child_database', child_database: { title: 'Notes' } },
+          // The page's "Open tasks" list: a view of the task list, which Notion also reports as a database on the page.
+          { id: 'db-tasks-view', type: 'child_database', child_database: { title: 'Work' } },
           { id: 'aaaa-bbbb', type: 'child_page', child_page: { title: 'Loose page' }, created_time: '2026-10-01T12:00:00.000Z', last_edited_time: '2026-10-02T12:00:00.000Z' }
         ])
       }
       if (path.startsWith('/v1/blocks/page-northwind/children')) return send(404, { message: 'Could not find block' })
+      if (path === '/v1/databases/db-tasks-view') return send(200, { data_sources: [{ id: 'DS-Work', name: 'Work' }] })
       if (path === '/v1/databases/db-notes') return send(200, { data_sources: [{ id: 'ds-halcyon-notes', name: 'Notes' }] })
       if (path === '/v1/data_sources/ds-halcyon-notes/query') {
         return list([
@@ -318,7 +321,9 @@ suite('reading Notion', () => {
   })
 
   it('reads a page\'s notes from its own Notes database, newest first by the day they are about', async () => {
-    const notes = await pageNotes(api(), 'page-halcyon')
+    // The view of the task list on the same page is left out: its rows are tasks, not notes.
+    const notes = await pageNotes(api(), 'page-halcyon', false, [WORK, HUB])
+    expect(notion.calls.some(c => /DS-Work/i.test(c.path) && c.path.endsWith('/query') && c.path !== `/v1/data_sources/${WORK}/query`)).toBe(false)
     expect(notes.map(n => [n.title, n.date, n.type])).toEqual([
       ['Kickoff', '2026-12-03', 'Call'],
       ['Call with founder', '2026-12-01', 'Call'],

@@ -60,7 +60,7 @@ export async function matterNotion(db: Db | Tx, matterIds: string[], opts: { fre
     if (m.notionPageId) {
       view.pageUrl = pages.find(p => p.id === m.notionPageId)?.url || `https://www.notion.so/${m.notionPageId.replace(/-/g, '')}`
       try {
-        view.notes = await pageNotes(api, m.notionPageId, fresh)
+        view.notes = await pageNotes(api, m.notionPageId, fresh, [notion.settings.tasksId, notion.settings.clientHubId])
       }
       catch (e) {
         view.problem ??= say(e)
