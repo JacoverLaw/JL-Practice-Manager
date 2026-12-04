@@ -90,6 +90,8 @@ export interface HubPage {
   url: string
   /** The Clio matter number found in the page's Clio Matter Link, when it has one. */
   clioId: number | null
+  /** The page's Active / Inactive mark, when the Client Hub has that column. */
+  status?: string | null
 }
 
 /** What a matter or client page shows from Notion. */

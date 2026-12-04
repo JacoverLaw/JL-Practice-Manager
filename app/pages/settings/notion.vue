@@ -158,6 +158,30 @@ function applyPaste() {
   pasteResult.value = result
 }
 
+// Active / Inactive on Client Hub pages, following each matter's status in the app.
+interface Mismatch { matterId: string, number: string, title: string, clientName: string, pageId: string, pageTitle: string, now: string | null, want: 'Active' | 'Inactive' }
+const { data: activity, refresh: refreshActivity } = await useFetch<{ column: boolean, checked: number, wrong: Mismatch[] }>('/api/notion/active', { lazy: true, server: false })
+const showWrong = ref(false)
+const matching = ref(false)
+async function matchActive() {
+  matching.value = true
+  try {
+    const res = await $fetch<{ changed: number, failed: string[] }>('/api/notion/active', { method: 'POST' })
+    await refreshActivity()
+    toast.add({
+      title: `Marked ${res.changed} page${res.changed === 1 ? '' : 's'}`,
+      description: res.failed.length ? `Notion refused: ${res.failed.join(', ')}` : undefined,
+      color: res.failed.length ? 'warning' : 'success'
+    })
+  }
+  catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not update Notion', color: 'error' })
+  }
+  finally {
+    matching.value = false
+  }
+}
+
 const saving = ref(false)
 async function save() {
   saving.value = true
@@ -222,6 +246,7 @@ async function reload() {
         <p class="text-muted max-w-3xl text-sm">
           Each matter has one page in the Client Hub and one tag on its tasks, both under the same short name.
           Choosing them here only tells the app where to look. <span class="text-default">Nothing in Notion is created, renamed or deleted.</span>
+          The one thing the app keeps up to date on a page is its Active or Inactive status.
           A matter with no page or tag yet is fine: it gets them the first time it needs a note or a task.
         </p>
 
@@ -302,6 +327,37 @@ async function reload() {
         <p class="text-xs text-muted">
           Grey italics are proposals, not yet accepted. Shaded rows have changes waiting for Save.
         </p>
+
+        <UCard v-if="data.ready && activity?.column" :ui="{ body: 'p-0 sm:p-0' }" class="max-w-3xl shrink-0">
+          <template #header>
+            <div class="flex items-start gap-3">
+              <div class="flex-1">
+                <h2 class="font-semibold">
+                  Active and Inactive in the Client Hub
+                </h2>
+                <p class="text-sm text-muted">
+                  Each page's Status follows its matter: Active while the matter is open, Inactive once it is closed.
+                  New pages and status changes in the app update it on their own.
+                  <template v-if="activity.wrong.length">
+                    {{ activity.wrong.length }} of {{ activity.checked }} pages do not match yet.
+                  </template>
+                  <span v-else class="text-default">All {{ activity.checked }} pages match.</span>
+                </p>
+              </div>
+              <UButton v-if="activity.wrong.length" :label="`Match ${activity.wrong.length} page${activity.wrong.length === 1 ? '' : 's'}`" icon="i-lucide-check-check" :loading="matching" @click="matchActive" />
+            </div>
+          </template>
+          <div v-if="activity.wrong.length" class="px-4 py-2">
+            <UButton color="neutral" variant="link" size="xs" :label="showWrong ? 'Hide the list' : 'Show which pages'" class="px-0" @click="showWrong = !showWrong" />
+          </div>
+          <ul v-if="showWrong && activity.wrong.length" class="divide-y divide-default max-h-72 overflow-y-auto border-t border-default">
+            <li v-for="w in activity.wrong" :key="w.pageId" class="px-4 py-2 flex items-center gap-2 text-sm">
+              <span class="font-mono text-xs text-muted w-8 shrink-0">#{{ w.number }}</span>
+              <span class="flex-1 truncate">{{ w.pageTitle }}</span>
+              <span class="text-muted">{{ w.now || 'blank' }} → <span class="text-highlighted">{{ w.want }}</span></span>
+            </li>
+          </ul>
+        </UCard>
 
         <UCard v-if="spare.length && data.ready" :ui="{ body: 'p-0 sm:p-0' }" class="max-w-3xl shrink-0">
           <template #header>
