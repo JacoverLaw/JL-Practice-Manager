@@ -53,6 +53,9 @@ async function run() {
 }
 
 type Counts = Pick<ImportSummary, 'contacts' | 'matters' | 'time' | 'expenses'> & { invoices?: ImportSummary['invoices'] }
+/** How many matters get an hourly rate from this import. */
+const ratesSet = (s: Pick<ImportSummary, 'matters'>) => (s.matters.rates?.matter ?? 0) + (s.matters.rates?.time ?? 0) + (s.matters.rates?.usual ?? 0)
+
 /** "835 contacts, 157 matters and 2,410 time entries", naming only what there is. */
 function adding(s: Counts) {
   const parts = [
@@ -170,6 +173,17 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
           icon="i-lucide-arrow-right-left"
           :title="`${preview.expenses.fromTime.toLocaleString()} expenses were filed as time by an earlier import. Importing moves them to expenses and removes the mistaken time entries.`"
         />
+
+        <p v-if="ratesSet(preview) || preview.matters.rates?.none" class="text-sm">
+          <template v-if="ratesSet(preview)">
+            Hourly rates for <span class="font-medium">{{ ratesSet(preview).toLocaleString() }} matters</span>:
+            {{ preview.matters.rates!.matter.toLocaleString() }} from the rate set on the matter in Clio,
+            {{ preview.matters.rates!.time.toLocaleString() }} from the matter's latest time entry,
+            {{ preview.matters.rates!.usual.toLocaleString() }} from your usual rate.
+            A rate already set here is not changed.
+          </template>
+          <span v-if="preview.matters.rates?.none" class="text-muted"> {{ preview.matters.rates.none.toLocaleString() }} matters have no rate in Clio; set those on the matter.</span>
+        </p>
 
         <div v-if="preview.invoices.create || preview.invoices.update || preview.invoices.notIssued" class="text-sm space-y-1">
           <p v-if="preview.invoices.create || preview.invoices.update">

@@ -99,7 +99,7 @@ suite('importing from Clio', () => {
   it('previews without saving anything', async () => {
     const plan = await planImport(db, clio)
     expect(plan.summary.contacts).toEqual({ inClio: 4, create: 2, link: 1, update: 0, unchanged: 0, skip: 1 })
-    expect(plan.summary.matters).toEqual({ inClio: 4, create: 2, update: 0, unchanged: 0, skip: 2 })
+    expect(plan.summary.matters).toMatchObject({ inClio: 4, create: 2, update: 0, unchanged: 0, skip: 2 })
     expect(plan.summary.parties.add).toBe(2)
     expect(plan.summary.problems.map(p => p.reason)).toEqual([
       'It has no name.', 'It has no client in Clio.', 'Its client (Someone Hidden) is not among the contacts Clio sent.'

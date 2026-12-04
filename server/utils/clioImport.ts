@@ -43,7 +43,12 @@ export interface ClioMatter {
   updated_at?: string | null
   client?: ClioRef | null
   practice_area?: ClioRef | null
+  /** The rate agreed for this matter, when it differs from each person's usual rate. Dollars. */
+  custom_rate?: { type?: string | null, rates?: { rate?: number | string | null, user?: { id: number } | null }[] | null } | null
 }
+
+/** A person at the firm in Clio, with their usual hourly rate in dollars. */
+export interface ClioUser { id: number, name?: string | null, rate?: number | string | null, enabled?: boolean | null }
 
 export interface ClioRelationship {
   id: number
@@ -126,6 +131,8 @@ export interface ClioData {
   allocations?: ClioAllocation[]
   /** Ids of time and expenses written off in Clio before they were billed. */
   writtenOffIds?: number[]
+  /** Left out when Clio would not send them; rates then come from each matter's own time entries. */
+  users?: ClioUser[]
   /** Things the reader had to work around, shown on the preview. */
   notes: string[]
 }
@@ -180,12 +187,23 @@ export async function readClio(get: Fetcher = clioFetch): Promise<ClioData> {
   if (c.fieldSet >= 2) notes.push('Clio would not say which company each person belongs to, so people are not linked to companies.')
 
   const m = await readAll<ClioMatter>(get, '/matters.json', [
+    `${MATTER_BASE},practice_area{id,name},billing_method,custom_rate{type,rates{rate,user{id}}}`,
     `${MATTER_BASE},practice_area{id,name},billing_method`,
     `${MATTER_BASE},practice_area{id,name}`,
     MATTER_BASE
   ])
-  if (m.fieldSet >= 1) notes.push('Clio would not say how each matter is billed, so every matter comes across as hourly.')
-  if (m.fieldSet >= 2) notes.push('Clio would not send practice areas, so matters come across without one.')
+  if (m.fieldSet >= 1) notes.push('Clio would not send the rate agreed for each matter, so hourly rates come from each matter\'s latest time entry, or your usual rate.')
+  if (m.fieldSet >= 2) notes.push('Clio would not say how each matter is billed, so every matter comes across as hourly.')
+  if (m.fieldSet >= 3) notes.push('Clio would not send practice areas, so matters come across without one.')
+
+  let clioUsers: ClioUser[] | undefined
+  try {
+    clioUsers = (await readAll<ClioUser>(get, '/users.json', ['id,name,rate,enabled', 'id,name,rate'])).rows
+  }
+  catch (e: any) {
+    if (e?.statusCode === 409) throw e
+    notes.push('Clio would not send your usual hourly rate, so a matter with no time entries and no rate of its own comes across without a rate.')
+  }
 
   let relationships: ClioRelationship[] = []
   try {
@@ -276,7 +294,7 @@ export async function readClio(get: Fetcher = clioFetch): Promise<ClioData> {
     }
   }
 
-  return { contacts: c.rows, matters: m.rows, relationships, activities, bills, allocations, writtenOffIds, notes }
+  return { contacts: c.rows, matters: m.rows, relationships, activities, bills, allocations, writtenOffIds, users: clioUsers, notes }
 }
 
 // ── Working out the plan ───────────────────────────────────────────────────
@@ -315,6 +333,13 @@ interface MatterStep {
   statusId: string
   practiceArea: string | null
   billingMode: 'hourly' | 'flat_fee'
+  /** What new time on the matter should be priced at, and where that came from. Only fills a rate that is blank here. */
+  hourlyRateCents: number | null
+  rateFrom: 'matter' | 'time' | 'usual' | null
+  /** The flat fee agreed in Clio, for a flat-fee matter. */
+  flatFeeCents: number | null
+  /** The matter here has no rate yet, so this one will be put on it. */
+  fillsRate: boolean
   openedOn: string
   closedOn: string | null
   clioUpdatedAt: Date | null
@@ -403,7 +428,11 @@ export interface ImportSummary {
   /** Time and expenses written off in Clio before billing; copied, and never offered for billing. */
   writtenOff?: number
   contacts: { inClio: number, create: number, link: number, update: number, unchanged: number, skip: number }
-  matters: { inClio: number, create: number, update: number, unchanged: number, skip: number }
+  matters: {
+    inClio: number, create: number, update: number, unchanged: number, skip: number
+    /** Matters getting an hourly rate this time, by where it came from; `none` have no rate anywhere in Clio. */
+    rates?: { matter: number, time: number, usual: number, none: number }
+  }
   parties: { add: number }
   notes: string[]
   /** Records left out, with the reason. Capped so the screen stays readable. */
@@ -527,8 +556,33 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   }
   if (!statuses.length && data.matters.length) throw createError({ statusCode: 500, statusMessage: 'No matter statuses are set up' })
 
-  const existingMatters = await db.select({ id: matters.id, number: matters.number, clioId: matters.clioId, clioUpdatedAt: matters.clioUpdatedAt }).from(matters)
+  const existingMatters = await db.select({ id: matters.id, number: matters.number, clioId: matters.clioId, clioUpdatedAt: matters.clioUpdatedAt, hourlyRateCents: matters.hourlyRateCents }).from(matters)
   const matterByClioId = new Map(existingMatters.filter(e => e.clioId != null).map(e => [e.clioId!, e]))
+
+  /** Clio sends money in dollars, as a number or as text. */
+  const cents = (v: unknown) => {
+    const n = typeof v === 'string' ? Number(v) : typeof v === 'number' ? v : NaN
+    return Number.isFinite(n) ? Math.round(n * 100) : null
+  }
+  // What each matter's latest hourly time entry was billed at, and the usual rate of whoever keeps most of the time.
+  const lastRate = new Map<number, number>()
+  const lastRateDay = new Map<number, string>()
+  const entriesBy = new Map<number, number>()
+  for (const a of data.activities ?? []) {
+    const type = String(a.type ?? '').toLowerCase()
+    if (type !== '' && !type.startsWith('time')) continue
+    if (a.user?.id) entriesBy.set(a.user.id, (entriesBy.get(a.user.id) ?? 0) + 1)
+    const rate = cents(a.price)
+    const day = asDay(a.date)
+    if (!a.matter?.id || a.flat_rate || !rate || rate <= 0 || !day) continue
+    if (day >= (lastRateDay.get(a.matter.id) ?? '')) {
+      lastRateDay.set(a.matter.id, day)
+      lastRate.set(a.matter.id, rate)
+    }
+  }
+  const withRate = (data.users ?? []).filter(u => (cents(u.rate) ?? 0) > 0 && u.enabled !== false)
+  const busiest = [...entriesBy].sort((x, y) => y[1] - x[1])[0]?.[0]
+  const usualRate = cents(withRate.find(u => u.id === busiest)?.rate) ?? (withRate.length === 1 ? cents(withRate[0]!.rate) : null) ?? null
 
   const matterSteps: MatterStep[] = []
   const knownMatters = new Map<number, MatterStep>()
@@ -543,6 +597,14 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
 
     const status = statusFor(m.status)!
     const clioUpdatedAt = asDate(m.updated_at)
+    const flat = String(m.billing_method ?? '').toLowerCase().startsWith('flat')
+    // The rate: the one agreed for the matter, else what its latest time entry was billed at, else the usual rate.
+    const custom = (m.custom_rate?.rates ?? []).map(r => cents(r.rate)).find(c => c != null && c > 0) ?? null
+    const customIsFlat = /flat/i.test(String(m.custom_rate?.type ?? ''))
+    const fromMatter = customIsFlat ? null : custom
+    const fromTime = lastRate.get(m.id) ?? null
+    const hourlyRateCents = fromMatter ?? fromTime ?? usualRate
+    const rateFrom = fromMatter ? 'matter' as const : fromTime ? 'time' as const : usualRate ? 'usual' as const : null
     const description = clean(m.description)
     const step: MatterStep = {
       clioId: m.id,
@@ -552,7 +614,11 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       title: description ? cut(description.split('\n')[0]!, 200) : cut(clioName, 200),
       statusId: status.id,
       practiceArea: clean(m.practice_area?.name),
-      billingMode: String(m.billing_method ?? '').toLowerCase().startsWith('flat') ? 'flat_fee' : 'hourly',
+      billingMode: flat ? 'flat_fee' : 'hourly',
+      hourlyRateCents,
+      rateFrom,
+      flatFeeCents: customIsFlat || flat ? (customIsFlat ? custom : null) : null,
+      fillsRate: hourlyRateCents != null && (!linked || linked.hourlyRateCents == null),
       openedOn: asDay(m.open_date) ?? asDay(m.created_at) ?? today,
       closedOn: status.isClosed ? asDay(m.close_date) : null,
       clioUpdatedAt
@@ -580,10 +646,6 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   }
 
   // Time and expenses
-  const cents = (v: unknown) => {
-    const n = typeof v === 'string' ? Number(v) : typeof v === 'number' ? v : NaN
-    return Number.isFinite(n) ? Math.round(n * 100) : null
-  }
   const existingTime = new Map((await db.select({ id: timeEntries.id, clioId: timeEntries.clioId, clioUpdatedAt: timeEntries.clioUpdatedAt, invoiceStatus: invoices.status })
     .from(timeEntries).leftJoin(invoices, eq(invoices.id, timeEntries.invoiceId)).where(isNotNull(timeEntries.clioId))).map(e => [e.clioId!, e]))
   const existingExpenses = new Map((await db.select({ id: expenses.id, clioId: expenses.clioId, clioUpdatedAt: expenses.clioUpdatedAt }).from(expenses).where(isNotNull(expenses.clioId))).map(e => [e.clioId!, e]))
@@ -844,7 +906,13 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       create: count(matterSteps, 'create'),
       update: count(matterSteps, 'update'),
       unchanged: count(matterSteps, 'unchanged'),
-      skip: problems.filter(p => p.kind === 'matter').length
+      skip: problems.filter(p => p.kind === 'matter').length,
+      rates: {
+        matter: matterSteps.filter(s => s.fillsRate && s.rateFrom === 'matter').length,
+        time: matterSteps.filter(s => s.fillsRate && s.rateFrom === 'time').length,
+        usual: matterSteps.filter(s => s.fillsRate && s.rateFrom === 'usual').length,
+        none: matterSteps.filter(s => s.hourlyRateCents == null && !matterByClioId.get(s.clioId)?.hourlyRateCents).length
+      }
     },
     parties: { add: parties.length },
     writtenOff: writtenOffCount,
@@ -966,6 +1034,7 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
         const c = carried.get(s.clioId)
         return {
           ...row(s), number: c?.number ?? numberFor.get(s.clioId)!, billingMode: s.billingMode, clioId: s.clioId,
+          hourlyRateCents: s.hourlyRateCents, flatFeeCents: s.flatFeeCents,
           notionName: c?.notionName ?? null, notionPageId: c?.notionPageId ?? null, notionTag: c?.notionTag ?? null
         }
       }))
@@ -976,8 +1045,15 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     if (r.emails.length) await tx.insert(captureRules).values(r.emails.map(email => ({ email, matterId: matterId.get(clioId)! }))).onConflictDoNothing()
   }
   for (const s of plan.matters.filter(s => s.action === 'update')) {
-    // Billing terms are left alone: rates are set here, not copied from Clio.
+    // Billing terms are left alone: a rate set here is never overwritten from Clio.
     await tx.update(matters).set({ ...row(s), updatedAt: now }).where(eq(matters.id, s.existingId!))
+  }
+  // A matter already here with no rate takes Clio's, whether or not anything else about it changed.
+  for (const s of plan.matters.filter(s => s.existingId && s.fillsRate)) {
+    await tx.update(matters).set({ hourlyRateCents: s.hourlyRateCents, updatedAt: now }).where(and(eq(matters.id, s.existingId!), isNull(matters.hourlyRateCents)))
+  }
+  for (const s of plan.matters.filter(s => s.existingId && s.flatFeeCents != null)) {
+    await tx.update(matters).set({ flatFeeCents: s.flatFeeCents, updatedAt: now }).where(and(eq(matters.id, s.existingId!), isNull(matters.flatFeeCents)))
   }
 
   for (const batch of chunks(plan.parties)) {
