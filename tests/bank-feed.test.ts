@@ -7,7 +7,7 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankTransactions, plaidItems, plaidTransactions, users } from '../server/db/schema'
 import { importBankFile, listBankAccounts } from '../server/utils/bank'
-import { PlaidError, applyFeed, exchangePublicToken, feedForBank, linkAccount, listConnections, plaidApi, removeItem, syncItem, type PlaidApi } from '../server/utils/plaid'
+import { PlaidError, applyFeed, dropOtherEnvironment, exchangePublicToken, feedForBank, linkAccount, listConnections, plaidApi, removeItem, syncItem, tokenEnvironment, type PlaidApi } from '../server/utils/plaid'
 import { dayAfter, fromPlaid, pairSameDay, type PlaidTxn } from '../shared/bankFeed'
 
 describe('reading Plaid transactions', () => {
@@ -25,6 +25,11 @@ describe('reading Plaid transactions', () => {
       { date: '2026-11-05', amountCents: -2399 },
       { date: '2026-11-06', amountCents: 100 }
     ], existing)).toEqual(['x', 'y', null, null])
+  })
+  it('tells a Sandbox token from a real one', () => {
+    expect(tokenEnvironment('access-sandbox-1a2b')).toBe('sandbox')
+    expect(tokenEnvironment('access-production-1a2b')).toBe('production')
+    expect(tokenEnvironment('access-development-1a2b')).toBe('other')
   })
   it('works out the day after', () => {
     expect(dayAfter('2026-12-31')).toBe('2027-01-01')
@@ -245,5 +250,32 @@ DEBIT,11/13/2026,"FEDEX 7788",-31.40,DEBIT_CARD,0,,
     const after = await lines()
     expect(after).toHaveLength(before.length + 1)
     expect(after.at(-1)!.description).toBe('CLOUDFLARE')
+  })
+
+  it('when switching to real data, drops the Sandbox connection and its untouched test lines only', async () => {
+    for (const i of await db.select().from(plaidItems)) await removeItem(db, null, i.id)
+    plaid.state.item = 'sandbox-abc'
+    const item = await exchangePublicToken(db, plaid.api, 'public-sandbox-3', 'Chase')
+    expect((await listConnections(db))[0]!.environment).toBe('sandbox')
+    plaid.state.pages.push({ added: [
+      txn('s-1', '2026-11-20', 10, 'SANDBOX TEST ONE'),
+      txn('s-2', '2026-11-21', 20, 'SANDBOX TEST TWO')
+    ] })
+    await syncItem(db, plaid.api, item.id)
+    await linkAccount(db, 'chk', { bankAccountId: checking, startsOn: '2026-11-20' })
+    const two = (await lines()).filter(l => l.description.startsWith('SANDBOX'))
+    expect(two).toHaveLength(2)
+    await db.update(bankTransactions).set({ status: 'ignored' }).where(eq(bankTransactions.id, two[1]!.id))
+    const before = (await lines()).length
+
+    // Connections in the mode being switched to are kept.
+    expect(await dropOtherEnvironment(db, null, 'sandbox')).toEqual({ removed: 0, removedLines: 0, warnings: [] })
+    const r = await dropOtherEnvironment(db, plaid.api, 'production')
+    expect(r).toMatchObject({ removed: 1, removedLines: 1 })
+    expect(r.warnings[0]).toMatch(/1 test line was already entered or matched/)
+    expect(await db.$count(plaidItems)).toBe(0)
+    const after = await lines()
+    expect(after).toHaveLength(before - 1)
+    expect(after.some(l => l.description === 'SANDBOX TEST TWO')).toBe(true)
   })
 })

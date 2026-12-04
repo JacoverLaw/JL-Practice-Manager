@@ -23,7 +23,14 @@ async function saveKeys() {
   busy.value = 'keys'
   error.value = ''
   try {
-    await $fetch('/api/integrations/plaid', { method: 'PUT', body: { environment: form.environment, clientId: form.clientId || undefined, secret: form.secret || undefined } })
+    const r = await $fetch('/api/integrations/plaid', { method: 'PUT', body: { environment: form.environment, clientId: form.clientId || undefined, secret: form.secret || undefined } })
+    if (r.removed) {
+      toast.add({
+        title: `Disconnected ${r.removed} bank${r.removed === 1 ? '' : 's'} from the other mode${r.removedLines ? ` and removed ${r.removedLines} test line${r.removedLines === 1 ? '' : 's'}` : ''}. Connect the bank again.`,
+        description: r.warnings.length ? r.warnings.join(' ') : undefined,
+        color: 'warning'
+      })
+    }
     form.clientId = ''
     form.secret = ''
     editingKeys.value = false
@@ -160,7 +167,7 @@ async function removeConnection(id: string) {
     confirmRemove.value = null
     await refresh()
     await refreshNuxtData('integrations')
-    toast.add({ title: 'Disconnected. Lines already brought in stay on the Bank tab.', description: r.warning ?? undefined, color: r.warning ? 'warning' : 'success' })
+    toast.add({ title: r.removedLines ? `Disconnected and removed ${r.removedLines} test line${r.removedLines === 1 ? '' : 's'}` : 'Disconnected. Lines already brought in stay on the Bank tab.', description: r.warning ?? undefined, color: r.warning ? 'warning' : 'success' })
   }
   finally {
     busy.value = null
@@ -198,7 +205,7 @@ const date = (d: string | null | undefined) => d ? day.format(new Date(`${d}T00:
           </p>
         </div>
         <UBadge v-if="data!.configured && data!.settings.environment === 'sandbox'" color="warning" variant="subtle" label="Sandbox" />
-        <UBadge v-else-if="data!.connections.some(c => c.status !== 'ok')" color="error" variant="subtle" label="Needs attention" />
+        <UBadge v-else-if="data!.connections.some(c => c.status !== 'ok' || c.environment !== data!.settings.environment)" color="error" variant="subtle" label="Needs attention" />
         <UBadge v-else-if="data!.connections.length" color="success" variant="subtle" label="Connected" />
         <UBadge v-else-if="data!.configured" color="warning" variant="subtle" label="No bank yet" />
         <UBadge v-else color="neutral" variant="subtle" label="Not set up" />
@@ -243,7 +250,7 @@ const date = (d: string | null | undefined) => d ? day.format(new Date(`${d}T00:
             <UButton v-if="editingKeys" color="neutral" variant="ghost" label="Cancel" @click="editingKeys = false; error = ''" />
           </div>
           <p v-if="data!.connections.length && form.environment !== data!.settings.environment" class="text-xs text-warning">
-            Banks connected in one mode do not work in the other. Disconnect them first, then connect again in the new mode.
+            Banks connected in {{ data!.settings.environment === 'sandbox' ? 'Sandbox' : 'real-data mode' }} do not work in the other mode, so saving disconnects them. Sandbox test lines not yet dealt with are removed too. Then connect the bank again.
           </p>
         </form>
       </section>
@@ -267,14 +274,18 @@ const date = (d: string | null | undefined) => d ? day.format(new Date(`${d}T00:
           <div class="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-default">
             <UIcon name="i-lucide-landmark" class="text-muted" />
             <span class="font-medium">{{ c.institutionName }}</span>
-            <UBadge v-if="c.status === 'login_required'" color="error" variant="subtle" size="sm" label="Sign in again" />
+            <UBadge v-if="c.environment !== data!.settings.environment" color="error" variant="subtle" size="sm" :label="c.environment === 'sandbox' ? 'Sandbox connection' : 'Made in another mode'" />
+            <UBadge v-else-if="c.status === 'login_required'" color="error" variant="subtle" size="sm" label="Sign in again" />
             <UBadge v-else-if="c.status === 'error'" color="warning" variant="subtle" size="sm" label="Last check failed" />
             <span class="text-xs text-muted flex-1">{{ c.lastSyncedAt ? `Checked ${when.format(new Date(c.lastSyncedAt))}` : 'Waiting for the first transactions from Plaid' }}</span>
-            <UButton v-if="c.status === 'login_required'" size="xs" icon="i-lucide-log-in" label="Reconnect" :loading="busy === c.id" @click="openLink(c.id)" />
+            <UButton v-if="c.status === 'login_required' && c.environment === data!.settings.environment" size="xs" icon="i-lucide-log-in" label="Reconnect" :loading="busy === c.id" @click="openLink(c.id)" />
             <UButton v-if="confirmRemove !== c.id" size="xs" color="error" variant="ghost" label="Disconnect" @click="confirmRemove = c.id" />
             <UButton v-else size="xs" color="error" variant="soft" label="Yes, disconnect" :loading="busy === `rm-${c.id}`" @click="removeConnection(c.id)" />
           </div>
-          <p v-if="c.lastError && c.status !== 'ok'" class="px-4 pt-2 text-xs text-error">
+          <p v-if="c.environment !== data!.settings.environment" class="px-4 pt-2 text-xs text-error">
+            This connection was made in {{ c.environment === 'sandbox' ? 'Sandbox' : 'the other mode' }} and cannot work with {{ data!.settings.environment === 'production' ? 'real bank data' : 'Sandbox' }}. Disconnect it, then press Connect the bank.<template v-if="c.environment === 'sandbox'"> Its test lines not yet dealt with are removed with it.</template>
+          </p>
+          <p v-else-if="c.lastError && c.status !== 'ok'" class="px-4 pt-2 text-xs text-error">
             {{ c.lastError }}
           </p>
           <div class="divide-y divide-default">
