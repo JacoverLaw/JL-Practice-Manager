@@ -9,17 +9,19 @@ type Db = ReturnType<typeof import('./db').createDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 /**
- * Read-only access to the firm's Notion: the Client Hub (notes) and the Work
- * database (tasks). Every call here is a GET or a query; nothing is created,
- * changed or deleted in Notion. Notion is read when a page asks for it and the
- * answer is kept for a couple of minutes; nothing runs in the background.
+ * The firm's Notion: the Client Hub (notes) and the Work database (tasks).
+ * Almost everything here reads. The two exceptions, at the foot of the file,
+ * add a Client Hub page or a task tag for a matter that has none, and run only
+ * when someone asks for it on a matter. Nothing in Notion is ever changed or
+ * deleted. Notion is read when a page asks for it and the answer is kept for a
+ * couple of minutes; nothing runs in the background.
  */
 
 /** Pinned so a change on Notion's side cannot alter what comes back. */
 export const NOTION_VERSION = '2025-09-03'
 
 /** One call to Notion. Tests pass a stand-in. */
-export type NotionApi = <T = any>(method: 'GET' | 'POST', path: string, body?: unknown) => Promise<T>
+export type NotionApi = <T = any>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => Promise<T>
 
 // ── Settings and secret ────────────────────────────────────────────────────
 
@@ -80,6 +82,7 @@ export function notionApi(token: string): NotionApi {
       if (res.status === 429) throw fail(503, 'Notion asked us to slow down. Try again in a minute.')
       if (res.status === 401) throw fail(409, 'Notion did not accept the secret. Check it under Settings, Integrations.')
       const json = await res.json().catch(() => null) as any
+      if (res.status === 403 && method !== 'GET' && !/\/query$|\/search$/.test(path)) throw fail(409, 'Notion did not let the app add that. At notion.so/profile/integrations, open the JL Practice Manager integration and tick Insert content and Update content.')
       if (res.status === 404 || res.status === 403) throw fail(409, 'Notion says that page or database is not shared with the app. In Notion, open it, choose Connections, and add the app.')
       if (!res.ok || !json) throw fail(502, `Notion returned an error: ${String(json?.message ?? `status ${res.status}`).slice(0, 200)}`)
       return json
@@ -268,4 +271,59 @@ export async function pageNotes(api: NotionApi, pageId: string, fresh = false): 
     }
     return notes.sort((a, b) => b.date.localeCompare(a.date) || b.editedAt.localeCompare(a.editedAt))
   })
+}
+
+// ── The only writes: a page or a tag for a matter that has none ────────────
+
+/** The address Clio gives a matter, as the Client Hub's "Clio Matter Link" holds it. */
+export const clioMatterLink = (clioId: number | null | undefined) => clioId ? `https://app.clio.com/nc/#/matters/${clioId}` : null
+
+/**
+ * Adds one page to the Client Hub, from the hub's default template when it has
+ * one, so the page arrives with its own Notes database. Notion fills in the
+ * template a few seconds after the page appears.
+ */
+export async function createHubPage(api: NotionApi, clientHubId: string, input: { title: string, clioLink?: string | null }): Promise<HubPage> {
+  const source = await api('GET', `/v1/data_sources/${clientHubId}`)
+  const props: Props = source?.properties ?? {}
+  const titleName = Object.keys(props).find(k => props[k]?.type === 'title')
+  if (!titleName) throw fail(409, 'The Client Hub has no title column to put the name in.')
+  const linkName = Object.keys(props).find(k => k.toLowerCase() === 'clio matter link' && props[k]?.type === 'url')
+  let template = false
+  try {
+    const list = await api('GET', `/v1/data_sources/${clientHubId}/templates`)
+    template = (list?.templates ?? []).some((t: any) => t?.is_default)
+  }
+  catch {
+    // No list of templates: the page is made plain.
+  }
+  const page = await api('POST', '/v1/pages', {
+    parent: { type: 'data_source_id', data_source_id: clientHubId },
+    properties: {
+      [titleName]: { title: [{ text: { content: input.title } }] },
+      ...(linkName && input.clioLink ? { [linkName]: { url: input.clioLink } } : {})
+    },
+    ...(template ? { template: { type: 'default' } } : {})
+  })
+  clearNotionCache()
+  return { id: String(page.id), title: input.title, url: String(page.url ?? `https://www.notion.so/${String(page.id).replace(/-/g, '')}`), clioId: clioIdFromLink(input.clioLink) }
+}
+
+/**
+ * Makes sure the task list offers a tag, and returns the tag as Notion spells
+ * it. Every tag already there is sent back by its id, since Notion drops any
+ * it is not told to keep.
+ */
+export async function ensureTaskTag(api: NotionApi, tasksId: string, name: string): Promise<{ tag: string, created: boolean }> {
+  const source = await api('GET', `/v1/data_sources/${tasksId}`)
+  const props: Props = source?.properties ?? {}
+  const key = Object.keys(props).find(k => k.toLowerCase() === 'tags' && props[k]?.type === 'multi_select')
+  if (!key) throw fail(409, 'The task list has no Tags column.')
+  const options = (props[key].multi_select?.options ?? []) as { id?: string, name: string }[]
+  const hit = options.find(o => notionKey(o.name) === notionKey(name))
+  if (hit) return { tag: hit.name, created: false }
+  if (options.some(o => !o.id)) throw fail(502, 'Notion did not say which tags exist, so none was added.')
+  await api('PATCH', `/v1/data_sources/${tasksId}`, { properties: { [key]: { multi_select: { options: [...options.map(o => ({ id: o.id })), { name }] } } } })
+  clearNotionCache()
+  return { tag: name, created: true }
 }

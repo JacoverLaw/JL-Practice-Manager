@@ -253,7 +253,7 @@ const showConflict = ref(false)
                   <UButton color="neutral" variant="ghost" size="xs" label="Tasks" trailing-icon="i-lucide-arrow-right" @click="tab = 'tasks'" />
                 </div>
               </template>
-              <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+              <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" @created="reloadNotion" />
               <NotionTasks v-if="notionOk" :tasks="notion!.tasks" compact @all="tab = 'tasks'" />
             </UCard>
 
@@ -266,12 +266,13 @@ const showConflict = ref(false)
                   <UButton v-if="notion?.pageUrl" color="neutral" variant="ghost" size="xs" label="Open in Notion" trailing-icon="i-lucide-external-link" :to="notion.pageUrl" target="_blank" />
                 </div>
               </template>
-              <NotionState v-if="notionLoading || !notionOk" :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+              <NotionState v-if="notionLoading || !notionOk" :notion="notion" :loading="notionLoading" :matter-number="matter.number" @created="reloadNotion" />
               <template v-if="notionOk">
                 <NotionNotes v-if="notion!.pageUrl" :notes="notion!.notes" compact @all="tab = 'notes'" />
-                <p v-else class="text-sm text-muted py-2">
-                  This matter has no Client Hub page yet.
-                </p>
+                <div v-else class="text-sm text-muted py-2 flex flex-wrap items-center gap-3">
+                  <span>This matter has no Client Hub page yet.</span>
+                  <NotionCreate :matter-id="matter.id" label="Add its page" @done="reloadNotion" />
+                </div>
               </template>
             </UCard>
           </div>
@@ -492,16 +493,17 @@ const showConflict = ref(false)
           <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-refresh-cw" label="Refresh" :loading="notionReloading" @click="reloadNotion" />
           <UButton v-if="notion?.pageUrl" color="neutral" variant="outline" size="sm" :icon="tab === 'notes' ? 'i-lucide-plus' : undefined" :label="tab === 'notes' ? 'Write a note in Notion' : 'Open page in Notion'" trailing-icon="i-lucide-external-link" :to="notion.pageUrl" target="_blank" />
         </div>
-        <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+        <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" @created="reloadNotion" />
         <UCard v-if="notionOk">
           <NotionTasks v-if="tab === 'tasks'" :tasks="notion!.tasks" />
           <NotionNotes v-else-if="notion!.pageUrl" :notes="notion!.notes" />
-          <p v-else class="text-sm text-muted">
-            This matter has no Client Hub page yet. It gets one the first time it needs a note.
+          <div v-else class="text-sm text-muted flex flex-wrap items-center gap-3">
+            <span>This matter has no Client Hub page yet.</span>
+            <NotionCreate :matter-id="matter.id" label="Add its page" @done="reloadNotion" />
             <ULink :to="{ path: '/settings/notion', query: { q: matter.number } }" class="text-primary">
               Choose a page
             </ULink>
-          </p>
+          </div>
         </UCard>
       </div>
 
