@@ -38,7 +38,7 @@ const toggle = (k: ActivityKind) => kinds.value = kinds.value.includes(k) ? kind
 const ICON = Object.fromEntries(ACTIVITY_KINDS.map(k => [k.value, k.icon])) as Record<ActivityKind, string>
 const TONE: Record<ActivityKind, string> = {
   time: 'bg-info/10 text-info', expense: 'bg-warning/10 text-warning', invoice: 'bg-primary/10 text-primary', payment: 'bg-success/10 text-success',
-  trust: 'bg-success/10 text-success', email: 'bg-elevated text-muted', note: 'bg-elevated text-muted', matter: 'bg-elevated text-muted'
+  trust: 'bg-success/10 text-success', email: 'bg-elevated text-muted', matter: 'bg-elevated text-muted'
 }
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const days = computed(() => {

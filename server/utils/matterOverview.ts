@@ -155,10 +155,6 @@ export async function matterActivity(db: Db | Tx, matterId: string, opts: { kind
         null, null, el.invoice_id::text, u.name
       from email_log el join invoices inv on inv.id = el.invoice_id left join users u on u.id = el.sent_by where inv.matter_id = ${matterId} and el.status = 'sent'
       union all
-      select 'note', mn.id::text, mn.noted_on::text, mn.created_at,
-        coalesce(nullif(mn.subject, ''), 'Note'), mn.body, null, null, null, u.name
-      from matter_notes mn left join users u on u.id = mn.user_id where mn.matter_id = ${matterId}
-      union all
       select 'matter', m.id::text || '-opened', m.opened_on::text, m.created_at, 'Matter opened', null, null, null, null, null
       from matters m where m.id = ${matterId}
       union all

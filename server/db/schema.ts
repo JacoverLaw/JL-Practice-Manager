@@ -136,6 +136,12 @@ export const matters = pgTable('matters', {
   closedOn: date('closed_on'),
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
+  /** The short name this matter goes by in Notion: its Client Hub page title and its task tag. */
+  notionName: text('notion_name'),
+  /** The Client Hub page holding this matter's notes. */
+  notionPageId: text('notion_page_id'),
+  /** The tag on this matter's tasks today, when it differs from the name. */
+  notionTag: text('notion_tag'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -165,7 +171,10 @@ export const matterContacts = pgTable('matter_contacts', {
 ])
 
 /** The conflict search run when a matter was opened, kept as a permanent record. */
-/** A dated note on a matter's file: a call, a decision, something to remember. */
+/**
+ * Notes once kept in the app. Notes now live in Notion (see notion.ts); this
+ * table is no longer read or written and stays only so nothing is lost.
+ */
 export const matterNotes = pgTable('matter_notes', {
   id: uuid('id').primaryKey().defaultRandom(),
   matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),

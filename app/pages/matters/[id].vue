@@ -19,10 +19,11 @@ const TABS = [
   { label: 'Time and expenses', value: 'time', icon: 'i-lucide-clock' },
   { label: 'Invoices', value: 'invoices', icon: 'i-lucide-file-text' },
   { label: 'Trust', value: 'trust', icon: 'i-lucide-landmark' },
+  { label: 'Tasks', value: 'tasks', icon: 'i-lucide-list-checks' },
   { label: 'Notes', value: 'notes', icon: 'i-lucide-sticky-note' },
   { label: 'Timeline', value: 'timeline', icon: 'i-lucide-history' }
 ]
-type Tab = 'overview' | 'time' | 'invoices' | 'trust' | 'notes' | 'timeline'
+type Tab = 'overview' | 'time' | 'invoices' | 'trust' | 'tasks' | 'notes' | 'timeline'
 const isTab = (v: unknown): v is Tab => TABS.some(t => t.value === v)
 const tab = ref<Tab>(isTab(route.query.tab) ? route.query.tab : route.hash === '#trust' ? 'trust' : 'overview')
 const router = useRouter()
@@ -142,7 +143,12 @@ async function added() {
   panelKey.value++
   await changed()
 }
-const notesRef = ref<{ add: () => void } | null>(null)
+
+// Tasks and notes live in Notion; they are read once the page is up.
+const { notion, loading: notionLoading, reloading: notionReloading, reload: reloadNotion } = useMatterNotion(() => String(route.params.id))
+const notionOk = computed(() => !notionLoading.value && notion.value?.state === 'ok')
+const openNotion = () => { if (notion.value?.pageUrl) window.open(notion.value.pageUrl, '_blank', 'noopener') }
+const readAt = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 
 const startingInvoice = ref(false)
 async function startInvoice() {
@@ -194,7 +200,7 @@ const showConflict = ref(false)
             :items="[[
               { label: 'Time', icon: 'i-lucide-clock', onSelect: () => adding = 'time' },
               { label: 'Expense', icon: 'i-lucide-receipt', onSelect: () => adding = 'expense' },
-              { label: 'Note', icon: 'i-lucide-sticky-note', onSelect: () => notesRef?.add() },
+              { label: 'Note in Notion', icon: 'i-lucide-sticky-note', disabled: !notion?.pageUrl, onSelect: openNotion },
               { label: 'Person', icon: 'i-lucide-user-plus', onSelect: openAddParty }
             ], [
               { label: 'Start timer', icon: 'i-lucide-timer', onSelect: startTimer },
@@ -241,12 +247,32 @@ const showConflict = ref(false)
               <template #header>
                 <div class="flex items-center justify-between gap-3">
                   <h2 class="font-semibold">
-                    Notes
+                    Open tasks
+                    <span v-if="notionOk && notion!.tasks.length" class="ml-1 text-muted font-normal tabular-nums">{{ notion!.tasks.length }}</span>
                   </h2>
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-plus" label="Add" @click="notesRef?.add()" />
+                  <UButton color="neutral" variant="ghost" size="xs" label="Tasks" trailing-icon="i-lucide-arrow-right" @click="tab = 'tasks'" />
                 </div>
               </template>
-              <MatterNotes ref="notesRef" :matter-id="matter.id" compact @changed="changed" @all="tab = 'notes'" />
+              <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+              <NotionTasks v-if="notionOk" :tasks="notion!.tasks" compact @all="tab = 'tasks'" />
+            </UCard>
+
+            <UCard>
+              <template #header>
+                <div class="flex items-center justify-between gap-3">
+                  <h2 class="font-semibold">
+                    Notes
+                  </h2>
+                  <UButton v-if="notion?.pageUrl" color="neutral" variant="ghost" size="xs" label="Open in Notion" trailing-icon="i-lucide-external-link" :to="notion.pageUrl" target="_blank" />
+                </div>
+              </template>
+              <NotionState v-if="notionLoading || !notionOk" :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+              <template v-if="notionOk">
+                <NotionNotes v-if="notion!.pageUrl" :notes="notion!.notes" compact @all="tab = 'notes'" />
+                <p v-else class="text-sm text-muted py-2">
+                  This matter has no Client Hub page yet.
+                </p>
+              </template>
             </UCard>
           </div>
 
@@ -450,7 +476,34 @@ const showConflict = ref(false)
 
       <TrustLedger v-else-if="tab === 'trust'" :matter-id="matter.id" @changed="changed" />
 
-      <MatterNotes v-else-if="tab === 'notes'" :matter-id="matter.id" class="max-w-3xl" @changed="changed" />
+      <div v-else-if="tab === 'tasks' || tab === 'notes'" class="max-w-3xl space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <p class="text-sm text-muted flex-1">
+            <template v-if="notionOk">
+              <template v-if="tab === 'tasks'">
+                Open tasks tagged <span class="text-highlighted font-medium">{{ notion!.tag }}</span> in ASJTasks.
+              </template>
+              <template v-else>
+                Notes on the Client Hub page<span v-if="notion!.notionName"> for <span class="text-highlighted font-medium">{{ notion!.notionName }}</span></span>.
+              </template>
+              Read from Notion at {{ readAt.format(new Date(notion!.readAt)) }}.
+            </template>
+          </p>
+          <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-refresh-cw" label="Refresh" :loading="notionReloading" @click="reloadNotion" />
+          <UButton v-if="notion?.pageUrl" color="neutral" variant="outline" size="sm" :icon="tab === 'notes' ? 'i-lucide-plus' : undefined" :label="tab === 'notes' ? 'Write a note in Notion' : 'Open page in Notion'" trailing-icon="i-lucide-external-link" :to="notion.pageUrl" target="_blank" />
+        </div>
+        <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" />
+        <UCard v-if="notionOk">
+          <NotionTasks v-if="tab === 'tasks'" :tasks="notion!.tasks" />
+          <NotionNotes v-else-if="notion!.pageUrl" :notes="notion!.notes" />
+          <p v-else class="text-sm text-muted">
+            This matter has no Client Hub page yet. It gets one the first time it needs a note.
+            <ULink :to="{ path: '/settings/notion', query: { q: matter.number } }" class="text-primary">
+              Choose a page
+            </ULink>
+          </p>
+        </UCard>
+      </div>
 
       <MatterActivity v-else-if="tab === 'timeline'" :matter-id="matter.id" class="max-w-3xl" />
 

@@ -1,5 +1,5 @@
-import { desc, isNotNull } from 'drizzle-orm'
-import { clioImports, plaidAccounts } from '../../db/schema'
+import { desc, isNotNull, or } from 'drizzle-orm'
+import { clioImports, matters, plaidAccounts } from '../../db/schema'
 import type { IntegrationStatus } from '#shared/integrations'
 
 /** How each integration stands, for the overview list. Never returns keys or tokens. */
@@ -55,6 +55,17 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'google', state: 'attention', label: 'Not connected', detail: 'Client ID saved; connect from the Mini' }
         : { key: 'google', state: 'ok', label: 'Connected', detail: `${google.row?.accountLabel ?? 'Connected'} · read only when you capture time` }
 
+  // Notes and tasks
+  const notion = await loadNotion(db)
+  const linked = notion.token ? await db.$count(matters, or(isNotNull(matters.notionPageId), isNotNull(matters.notionTag), isNotNull(matters.notionName))) : 0
+  const notionStatus: IntegrationStatus = !notion.token
+    ? { key: 'notion', state: 'off', label: 'Not set up', detail: 'Show each matter\'s notes and open tasks from Notion' }
+    : !notionReady(notion)
+        ? { key: 'notion', state: 'attention', label: 'Choose databases', detail: 'Choose the Client Hub and the task list' }
+        : !linked
+            ? { key: 'notion', state: 'attention', label: 'Match matters', detail: 'Connected; no matter is tied to a Notion page or tag yet' }
+            : { key: 'notion', state: 'ok', label: 'Connected', detail: `${notion.accountLabel ?? 'Connected'} · ${linked} matter${linked === 1 ? '' : 's'} tied · read only` }
+
   // Clio
   const { row, secrets } = await loadClio()
   const [lastImport] = await db.select({ at: clioImports.at }).from(clioImports).orderBy(desc(clioImports.at)).limit(1)
@@ -65,5 +76,5 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'clio', state: 'attention', label: 'Not connected', detail: 'Keys saved; connect from the Mini' }
         : { key: 'clio', state: 'ok', label: 'Connected', detail: `${row?.accountLabel ? `Signed in as ${row.accountLabel}` : 'Signed in'}${lastImport ? ` · last copied ${day(lastImport.at)}` : ' · nothing copied yet'}` }
 
-  return [plaidStatus, confidoStatus, billStatus, googleStatus, clioStatus]
+  return [plaidStatus, confidoStatus, billStatus, googleStatus, notionStatus, clioStatus]
 })
