@@ -48,6 +48,7 @@ async function add() {
     const res = await $fetch(`/api/matters/${props.matterId}/notion/create`, { method: 'POST', body: { name: plan.value.name, page: want.page, tag: want.tag } })
     open.value = false
     const parts = [res.page ? 'page added' : null, res.tag ? `tag "${res.tag}" added` : null].filter(Boolean)
+    if (res.viewProblem) toast.add({ title: 'The page was added, but not its open tasks list', description: res.viewProblem, color: 'warning' })
     toast.add({ title: parts.length ? `Notion: ${parts.join(' and ')}` : 'Tied to what was already in Notion', color: 'success' })
     emit('done')
   }
@@ -83,7 +84,7 @@ async function add() {
                 <span v-else>Already tied to the Client Hub page <span class="font-medium text-highlighted">{{ plan.page.title }}</span></span>
               </template>
               <template v-if="plan.page.action === 'create'" #description>
-                Made from the Client Hub's usual template{{ plan.clioLink ? ', with its Clio link filled in' : '' }}.
+                Made from the Client Hub's usual template, with a list of the matter's open tasks.
               </template>
             </UCheckbox>
             <UCheckbox v-model="want.tag">
