@@ -187,14 +187,16 @@ export async function readClio(get: Fetcher = clioFetch): Promise<ClioData> {
   if (c.fieldSet >= 2) notes.push('Clio would not say which company each person belongs to, so people are not linked to companies.')
 
   const m = await readAll<ClioMatter>(get, '/matters.json', [
-    `${MATTER_BASE},practice_area{id,name},billing_method,custom_rate{type,rates{rate,user{id}}}`,
+    // Clio allows fields to be picked one level down only; the rates inside custom_rate come with their usual fields.
+    `${MATTER_BASE},practice_area{id,name},billing_method,custom_rate{type,rates}`,
+    `${MATTER_BASE},practice_area{id,name},billing_method,custom_rate`,
     `${MATTER_BASE},practice_area{id,name},billing_method`,
     `${MATTER_BASE},practice_area{id,name}`,
     MATTER_BASE
   ])
-  if (m.fieldSet >= 1) notes.push('Clio would not send the rate agreed for each matter, so hourly rates come from each matter\'s latest time entry, or your usual rate.')
-  if (m.fieldSet >= 2) notes.push('Clio would not say how each matter is billed, so every matter comes across as hourly.')
-  if (m.fieldSet >= 3) notes.push('Clio would not send practice areas, so matters come across without one.')
+  if (m.fieldSet >= 2) notes.push('Clio would not send the rate agreed for each matter, so hourly rates come from each matter\'s latest time entry, or your usual rate.')
+  if (m.fieldSet >= 3) notes.push('Clio would not say how each matter is billed, so every matter comes across as hourly.')
+  if (m.fieldSet >= 4) notes.push('Clio would not send practice areas, so matters come across without one.')
 
   let clioUsers: ClioUser[] | undefined
   try {
