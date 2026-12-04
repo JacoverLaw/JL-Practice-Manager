@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
-import { bankAccounts, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters, vendorPaymentOrders } from '../db/schema'
+import { bankAccounts, bankTransactions, billLines, billPayments, bills, contacts, expenses, ledgerAccounts, matters, vendorPaymentOrders } from '../db/schema'
 import { clientCostAccount } from '#shared/billing'
-import { splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
+import { expenseBillBlock, splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
 import { PaymentFees, allocateFee, feeDescription, type PayMethod } from '#shared/vendorPayments'
 import { getSetting } from './settings'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
@@ -108,7 +108,15 @@ export async function billForExpense(tx: Tx, expenseId: string, opts: { number: 
   const [expense] = await tx.select().from(expenses).where(eq(expenses.id, expenseId)).for('update').limit(1)
   if (!expense) throw ledgerFail(404, 'Expense not found')
   if (!expense.vendorId) throw ledgerFail(400, 'Choose who the expense is paid to, so the bill has a vendor.')
-  if (await expenseBill(tx, expenseId)) throw ledgerFail(409, 'This expense is already on a bill.')
+  const [fromBank] = await tx.select({ id: bankTransactions.id }).from(bankTransactions).where(eq(bankTransactions.expenseId, expenseId)).limit(1)
+  const onBill = await expenseBill(tx, expenseId)
+  const block = expenseBillBlock({
+    billStatus: onBill ? (onBill.status === 'paid' ? 'paid' : 'open') : null,
+    fromClio: expense.clioId != null,
+    fromBank: !!fromBank,
+    fromBillPayment: !!expense.billPaymentId
+  })
+  if (block) throw ledgerFail(409, block)
   if (opts.dueOn && opts.dueOn < expense.incurredOn) throw ledgerFail(400, 'The due date is before the expense date.')
   const [account] = opts.accountId
     ? await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, opts.accountId)).limit(1)

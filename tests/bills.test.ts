@@ -247,6 +247,18 @@ suite('bills', () => {
     await db.delete(expenses).where(eq(expenses.id, noVendor!.id))
   })
 
+  it('an existing expense already paid, or copied from Clio, cannot become a bill', async () => {
+    const [clio] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 900, description: 'Old cost', kind: 'hard', vendorId: vendor, clioId: 987654321 }).returning()
+    await expect(db.transaction(tx => billForExpense(tx, clio!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/came from Clio/)
+    await db.delete(expenses).where(eq(expenses.id, clio!.id))
+
+    const [paid] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 800, description: 'Courier', kind: 'hard', vendorId: vendor }).returning()
+    const [line] = await db.insert(bankTransactions).values({ bankAccountId: checking, postedOn: '2026-11-18', description: 'COURIER', amountCents: -800, fingerprint: `exp-bill-${paid!.id}`, status: 'posted', expenseId: paid!.id }).returning()
+    await expect(db.transaction(tx => billForExpense(tx, paid!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/already paid/)
+    await db.delete(bankTransactions).where(eq(bankTransactions.id, line!.id))
+    await db.delete(expenses).where(eq(expenses.id, paid!.id))
+  })
+
   it('lists one vendor\'s bill history, and keeps the internal note off the client\'s cost', async () => {
     const all = await listBills(db, { status: 'all' }, '2026-12-01')
     const mine = await listBills(db, { status: 'all', vendorId: landlord }, '2026-12-01')

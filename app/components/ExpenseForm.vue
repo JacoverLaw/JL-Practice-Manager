@@ -3,6 +3,7 @@ import { EXPENSE_CATEGORIES } from '#shared/time'
 import { parseDollars } from '#shared/practice'
 import { canAccess } from '#shared/roles'
 import { clientCostAccount } from '#shared/billing'
+import { expenseBillBlock } from '#shared/bills'
 
 /** Add or edit an expense on a matter. */
 export interface ExpenseRow {
@@ -16,6 +17,10 @@ export interface ExpenseRow {
   billable: boolean
   vendorId: string | null
   billStatus?: 'open' | 'paid' | null
+  invoiceId?: string | null
+  fromClio?: boolean
+  fromBank?: boolean
+  fromBillPayment?: boolean
 }
 
 const props = defineProps<{ expense?: ExpenseRow | null, matterId?: string }>()
@@ -41,7 +46,12 @@ const form = reactive({
 
 // Also enter it as a bill to pay, for a cost the vendor has billed but the firm has not paid yet.
 const { user } = useUserSession()
-const canBill = computed(() => !props.expense && !!user.value?.role && canAccess(user.value.role, 'accounting'))
+const mayBill = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
+// An existing expense can become a bill too, unless its money has already gone out (or it is Clio history).
+const billBlock = computed(() => props.expense
+  ? expenseBillBlock({ billStatus: props.expense.billStatus ?? null, fromClio: !!props.expense.fromClio, fromBank: !!props.expense.fromBank, fromBillPayment: !!props.expense.fromBillPayment })
+  : null)
+const canBill = computed(() => mayBill.value && !billBlock.value)
 const bill = reactive({ on: false, number: '', dueOn: '', accountId: undefined as string | undefined })
 const billAccounts = ref<{ id: string, label: string, systemKey: string | null }[]>([])
 // A hard cost the client will repay is an advance; anything else on a matter is the firm's expense.
@@ -86,8 +96,9 @@ async function save() {
       billable: form.billable,
       vendorId: form.vendorId ?? null
     }
-    if (props.expense) await $fetch(`/api/expenses/${props.expense.id}`, { method: 'PATCH', body })
-    else await $fetch('/api/expenses', { method: 'POST', body: { ...body, bill: bill.on ? { number: bill.number || null, dueOn: bill.dueOn || null, accountId: bill.accountId ?? null } : null } })
+    const asBill = bill.on ? { number: bill.number || null, dueOn: bill.dueOn || null, accountId: bill.accountId ?? null } : null
+    if (props.expense) await $fetch(`/api/expenses/${props.expense.id}`, { method: 'PATCH', body: { ...body, bill: asBill } })
+    else await $fetch('/api/expenses', { method: 'POST', body: { ...body, bill: asBill } })
     emit('saved')
   }
   catch (e: any) {
@@ -146,7 +157,8 @@ async function remove() {
     <USwitch v-model="form.billable" label="Bill this to the client" />
 
     <div v-if="canBill" class="space-y-3">
-      <USwitch v-model="bill.on" label="Also add as a bill to pay" description="For a cost the vendor has billed and the firm has not paid yet. It shows under Accounting, Bills until it is paid." />
+      <USwitch v-model="bill.on" :label="expense ? 'Make this a bill to pay' : 'Also add as a bill to pay'" description="For a cost the vendor has billed and the firm has not paid yet. It shows under Accounting, Bills until it is paid." />
+      <UAlert v-if="bill.on && expense" color="warning" variant="subtle" icon="i-lucide-triangle-alert" title="Only if the firm has not paid it yet" description="If this charge was already paid and categorized on the Bank tab or entered in the books, a bill would count the cost twice. When the payment shows up on the Bank tab, use Record payment on it instead of categorizing it. Voiding the bill later deletes this expense with it." />
       <div v-if="bill.on" class="rounded-md border border-default p-3 space-y-3">
         <div class="grid grid-cols-2 gap-3">
           <UFormField label="Their invoice number" hint="Optional">
@@ -163,6 +175,9 @@ async function remove() {
     </div>
     <p v-else-if="expense?.billStatus" class="text-sm text-muted">
       <UIcon name="i-lucide-file-text" class="align-text-bottom" /> This expense is also a bill to pay, {{ expense.billStatus === 'paid' ? 'now paid' : 'not yet paid' }}. Changing the amount here changes the bill.
+    </p>
+    <p v-else-if="mayBill && billBlock" class="text-sm text-muted">
+      <UIcon name="i-lucide-info" class="align-text-bottom" /> {{ billBlock }}
     </p>
 
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />

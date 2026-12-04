@@ -89,3 +89,28 @@ export function splitBillPayment(lineAmounts: number[], alreadyCents: number, am
     return Math.max(0, to - from)
   })
 }
+
+/** What decides whether an existing expense can still be made a bill to pay. */
+export interface ExpenseBillFacts {
+  /** Where its bill stands, if it is already on one. */
+  billStatus: 'open' | 'paid' | null
+  /** Copied from Clio: history only, never posted to the books. */
+  fromClio: boolean
+  /** Entered from a bank or card line on the Bank tab, so the money has already gone out. */
+  fromBank: boolean
+  /** A fee that came with a vendor payment, so it was paid with that payment. */
+  fromBillPayment: boolean
+}
+
+/**
+ * Why an existing expense cannot become a bill to pay, or null when it can.
+ * The main risk is counting a cost twice: a bill posts its cost when it is
+ * paid, so an expense whose money has already gone out must not get one.
+ */
+export function expenseBillBlock(e: ExpenseBillFacts): string | null {
+  if (e.billStatus) return 'This expense is already on a bill.'
+  if (e.fromClio) return 'This expense came from Clio. It is kept as history and never goes into the books, so it cannot become a bill to pay.'
+  if (e.fromBank) return 'This expense was entered from a bank or card charge, so it is already paid. A bill would count the cost twice.'
+  if (e.fromBillPayment) return 'This fee was paid along with a vendor payment, so there is nothing left to pay.'
+  return null
+}

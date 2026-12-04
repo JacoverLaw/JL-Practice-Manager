@@ -27,7 +27,11 @@ export default defineEventHandler(async (event) => {
     vendorId: expenses.vendorId,
     vendorName: vendor.displayName,
     /** Where its bill to pay stands, when it was also entered as one. */
-    billStatus: sql<'open' | 'paid' | null>`(select b.status from bill_lines bl join bills b on b.id = bl.bill_id where bl.expense_id = ${expenses.id} limit 1)`
+    billStatus: sql<'open' | 'paid' | null>`(select b.status from bill_lines bl join bills b on b.id = bl.bill_id where bl.expense_id = ${expenses.id} limit 1)`,
+    /** What decides whether it can still be made a bill to pay (see expenseBillBlock). */
+    fromClio: sql<boolean>`${expenses.clioId} is not null`,
+    fromBank: sql<boolean>`exists (select 1 from bank_transactions bt where bt.expense_id = ${expenses.id})`,
+    fromBillPayment: sql<boolean>`${expenses.billPaymentId} is not null`
   }).from(expenses)
     .innerJoin(matters, eq(matters.id, expenses.matterId))
     .innerJoin(contacts, eq(contacts.id, matters.clientId))
