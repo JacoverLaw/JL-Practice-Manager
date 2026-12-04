@@ -2,8 +2,9 @@ import { z } from 'zod'
 
 /**
  * Notion holds the firm's notes (the Client Hub database, one page per matter)
- * and tasks (the Work database, kept in step with ASJTasks). The app only
- * reads from Notion here; nothing in this file or its callers writes to it.
+ * and tasks (the Work database, kept in step with ASJTasks). The app reads
+ * from Notion; the one thing it adds there, when asked, is a page or a tag for
+ * a matter that has none.
  */
 
 /** Which Notion databases to read. */
@@ -37,6 +38,24 @@ export const NotionLink = z.object({
 })
 export type NotionLink = z.infer<typeof NotionLink>
 export const NotionLinksSave = z.object({ links: z.array(NotionLink).min(1).max(2000) })
+
+/** A request to give a matter its Client Hub page, its task tag, or both. */
+export const NotionCreate = z.object({
+  /** The name to go by; left out to use the matter's saved or proposed name. */
+  name: z.string().trim().min(1).max(200).optional(),
+  page: z.boolean().default(true),
+  tag: z.boolean().default(true)
+})
+export type NotionCreate = z.infer<typeof NotionCreate>
+
+/** What that request would do. keep: already tied · link: one of that name exists and would be used · create: a new one would be added. */
+export interface NotionCreatePlan {
+  matterId: string
+  name: string
+  clioLink: string | null
+  page: { action: 'keep' | 'link' | 'create', title: string, id: string | null, problem: string | null }
+  tag: { action: 'keep' | 'create', name: string }
+}
 
 export interface NotionTask {
   id: string

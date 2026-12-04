@@ -6,7 +6,8 @@ import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { contacts, matterStatuses, matters } from '../server/db/schema'
-import { clearNotionCache, guessSources, hubPages, listSources, loadNotion, notionApi, notionReady, notionWorkspace, openTasks, pageNotes, saveNotion, forgetNotion, taskTags, tasksTagged, NOTION_VERSION } from '../server/utils/notion'
+import { planMatterNotion, createMatterNotion } from '../server/utils/notionCreate'
+import { clearNotionCache, clioMatterLink, createHubPage, ensureTaskTag, guessSources, hubPages, listSources, loadNotion, notionApi, notionReady, notionWorkspace, openTasks, pageNotes, saveNotion, forgetNotion, taskTags, tasksTagged, NOTION_VERSION } from '../server/utils/notion'
 import { matterNotion } from '../server/utils/notionView'
 import { NotionLinksSave, NotionSave, clioIdFromLink, dueState, looseKey, notionKey, parseNamesPaste, sortTasks, suggestLinks, type HubPage, type LinkMatter } from '../shared/notion'
 
@@ -149,8 +150,9 @@ const note = (id: string, name: string, created: string, over: Record<string, un
 
 function standIn() {
   const calls: { method: string, path: string, body: any, headers: Record<string, unknown> }[] = []
-  const state = { failTasks: false, throttle: 0 }
-  const hub = [
+  const state = { failTasks: false, throttle: 0, readOnly: false, template: true }
+  const workTags = [{ id: 'opt-1', name: 'Halcyon Robotics' }, { id: 'opt-2', name: 'Northwind General' }, { id: 'opt-3', name: 'Admin' }]
+  const hub: any[] = [
     { object: 'page', id: 'page-halcyon', url: 'https://www.notion.so/halcyon', properties: { 'Client Name': { type: 'title', title: rich('Halcyon Robotics') }, 'Clio Matter Link': { type: 'url', url: 'https://app.clio.com/nc/#/matters/9001' } } },
     { object: 'page', id: 'page-northwind', url: 'https://www.notion.so/northwind', properties: { 'Client Name': { type: 'title', title: rich('Northwind General') }, 'Clio Matter Link': { type: 'url', url: null } } },
     { object: 'page', id: 'page-gone', url: 'https://www.notion.so/gone', in_trash: true, properties: { 'Client Name': { type: 'title', title: rich('Deleted') } } }
@@ -188,7 +190,21 @@ function standIn() {
       // The Client Hub comes back in two pages, to prove paging is followed.
       if (path === `/v1/data_sources/${HUB}/query`) return body.start_cursor ? list(hub.slice(1)) : list(hub.slice(0, 1), 'next')
       if (path === `/v1/data_sources/${WORK}/query`) return state.failTasks ? send(500, { message: 'boom' }) : list(tasks)
-      if (path === `/v1/data_sources/${WORK}`) return send(200, { properties: { Tags: { type: 'multi_select', multi_select: { options: [{ name: 'Halcyon Robotics' }, { name: 'Northwind General' }, { name: 'Admin' }] } } } })
+      if (path === `/v1/data_sources/${WORK}` && req.method === 'PATCH') {
+        if (state.readOnly) return send(403, { message: 'Insufficient permissions for this endpoint.' })
+        // Like Notion: the list sent replaces the list held, so a tag left out is lost.
+        workTags.splice(0, workTags.length, ...body.properties.Tags.multi_select.options.map((o: any, i: number) => o.id ? workTags.find(t => t.id === o.id)! : { id: `opt-new-${i}`, name: o.name }))
+        return send(200, {})
+      }
+      if (path === `/v1/data_sources/${WORK}`) return send(200, { properties: { Tags: { type: 'multi_select', multi_select: { options: workTags } } } })
+      if (path === `/v1/data_sources/${HUB}`) return send(200, { properties: { 'Client Name': { type: 'title', title: {} }, 'Clio Matter Link': { type: 'url', url: {} } } })
+      if (path === `/v1/data_sources/${HUB}/templates`) return send(200, { templates: state.template ? [{ id: 'tpl', name: 'Client', is_default: true }] : [] })
+      if (path === '/v1/pages' && req.method === 'POST') {
+        if (state.readOnly) return send(403, { message: 'Insufficient permissions for this endpoint.' })
+        const id = `page-new-${hub.length}`
+        hub.push({ object: 'page', id, url: `https://www.notion.so/${id}`, properties: { 'Client Name': { type: 'title', title: rich(body.properties['Client Name'].title[0].text.content) }, 'Clio Matter Link': { type: 'url', url: body.properties['Clio Matter Link']?.url ?? null } } })
+        return send(200, { object: 'page', id, url: `https://www.notion.so/${id}` })
+      }
       if (path.startsWith('/v1/blocks/page-halcyon/children')) {
         return list([
           { id: 'b0', type: 'paragraph' },
@@ -209,7 +225,7 @@ function standIn() {
       send(404, { message: `no stand-in for ${path}` })
     })
   })
-  return { server, calls, state }
+  return { server, calls, state, workTags }
 }
 
 const url = process.env.TEST_DATABASE_URL
@@ -356,6 +372,89 @@ suite('reading Notion', () => {
   it('never sends Notion anything but reads', async () => {
     const writes = notion.calls.filter(c => c.method !== 'GET' && !/\/query$|^\/v1\/search$/.test(c.path))
     expect(writes).toEqual([])
+  })
+
+  // ── Adding a page and a tag for a matter that has none ────────────────────
+
+  const writes = () => notion.calls.filter(c => c.method !== 'GET' && !/\/query$|^\/v1\/search$/.test(c.path))
+
+  it('says what adding a matter to Notion would do, without doing it', async () => {
+    const plan = await planMatterNotion(db, bare)
+    // The client has other matters and this is not its general one, so it goes by "Client - Matter".
+    expect(plan).toMatchObject({
+      name: 'Halcyon Robotics, Inc. - Nothing yet', clioLink: null,
+      page: { action: 'create', title: 'Halcyon Robotics, Inc. - Nothing yet', problem: null },
+      tag: { action: 'create', name: 'Halcyon Robotics, Inc. - Nothing yet' }
+    })
+    expect(writes()).toEqual([])
+    // A name another matter's page already goes by is refused before anything is sent.
+    const taken = await planMatterNotion(db, bare, { name: 'halcyon robotics' })
+    expect(taken.page.problem).toMatch(/already belongs to matter #36/)
+    expect(taken.tag).toEqual({ action: 'keep', name: 'Halcyon Robotics' })
+    await expect(createMatterNotion(db, { matterId: bare, name: 'halcyon robotics', page: true, tag: true })).rejects.toMatchObject({ statusCode: 400 })
+    expect(writes()).toEqual([])
+  })
+
+  it('explains what to tick when the integration may only read', async () => {
+    notion.state.readOnly = true
+    await expect(createMatterNotion(db, { matterId: bare, name: 'Halcyon - Kids', page: true, tag: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/Insert content/) })
+    notion.state.readOnly = false
+    const [row] = await db.select().from(matters).where(eq(matters.id, bare))
+    expect(row).toMatchObject({ notionName: null, notionPageId: null, notionTag: null })
+  })
+
+  it('adds the page from the template and the tag, keeping every tag already there', async () => {
+    await db.update(matters).set({ clioId: 4242 }).where(eq(matters.id, bare))
+    const done = await createMatterNotion(db, { matterId: bare, name: 'Halcyon - Kids', page: true, tag: true })
+    expect(done.made).toMatchObject({ page: true, tag: true })
+    const [post] = writes().filter(c => c.path === '/v1/pages').slice(-1)
+    expect(post!.body).toEqual({
+      parent: { type: 'data_source_id', data_source_id: HUB },
+      properties: { 'Client Name': { title: [{ text: { content: 'Halcyon - Kids' } }] }, 'Clio Matter Link': { url: clioMatterLink(4242) } },
+      template: { type: 'default' }
+    })
+    const [patch] = writes().filter(c => c.method === 'PATCH').slice(-1)
+    expect(patch!.body.properties.Tags.multi_select.options).toEqual([{ id: 'opt-1' }, { id: 'opt-2' }, { id: 'opt-3' }, { name: 'Halcyon - Kids' }])
+    expect(notion.workTags.map(t => t.name)).toEqual(['Halcyon Robotics', 'Northwind General', 'Admin', 'Halcyon - Kids'])
+    const [row] = await db.select().from(matters).where(eq(matters.id, bare))
+    // The tag is the same as the name, so it is not kept apart.
+    expect(row).toMatchObject({ notionName: 'Halcyon - Kids', notionPageId: done.after.notionPageId, notionTag: null })
+    const [view] = await matterNotion(db, [bare])
+    expect(view).toMatchObject({ state: 'ok', tag: 'Halcyon - Kids', pageUrl: `https://www.notion.so/${row!.notionPageId}` })
+  })
+
+  it('adds nothing the second time', async () => {
+    const before = writes().length
+    const plan = await planMatterNotion(db, bare)
+    expect(plan).toMatchObject({ page: { action: 'keep' }, tag: { action: 'keep', name: 'Halcyon - Kids' } })
+    const done = await createMatterNotion(db, { matterId: bare, page: true, tag: true })
+    expect(done.made).toMatchObject({ page: false, tag: false })
+    expect(writes()).toHaveLength(before)
+  })
+
+  it('uses a page or tag of that name already in Notion instead of making another', async () => {
+    const [extra] = await db.insert(matters).values({ clientId: (await db.select().from(matters).where(eq(matters.id, bare)))[0]!.clientId, statusId: (await db.select().from(matterStatuses).limit(1))[0]!.id, openedOn: '2026-09-04', number: '100', title: 'Admin' }).returning()
+    await createHubPage(api(), HUB, { title: 'Spare Page' })
+    const before = writes().length
+    const plan = await planMatterNotion(db, extra!.id, { name: 'spare page' })
+    expect(plan.page).toMatchObject({ action: 'link', title: 'Spare Page' })
+    const done = await createMatterNotion(db, { matterId: extra!.id, name: 'spare page', page: true, tag: false })
+    expect(done.made).toMatchObject({ page: false, tag: false })
+    expect(writes()).toHaveLength(before)
+    expect((await ensureTaskTag(api(), WORK, 'ADMIN'))).toEqual({ tag: 'Admin', created: false })
+    expect(writes()).toHaveLength(before)
+  })
+
+  it('makes a plain page when the Client Hub has no usual template', async () => {
+    notion.state.template = false
+    await createHubPage(api(), HUB, { title: 'Plain' })
+    notion.state.template = true
+    expect(writes().slice(-1)[0]!.body.template).toBeUndefined()
+  })
+
+  it('only ever adds: no page is changed and nothing is deleted', async () => {
+    expect(writes().every(c => (c.method === 'POST' && c.path === '/v1/pages') || (c.method === 'PATCH' && c.path === `/v1/data_sources/${WORK}`))).toBe(true)
+    expect(notion.calls.some(c => c.method === 'DELETE')).toBe(false)
   })
 
   it('forgets the secret but keeps the links on matters', async () => {

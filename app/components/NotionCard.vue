@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Notion: read-only access to the Client Hub (notes) and the task list. */
+/** Notion: the Client Hub (notes) and the task list. Read, plus adding a page or tag for a matter when asked. */
 const toast = useToast()
 const { data, refresh } = await useFetch('/api/integrations/notion')
 
@@ -75,7 +75,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             Notion notes and tasks
           </h2>
           <p class="text-sm text-muted">
-            Each matter shows the notes on its Client Hub page and its open tasks. The app only reads from Notion; it changes nothing there.
+            Each matter shows the notes on its Client Hub page and its open tasks. The app reads from Notion. The one thing it can add there, when you press the button on a matter, is that matter's page and tag.
           </p>
         </div>
         <UBadge v-if="data!.ready" color="success" variant="subtle" label="Connected" />
@@ -91,7 +91,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             At <a href="https://www.notion.so/profile/integrations" target="_blank" rel="noopener" class="text-primary hover:underline">notion.so/profile/integrations</a>,
             create a new <span class="text-default">internal</span> integration named "JL Practice Manager" in your workspace.
           </li>
-          <li>Under Capabilities, leave only <span class="text-default">Read content</span> ticked for now. That makes it impossible for the app to change anything.</li>
+          <li>Under Capabilities, tick <span class="text-default">Read content</span>. To let the app add a page and tag for a new matter, also tick <span class="text-default">Insert content</span> and <span class="text-default">Update content</span>; without them the app can only read.</li>
           <li>
             Under Access, give it the <span class="text-default">Client Hub</span> and <span class="text-default">ASJTasks</span> pages.
             (Or, in Notion, open each one, choose the ··· menu, Connections, and add the integration.)
