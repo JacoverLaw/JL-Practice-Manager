@@ -183,6 +183,21 @@ async function savePay() {
   const ok = await act(() => $fetch(`${base.value}/payments`, { method: 'POST', body: { receivedOn: payForm.receivedOn, amountCents, method: payForm.method, reference: payForm.reference || null } }), 'Payment recorded')
   if (ok) paying.value = false
 }
+// Write-offs
+const writingOff = ref(false)
+const writeOff = reactive({ amount: '', reason: '' })
+function openWriteOff() {
+  writeOff.amount = (balance.value / 100).toFixed(2)
+  writeOff.reason = ''
+  writingOff.value = true
+}
+async function doWriteOff() {
+  const amountCents = parseDollars(writeOff.amount)
+  if (!amountCents || amountCents <= 0) return toast.add({ title: 'Enter the amount to write off, like 150.00', color: 'error' })
+  if (await act(() => $fetch(`${base.value}/write-offs`, { method: 'POST', body: { amountCents, reason: writeOff.reason } }), 'Written off')) writingOff.value = false
+}
+const removeWriteOff = (id: string) => act(() => $fetch(`${base.value}/write-offs/${id}`, { method: 'DELETE' }), 'Write-off removed')
+
 const removePayment = (id: string) => act(() => $fetch(`/api/payments/${id}`, { method: 'DELETE' }), 'Payment removed')
 
 // Paying online (Confido)
@@ -227,6 +242,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           </template>
           <template v-else>
             <UButton v-if="inv.status !== 'void' && inv.paidCents === 0" color="neutral" variant="ghost" label="Void" @click="voiding = true; voidReason = ''" />
+            <UButton v-if="inv.status === 'issued' && balance > 0" color="neutral" variant="ghost" label="Write off" @click="openWriteOff" />
             <UButton color="neutral" variant="outline" icon="i-lucide-file-text" label="PDF" :to="`/api/invoices/${inv.id}/pdf`" target="_blank" external />
             <UDropdownMenu v-if="inv.status !== 'void'" :items="emailMenu">
               <UButton color="neutral" variant="outline" icon="i-lucide-mail" label="Email" trailing-icon="i-lucide-chevron-down" />
@@ -323,10 +339,18 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                 <div class="flex justify-between font-semibold text-highlighted border-t border-default pt-1">
                   <dt>Total</dt>
                   <dd class="tabular-nums">
-                    {{ formatCents(inv.totalCents) }}
+                    {{ formatCents(inv.totalCents + inv.creditedCents) }}
                   </dd>
                 </div>
                 <template v-if="!isDraft && inv.status !== 'void'">
+                  <div v-if="inv.creditedCents" class="flex justify-between">
+                    <dt class="text-muted">
+                      Written off or credited
+                    </dt>
+                    <dd class="tabular-nums">
+                      −{{ formatCents(inv.creditedCents) }}
+                    </dd>
+                  </div>
                   <div class="flex justify-between">
                     <dt class="text-muted">
                       Paid
@@ -397,14 +421,23 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             <ul v-if="data!.payments.length" class="divide-y divide-default text-sm">
               <li v-for="p in data!.payments" :key="p.id" class="flex items-center gap-3 px-4 py-2.5">
                 <span class="w-28 text-muted">{{ date(p.receivedOn) }}</span>
-                <span class="flex-1">{{ methodLabel(p.method) }}<span v-if="p.onlineTransactionId" class="text-muted"> · paid online</span><span v-else-if="p.reference" class="text-muted"> · {{ p.reference }}</span></span>
+                <span class="flex-1">{{ p.fromClio && p.notes ? p.notes : methodLabel(p.method) }}<span v-if="p.onlineTransactionId" class="text-muted"> · paid online</span><span v-else-if="p.reference" class="text-muted"> · {{ p.reference }}</span></span>
                 <span class="tabular-nums font-medium">{{ formatCents(p.amountCents) }}</span>
                 <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" aria-label="Remove payment" @click="removePayment(p.id)" />
               </li>
             </ul>
-            <p v-else class="px-4 py-6 text-muted text-sm">
+            <p v-else-if="!data!.credits.length" class="px-4 py-6 text-muted text-sm">
               No payments recorded yet.
             </p>
+            <ul v-if="data!.credits.length" class="divide-y divide-default border-t border-default text-sm">
+              <li v-for="c in data!.credits" :key="c.id" class="flex items-center gap-3 px-4 py-2.5">
+                <span class="w-28 text-muted">{{ date(c.creditedOn) }}</span>
+                <span class="flex-1">{{ c.clioId ? 'Credit in Clio' : 'Written off' }}<span v-if="c.reason" class="text-muted"> · {{ c.reason }}</span></span>
+                <span class="tabular-nums font-medium">−{{ formatCents(c.amountCents) }}</span>
+                <UButton v-if="!c.clioId" icon="i-lucide-x" color="neutral" variant="ghost" size="xs" aria-label="Remove write-off" @click="removeWriteOff(c.id)" />
+                <span v-else class="w-6" />
+              </li>
+            </ul>
           </UCard>
 
           <UCard v-if="!isDraft" :ui="{ body: 'p-0 sm:p-0' }">
@@ -603,6 +636,23 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           <p v-if="reading?.attachment" class="mt-4 flex items-center gap-1.5 text-sm text-muted">
             <UIcon name="i-lucide-paperclip" class="size-4" /> {{ reading.attachment }}
           </p>
+        </template>
+      </UModal>
+
+      <UModal v-model:open="writingOff" title="Write off" description="Takes this amount off what the client owes, without money coming in. Nothing is entered in the books. Writing off the whole balance settles the invoice.">
+        <template #body>
+          <form class="space-y-4" @submit.prevent="doWriteOff">
+            <UFormField label="Amount" :hint="`Balance due ${formatCents(balance)}`">
+              <UInput v-model="writeOff.amount" inputmode="decimal" class="w-full" autofocus />
+            </UFormField>
+            <UFormField label="Reason" hint="Kept with the invoice; the client does not see it">
+              <UInput v-model="writeOff.reason" class="w-full" placeholder="Courtesy reduction" />
+            </UFormField>
+            <div class="flex justify-end gap-2">
+              <UButton color="neutral" variant="ghost" label="Cancel" @click="writingOff = false" />
+              <UButton type="submit" label="Write off" :loading="busy" :disabled="!writeOff.reason.trim()" />
+            </div>
+          </form>
         </template>
       </UModal>
 
