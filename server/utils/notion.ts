@@ -275,20 +275,16 @@ export async function pageNotes(api: NotionApi, pageId: string, fresh = false): 
 
 // ── The only writes: a page or a tag for a matter that has none ────────────
 
-/** The address Clio gives a matter, as the Client Hub's "Clio Matter Link" holds it. */
-export const clioMatterLink = (clioId: number | null | undefined) => clioId ? `https://app.clio.com/nc/#/matters/${clioId}` : null
-
 /**
  * Adds one page to the Client Hub, from the hub's default template when it has
  * one, so the page arrives with its own Notes database. Notion fills in the
  * template a few seconds after the page appears.
  */
-export async function createHubPage(api: NotionApi, clientHubId: string, input: { title: string, clioLink?: string | null }): Promise<HubPage> {
+export async function createHubPage(api: NotionApi, clientHubId: string, input: { title: string }): Promise<HubPage> {
   const source = await api('GET', `/v1/data_sources/${clientHubId}`)
   const props: Props = source?.properties ?? {}
   const titleName = Object.keys(props).find(k => props[k]?.type === 'title')
   if (!titleName) throw fail(409, 'The Client Hub has no title column to put the name in.')
-  const linkName = Object.keys(props).find(k => k.toLowerCase() === 'clio matter link' && props[k]?.type === 'url')
   let template = false
   try {
     const list = await api('GET', `/v1/data_sources/${clientHubId}/templates`)
@@ -299,14 +295,11 @@ export async function createHubPage(api: NotionApi, clientHubId: string, input: 
   }
   const page = await api('POST', '/v1/pages', {
     parent: { type: 'data_source_id', data_source_id: clientHubId },
-    properties: {
-      [titleName]: { title: [{ text: { content: input.title } }] },
-      ...(linkName && input.clioLink ? { [linkName]: { url: input.clioLink } } : {})
-    },
+    properties: { [titleName]: { title: [{ text: { content: input.title } }] } },
     ...(template ? { template: { type: 'default' } } : {})
   })
   clearNotionCache()
-  return { id: String(page.id), title: input.title, url: String(page.url ?? `https://www.notion.so/${String(page.id).replace(/-/g, '')}`), clioId: clioIdFromLink(input.clioLink) }
+  return { id: String(page.id), title: input.title, url: String(page.url ?? `https://www.notion.so/${String(page.id).replace(/-/g, '')}`), clioId: null }
 }
 
 /**
@@ -326,4 +319,28 @@ export async function ensureTaskTag(api: NotionApi, tasksId: string, name: strin
   await api('PATCH', `/v1/data_sources/${tasksId}`, { properties: { [key]: { multi_select: { options: [...options.map(o => ({ id: o.id })), { name }] } } } })
   clearNotionCache()
   return { tag: name, created: true }
+}
+
+/**
+ * Puts an "Open tasks" list on a Client Hub page: a live view of the task
+ * list showing the unfinished tasks that carry the matter's tag, soonest
+ * first. It is a view, not a copy, so Notion keeps it current.
+ */
+export async function addTasksView(api: NotionApi, pageId: string, tasksId: string, tag: string): Promise<void> {
+  const source = await api('GET', `/v1/data_sources/${tasksId}`)
+  const props: Props = source?.properties ?? {}
+  const named = (name: string) => Object.keys(props).find(k => k.toLowerCase() === name)
+  const [tags, done, due, priority] = [named('tags'), named('done'), named('due'), named('priority')]
+  const title = Object.keys(props).find(k => props[k]?.type === 'title')
+  if (!tags) throw fail(409, 'The task list has no Tags column.')
+  const shown = [title, due, priority].filter((k): k is string => !!k && !!props[k]?.id)
+  await api('POST', '/v1/views', {
+    create_database: { parent: { type: 'page_id', page_id: pageId }, show_data_source_title: false },
+    data_source_id: tasksId,
+    name: 'Open tasks',
+    type: 'table',
+    filter: { and: [{ property: tags, multi_select: { contains: tag } }, ...(done ? [{ property: done, checkbox: { equals: false } }] : [])] },
+    ...(due ? { sorts: [{ property: due, direction: 'ascending' }] } : {}),
+    ...(shown.length ? { configuration: { type: 'table', properties: Object.keys(props).filter(k => props[k]?.id).map(k => ({ property_id: props[k].id, visible: shown.includes(k) })) } } : {})
+  })
 }

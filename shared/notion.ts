@@ -52,7 +52,6 @@ export type NotionCreate = z.infer<typeof NotionCreate>
 export interface NotionCreatePlan {
   matterId: string
   name: string
-  clioLink: string | null
   page: { action: 'keep' | 'link' | 'create', title: string, id: string | null, problem: string | null }
   tag: { action: 'keep' | 'create', name: string }
 }

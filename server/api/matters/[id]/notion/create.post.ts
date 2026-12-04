@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
   const done = await createMatterNotion(useDb(), { ...body, matterId: id })
   await audit(event, {
     action: 'matter.notion_created', entity: 'matter', entityId: id,
-    before: done.before, after: { ...done.after, pageCreated: done.made.page, tagCreated: done.made.tag }
+    before: done.before, after: { ...done.after, pageCreated: done.made.page, tagCreated: done.made.tag, tasksViewAdded: done.made.tasksView }
   })
   return { ok: true, ...done.made, name: done.plan.name, tag: done.after.notionTag ?? done.plan.name }
 })

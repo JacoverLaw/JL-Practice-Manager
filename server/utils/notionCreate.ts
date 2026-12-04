@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm'
 import { contacts, matters } from '../db/schema'
 import { notionKey, suggestLinks, type NotionCreate, type NotionCreatePlan } from '#shared/notion'
-import { clioMatterLink, createHubPage, ensureTaskTag, hubPages, loadNotion, notionApi, notionReady, taskTags, type NotionApi } from './notion'
+import { addTasksView, createHubPage, ensureTaskTag, hubPages, loadNotion, notionApi, notionReady, taskTags, type NotionApi } from './notion'
 import { ledgerFail as fail } from './ledger'
 
 type Db = ReturnType<typeof import('./db').createDb>
@@ -34,7 +34,7 @@ export async function planMatterNotion(db: Db | Tx, matterId: string, opts: { na
   const tagNow = m.notionTag ?? m.notionName
   const tagHit = tags.find(t => notionKey(t) === notionKey(tagNow ?? name)) ?? null
   const plan: NotionCreatePlan = {
-    matterId: m.id, name, clioLink: clioMatterLink(m.clioId),
+    matterId: m.id, name,
     page: { action: 'create', title: name, id: null, problem: null },
     tag: tagHit ? { action: 'keep', name: tagHit } : { action: 'create', name: tagNow ?? name }
   }
@@ -65,10 +65,10 @@ export async function createMatterNotion(db: Db, input: NotionCreate & { matterI
   const [before] = await db.select({ notionName: matters.notionName, notionPageId: matters.notionPageId, notionTag: matters.notionTag }).from(matters).where(eq(matters.id, input.matterId))
 
   const after = { notionName: plan.name, notionPageId: before!.notionPageId, notionTag: before!.notionTag }
-  const made = { page: false, tag: false, pageUrl: null as string | null }
+  const made = { page: false, tag: false, tasksView: false, pageUrl: null as string | null, viewProblem: null as string | null }
   if (input.page && plan.page.action === 'link') after.notionPageId = plan.page.id
   if (input.page && plan.page.action === 'create') {
-    const page = await createHubPage(api!, notion.settings.clientHubId!, { title: plan.name, clioLink: plan.clioLink })
+    const page = await createHubPage(api!, notion.settings.clientHubId!, { title: plan.name })
     after.notionPageId = page.id
     made.page = true
     made.pageUrl = page.url
@@ -82,5 +82,15 @@ export async function createMatterNotion(db: Db, input: NotionCreate & { matterI
     after.notionTag = notionKey(tag) === notionKey(plan.name) ? null : tag
   }
   await db.update(matters).set({ ...after, updatedAt: new Date() }).where(eq(matters.id, input.matterId))
+  if (made.page && after.notionPageId) {
+    // The page's list of open tasks. The page and tag stand even if this cannot be added.
+    try {
+      await addTasksView(api!, after.notionPageId, notion.settings.tasksId!, after.notionTag ?? plan.name)
+      made.tasksView = true
+    }
+    catch (e: any) {
+      made.viewProblem = String(e?.statusMessage || e?.message || 'The open tasks list could not be added to the page.')
+    }
+  }
   return { plan, before: before!, after, made }
 }
