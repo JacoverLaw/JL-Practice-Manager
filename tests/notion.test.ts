@@ -6,7 +6,7 @@ import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { contacts, matterStatuses, matters } from '../server/db/schema'
-import { planMatterNotion, createMatterNotion } from '../server/utils/notionCreate'
+import { planMatterNotion, createMatterNotion, followMatterStatus, activeMismatches } from '../server/utils/notionCreate'
 import { addTasksView, clearNotionCache, createHubPage, ensureTaskTag, guessSources, hubPages, listSources, loadNotion, notionApi, notionReady, notionWorkspace, openTasks, pageNotes, saveNotion, forgetNotion, taskTags, tasksTagged, NOTION_VERSION } from '../server/utils/notion'
 import { matterNotion } from '../server/utils/notionView'
 import { NotionLinksSave, NotionSave, clioIdFromLink, dueState, looseKey, notionKey, parseNamesPaste, sortTasks, suggestLinks, type HubPage, type LinkMatter } from '../shared/notion'
@@ -150,11 +150,11 @@ const note = (id: string, name: string, created: string, over: Record<string, un
 
 function standIn() {
   const calls: { method: string, path: string, body: any, headers: Record<string, unknown> }[] = []
-  const state = { failTasks: false, throttle: 0, readOnly: false, template: true, noViews: false }
+  const state = { failTasks: false, throttle: 0, readOnly: false, template: true, noViews: false, noActive: false }
   const workTags = [{ id: 'opt-1', name: 'Halcyon Robotics' }, { id: 'opt-2', name: 'Northwind General' }, { id: 'opt-3', name: 'Admin' }]
   const hub: any[] = [
-    { object: 'page', id: 'page-halcyon', url: 'https://www.notion.so/halcyon', properties: { 'Client Name': { type: 'title', title: rich('Halcyon Robotics') }, 'Clio Matter Link': { type: 'url', url: 'https://app.clio.com/nc/#/matters/9001' } } },
-    { object: 'page', id: 'page-northwind', url: 'https://www.notion.so/northwind', properties: { 'Client Name': { type: 'title', title: rich('Northwind General') }, 'Clio Matter Link': { type: 'url', url: null } } },
+    { object: 'page', id: 'page-halcyon', url: 'https://www.notion.so/halcyon', properties: { 'Client Name': { type: 'title', title: rich('Halcyon Robotics') }, 'Clio Matter Link': { type: 'url', url: 'https://app.clio.com/nc/#/matters/9001' }, 'Status': { type: 'select', select: { name: 'Active' } } } },
+    { object: 'page', id: 'page-northwind', url: 'https://www.notion.so/northwind', properties: { 'Client Name': { type: 'title', title: rich('Northwind General') }, 'Clio Matter Link': { type: 'url', url: null }, 'Status': { type: 'select', select: null } } },
     { object: 'page', id: 'page-gone', url: 'https://www.notion.so/gone', in_trash: true, properties: { 'Client Name': { type: 'title', title: rich('Deleted') } } }
   ]
   const tasks = [
@@ -198,12 +198,25 @@ function standIn() {
       }
       if (path === `/v1/data_sources/${WORK}`) return send(200, { properties: { Name: { id: 'p-name', type: 'title' }, Tags: { id: 'p-tags', type: 'multi_select', multi_select: { options: workTags } }, Done: { id: 'p-done', type: 'checkbox' }, Due: { id: 'p-due', type: 'date' }, Priority: { id: 'p-prio', type: 'select' } } })
       if (path === '/v1/views' && req.method === 'POST') return state.noViews ? send(400, { message: 'views are not available' }) : send(200, { object: 'view', id: 'view-1' })
-      if (path === `/v1/data_sources/${HUB}`) return send(200, { properties: { 'Client Name': { type: 'title', title: {} }, 'Clio Matter Link': { type: 'url', url: {} } } })
+      if (path === `/v1/data_sources/${HUB}`) {
+        return send(200, { properties: {
+          'Client Name': { type: 'title', title: {} }, 'Clio Matter Link': { type: 'url', url: {} },
+          // Notion's own workflow column, which the app leaves alone.
+          'Matter Status': { type: 'status', status: { options: [{ name: 'Active' }, { name: 'Closed' }] } },
+          ...(state.noActive ? {} : { Status: { type: 'select', select: { options: [{ id: 's1', name: 'Inactive' }, { id: 's2', name: 'Active' }] } } })
+        } })
+      }
+      if (path.startsWith('/v1/pages/') && req.method === 'PATCH') {
+        const page = hub.find(p => p.id === path.slice('/v1/pages/'.length))
+        if (!page) return send(404, { message: 'Could not find page' })
+        page.properties.Status = { type: 'select', select: body.properties.Status.select }
+        return send(200, { object: 'page', id: page.id })
+      }
       if (path === `/v1/data_sources/${HUB}/templates`) return send(200, { templates: state.template ? [{ id: 'tpl', name: 'Client', is_default: true }] : [] })
       if (path === '/v1/pages' && req.method === 'POST') {
         if (state.readOnly) return send(403, { message: 'Insufficient permissions for this endpoint.' })
         const id = `page-new-${hub.length}`
-        hub.push({ object: 'page', id, url: `https://www.notion.so/${id}`, properties: { 'Client Name': { type: 'title', title: rich(body.properties['Client Name'].title[0].text.content) }, 'Clio Matter Link': { type: 'url', url: body.properties['Clio Matter Link']?.url ?? null } } })
+        hub.push({ object: 'page', id, url: `https://www.notion.so/${id}`, properties: { 'Client Name': { type: 'title', title: rich(body.properties['Client Name'].title[0].text.content) }, 'Clio Matter Link': { type: 'url', url: body.properties['Clio Matter Link']?.url ?? null }, 'Status': { type: 'select', select: body.properties.Status?.select ?? null } } })
         return send(200, { object: 'page', id, url: `https://www.notion.so/${id}` })
       }
       if (path.startsWith('/v1/blocks/page-halcyon/children')) {
@@ -305,8 +318,8 @@ suite('reading Notion', () => {
   it('reads every Client Hub page across pages of results, skipping the trash', async () => {
     const pages = await hubPages(api(), HUB)
     expect(pages).toEqual([
-      { id: 'page-halcyon', title: 'Halcyon Robotics', url: 'https://www.notion.so/halcyon', clioId: 9001 },
-      { id: 'page-northwind', title: 'Northwind General', url: 'https://www.notion.so/northwind', clioId: null }
+      { id: 'page-halcyon', title: 'Halcyon Robotics', url: 'https://www.notion.so/halcyon', clioId: 9001, status: 'Active' },
+      { id: 'page-northwind', title: 'Northwind General', url: 'https://www.notion.so/northwind', clioId: null, status: null }
     ])
   })
 
@@ -424,7 +437,8 @@ suite('reading Notion', () => {
     const [post] = writes().filter(c => c.path === '/v1/pages').slice(-1)
     expect(post!.body).toEqual({
       parent: { type: 'data_source_id', data_source_id: HUB },
-      properties: { 'Client Name': { title: [{ text: { content: 'Halcyon - Kids' } }] } },
+      // An open matter's page starts out Active, so it shows in the Client Hub's active view.
+      properties: { 'Client Name': { title: [{ text: { content: 'Halcyon - Kids' } }] }, 'Status': { select: { name: 'Active' } } },
       template: { type: 'default' }
     })
     const [patch] = writes().filter(c => c.method === 'PATCH').slice(-1)
@@ -454,9 +468,11 @@ suite('reading Notion', () => {
     expect(plan.page).toMatchObject({ action: 'link', title: 'Spare Page' })
     const done = await createMatterNotion(db, { matterId: extra!.id, name: 'spare page', page: true, tag: false })
     expect(done.made).toMatchObject({ page: false, tag: false })
-    expect(writes()).toHaveLength(before)
+    // The page taken over is only marked Active to follow its open matter.
+    expect(writes().slice(before).map(c => [c.method, c.path, c.body])).toEqual([['PATCH', `/v1/pages/${done.after.notionPageId}`, { properties: { Status: { select: { name: 'Active' } } } }]])
+    const marked = writes().length
     expect((await ensureTaskTag(api(), WORK, 'ADMIN'))).toEqual({ tag: 'Admin', created: false })
-    expect(writes()).toHaveLength(before)
+    expect(writes()).toHaveLength(marked)
   })
 
   it('makes a plain page when the Client Hub has no usual template', async () => {
@@ -478,8 +494,40 @@ suite('reading Notion', () => {
     await expect(addTasksView(api(), 'page-halcyon', WORK, 'Halcyon Robotics')).resolves.toBeUndefined()
   })
 
-  it('only ever adds: no page is changed and nothing is deleted', async () => {
-    expect(writes().every(c => (c.method === 'POST' && (c.path === '/v1/pages' || c.path === '/v1/views')) || (c.method === 'PATCH' && c.path === `/v1/data_sources/${WORK}`))).toBe(true)
+  it('follows the matter: Inactive once closed, Active again when reopened', async () => {
+    const statuses = await db.select().from(matterStatuses)
+    const closed = statuses.find(x => x.isClosed)!
+    const open = statuses.find(x => !x.isClosed)!
+    await db.update(matters).set({ statusId: closed.id }).where(eq(matters.id, halcyon))
+    expect(await followMatterStatus(db, halcyon)).toBe('Inactive')
+    const [patch] = writes().filter(c => c.method === 'PATCH' && c.path === '/v1/pages/page-halcyon').slice(-1)
+    // Only the Status column is sent; Matter Status and everything else stay as they are.
+    expect(patch!.body).toEqual({ properties: { Status: { select: { name: 'Inactive' } } } })
+    // A matter without a page asks Notion nothing.
+    const before = writes().length
+    const [loose] = await db.insert(matters).values({ clientId: (await db.select().from(matters).where(eq(matters.id, halcyon)))[0]!.clientId, statusId: closed.id, openedOn: '2026-09-06', number: '102', title: 'Loose' }).returning()
+    expect(await followMatterStatus(db, loose!.id)).toBeNull()
+    expect(writes()).toHaveLength(before)
+
+    // The check lists every page out of step: Northwind has no mark yet; Halcyon now matches.
+    const check = await activeMismatches(db)
+    expect(check.column).toBe(true)
+    expect(check.wrong.map(w => [w.pageTitle, w.now, w.want])).toEqual([['Northwind General', null, 'Active']])
+    await db.update(matters).set({ statusId: open.id }).where(eq(matters.id, halcyon))
+    expect((await activeMismatches(db)).wrong.map(w => w.pageTitle).sort()).toEqual(['Halcyon Robotics', 'Northwind General'])
+    expect(await followMatterStatus(db, halcyon)).toBe('Active')
+
+    // A Client Hub with no Active / Inactive column is left alone.
+    notion.state.noActive = true
+    const quiet = writes().length
+    expect(await followMatterStatus(db, halcyon)).toBeNull()
+    expect(await activeMismatches(db)).toEqual({ column: false, checked: 0, wrong: [] })
+    expect(writes()).toHaveLength(quiet)
+    notion.state.noActive = false
+  })
+
+  it('only ever adds, apart from the Active / Inactive mark: nothing is deleted', async () => {
+    expect(writes().every(c => (c.method === 'POST' && (c.path === '/v1/pages' || c.path === '/v1/views')) || (c.method === 'PATCH' && c.path === `/v1/data_sources/${WORK}`) || (c.method === 'PATCH' && c.path.startsWith('/v1/pages/') && Object.keys(c.body.properties).join() === 'Status'))).toBe(true)
     expect(notion.calls.some(c => c.method === 'DELETE')).toBe(false)
   })
 

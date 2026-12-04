@@ -63,7 +63,7 @@ async function add() {
 
 <template>
   <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" :label="label ?? 'Add to Notion'" @click="start" />
-  <UModal v-model:open="open" title="Add this matter to Notion" description="Review what will be added. Nothing already in Notion is changed.">
+  <UModal v-model:open="open" title="Add this matter to Notion" description="Review what will be added. The page is marked Active or Inactive to match the matter; nothing else already in Notion is changed.">
     <template #body>
       <div class="space-y-4">
         <p v-if="checking && !plan" class="text-sm text-muted">

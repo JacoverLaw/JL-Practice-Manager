@@ -185,7 +185,8 @@ export function hubPages(api: NotionApi, clientHubId: string, fresh = false): Pr
       id: String(p.id),
       title: titleOf(p.properties ?? {}) || 'Untitled',
       url: String(p.url ?? ''),
-      clioId: clioIdFromLink(prop(p.properties ?? {}, 'Clio Matter Link')?.url)
+      clioId: clioIdFromLink(prop(p.properties ?? {}, 'Clio Matter Link')?.url),
+      status: activeColumn(p.properties ?? {}) ? text(prop(p.properties ?? {}, 'Status')) : null
     })).sort((a, b) => a.title.localeCompare(b.title))
   })
 }
@@ -286,11 +287,46 @@ export async function pageNotes(api: NotionApi, pageId: string, fresh = false, n
  * one, so the page arrives with its own Notes database. Notion fills in the
  * template a few seconds after the page appears.
  */
-export async function createHubPage(api: NotionApi, clientHubId: string, input: { title: string }): Promise<HubPage> {
+/**
+ * The Client Hub's Active / Inactive column: a select named Status offering
+ * both. ("Matter Status", Notion's own workflow column, is left alone.)
+ */
+function activeColumn(props: Props): { key: string, active: string, inactive: string } | null {
+  const key = Object.keys(props).find(k => k.toLowerCase() === 'status' && props[k]?.type === 'select')
+  if (!key) return null
+  const options = (props[key].select?.options ?? []) as { name: string }[]
+  const active = options.find(o => o.name.toLowerCase() === 'active')?.name
+  const inactive = options.find(o => o.name.toLowerCase() === 'inactive')?.name
+  // A page as read back carries only its own value, not the column's options.
+  if (!props[key].select?.options) return { key, active: 'Active', inactive: 'Inactive' }
+  return active && inactive ? { key, active, inactive } : null
+}
+
+/** Whether the Client Hub has the Active / Inactive column. */
+export async function hubHasActive(api: NotionApi, clientHubId: string): Promise<boolean> {
+  const source = await api('GET', `/v1/data_sources/${clientHubId}`)
+  return !!activeColumn(source?.properties ?? {})
+}
+
+/**
+ * Marks a Client Hub page Active or Inactive, to follow its matter in the app.
+ * Returns false when the Client Hub has no such column, so nothing was sent.
+ */
+export async function setHubActive(api: NotionApi, clientHubId: string, pageId: string, active: boolean): Promise<boolean> {
+  const source = await api('GET', `/v1/data_sources/${clientHubId}`)
+  const col = activeColumn(source?.properties ?? {})
+  if (!col) return false
+  await api('PATCH', `/v1/pages/${pageId}`, { properties: { [col.key]: { select: { name: active ? col.active : col.inactive } } } })
+  clearNotionCache()
+  return true
+}
+
+export async function createHubPage(api: NotionApi, clientHubId: string, input: { title: string, active?: boolean }): Promise<HubPage> {
   const source = await api('GET', `/v1/data_sources/${clientHubId}`)
   const props: Props = source?.properties ?? {}
   const titleName = Object.keys(props).find(k => props[k]?.type === 'title')
   if (!titleName) throw fail(409, 'The Client Hub has no title column to put the name in.')
+  const col = input.active === undefined ? null : activeColumn(props)
   let template = false
   try {
     const list = await api('GET', `/v1/data_sources/${clientHubId}/templates`)
@@ -301,11 +337,14 @@ export async function createHubPage(api: NotionApi, clientHubId: string, input: 
   }
   const page = await api('POST', '/v1/pages', {
     parent: { type: 'data_source_id', data_source_id: clientHubId },
-    properties: { [titleName]: { title: [{ text: { content: input.title } }] } },
+    properties: {
+      [titleName]: { title: [{ text: { content: input.title } }] },
+      ...(col ? { [col.key]: { select: { name: input.active ? col.active : col.inactive } } } : {})
+    },
     ...(template ? { template: { type: 'default' } } : {})
   })
   clearNotionCache()
-  return { id: String(page.id), title: input.title, url: String(page.url ?? `https://www.notion.so/${String(page.id).replace(/-/g, '')}`), clioId: null }
+  return { id: String(page.id), title: input.title, url: String(page.url ?? `https://www.notion.so/${String(page.id).replace(/-/g, '')}`), clioId: null, status: col ? (input.active ? col.active : col.inactive) : null }
 }
 
 /**

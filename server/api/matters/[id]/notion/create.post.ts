@@ -6,7 +6,7 @@ const Params = z.object({ id: z.string().uuid() })
 /**
  * Adds this matter's Client Hub page and task tag to Notion, where they are
  * missing, and ties the matter to them. Runs only when someone presses the
- * button; nothing already in Notion is changed.
+ * button. Apart from the page's Active / Inactive mark, nothing already in Notion is changed.
  */
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'settings')

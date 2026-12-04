@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm'
-import { contacts, matters } from '../db/schema'
+import { contacts, matterStatuses, matters } from '../db/schema'
 import { notionKey, suggestLinks, type NotionCreate, type NotionCreatePlan } from '#shared/notion'
-import { addTasksView, createHubPage, ensureTaskTag, hubPages, loadNotion, notionApi, notionReady, taskTags, type NotionApi } from './notion'
+import { addTasksView, createHubPage, ensureTaskTag, hubHasActive, hubPages, loadNotion, notionApi, notionReady, setHubActive, taskTags, type NotionApi } from './notion'
 import { ledgerFail as fail } from './ledger'
 
 type Db = ReturnType<typeof import('./db').createDb>
@@ -51,10 +51,60 @@ export async function planMatterNotion(db: Db | Tx, matterId: string, opts: { na
   return plan
 }
 
+async function matterClosed(db: Db | Tx, matterId: string) {
+  const [row] = await db.select({ closed: matterStatuses.isClosed }).from(matters).innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId)).where(eq(matters.id, matterId))
+  return !!row?.closed
+}
+
+/**
+ * After a matter's status changes in the app: marks its Client Hub page
+ * Active, or Inactive once the matter is closed. Does nothing without a page
+ * or without Notion set up. Returns what was set, or null.
+ */
+export async function followMatterStatus(db: Db, matterId: string, opts: { api?: NotionApi } = {}): Promise<'Active' | 'Inactive' | null> {
+  const [m] = await db.select({ pageId: matters.notionPageId }).from(matters).where(eq(matters.id, matterId))
+  if (!m?.pageId) return null
+  const notion = await loadNotion(db)
+  if (!notionReady(notion)) return null
+  const active = !(await matterClosed(db, matterId))
+  const done = await setHubActive(opts.api ?? notionApi(notion.token!), notion.settings.clientHubId!, m.pageId, active)
+  return done ? (active ? 'Active' : 'Inactive') : null
+}
+
+export interface ActiveMismatch { matterId: string, number: string, title: string, clientName: string, pageId: string, pageTitle: string, now: string | null, want: 'Active' | 'Inactive' }
+
+/**
+ * Client Hub pages whose Active / Inactive mark differs from their matter in
+ * the app: an open matter's page should read Active, a closed one's Inactive.
+ */
+export async function activeMismatches(db: Db, opts: { api?: NotionApi } = {}): Promise<{ column: boolean, checked: number, wrong: ActiveMismatch[] }> {
+  const notion = await loadNotion(db)
+  if (!notionReady(notion)) throw fail(409, 'Notion is not set up yet. Connect it under Settings, Integrations.')
+  const api = opts.api ?? notionApi(notion.token!)
+  if (!(await hubHasActive(api, notion.settings.clientHubId!))) return { column: false, checked: 0, wrong: [] }
+  const pages = await hubPages(api, notion.settings.clientHubId!, true)
+  const rows = await db.select({
+    matterId: matters.id, number: matters.number, title: matters.title, clientName: contacts.displayName, pageId: matters.notionPageId, closed: matterStatuses.isClosed
+  }).from(matters).innerJoin(contacts, eq(contacts.id, matters.clientId)).innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId)).orderBy(asc(contacts.displayName), asc(matters.number))
+  const byId = new Map(pages.map(p => [p.id, p]))
+  const wrong: ActiveMismatch[] = []
+  let checked = 0
+  for (const r of rows) {
+    const page = r.pageId ? byId.get(r.pageId) : undefined
+    if (!page) continue
+    checked++
+    const want = r.closed ? 'Inactive' : 'Active'
+    if ((page.status ?? '').toLowerCase() !== want.toLowerCase()) {
+      wrong.push({ matterId: r.matterId, number: r.number, title: r.title, clientName: r.clientName, pageId: page.id, pageTitle: page.title, now: page.status ?? null, want })
+    }
+  }
+  return { column: true, checked, wrong }
+}
+
 /**
  * Gives a matter its Client Hub page and task tag. A page or tag of that name
  * already in Notion is used as it is; only what is missing is added. Notion
- * is added to, never changed. Returns the plan as carried out.
+ * is added to; only the page's Active / Inactive mark is set. Returns the plan as carried out.
  */
 export async function createMatterNotion(db: Db, input: NotionCreate & { matterId: string }, opts: { api?: NotionApi } = {}) {
   const notion = await loadNotion(db)
@@ -64,11 +114,16 @@ export async function createMatterNotion(db: Db, input: NotionCreate & { matterI
   if (input.page && plan.page.problem) throw fail(400, plan.page.problem)
   const [before] = await db.select({ notionName: matters.notionName, notionPageId: matters.notionPageId, notionTag: matters.notionTag }).from(matters).where(eq(matters.id, input.matterId))
 
+  const active = !(await matterClosed(db, input.matterId))
   const after = { notionName: plan.name, notionPageId: before!.notionPageId, notionTag: before!.notionTag }
   const made = { page: false, tag: false, tasksView: false, pageUrl: null as string | null, viewProblem: null as string | null }
-  if (input.page && plan.page.action === 'link') after.notionPageId = plan.page.id
+  if (input.page && plan.page.action === 'link') {
+    after.notionPageId = plan.page.id
+    // A page taken over follows the matter's Active / Inactive too; the link stands if it cannot.
+    await setHubActive(api!, notion.settings.clientHubId!, plan.page.id!, active).catch(() => false)
+  }
   if (input.page && plan.page.action === 'create') {
-    const page = await createHubPage(api!, notion.settings.clientHubId!, { title: plan.name })
+    const page = await createHubPage(api!, notion.settings.clientHubId!, { title: plan.name, active })
     after.notionPageId = page.id
     made.page = true
     made.pageUrl = page.url

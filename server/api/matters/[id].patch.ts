@@ -15,7 +15,8 @@ export default defineEventHandler(async (event) => {
   const { tagIds, parties, ...fields } = input
   await assertContactsExist(db, [...(fields.clientId ? [fields.clientId] : []), ...(parties ?? []).map(p => p.contactId)])
 
-  return await db.transaction(async (tx) => {
+  let statusMoved = false
+  const saved = await db.transaction(async (tx) => {
     const [before] = await tx.select().from(matters).where(eq(matters.id, id)).for('update').limit(1)
     if (!before) throw createError({ statusCode: 404, statusMessage: 'Matter not found' })
 
@@ -23,6 +24,8 @@ export default defineEventHandler(async (event) => {
     if (fields.statusId && fields.statusId !== before.statusId) {
       const [status] = await tx.select().from(matterStatuses).where(eq(matterStatuses.id, fields.statusId)).limit(1)
       if (!status) throw createError({ statusCode: 400, statusMessage: 'Unknown status' })
+      const [was] = await tx.select().from(matterStatuses).where(eq(matterStatuses.id, before.statusId)).limit(1)
+      statusMoved = !!was && was.isClosed !== status.isClosed
       // Moving into a closed status stamps the closing date; reopening clears it.
       if (fields.closedOn === undefined) {
         set.closedOn = status.isClosed ? (before.closedOn ?? new Date().toISOString().slice(0, 10)) : null
@@ -49,4 +52,11 @@ export default defineEventHandler(async (event) => {
     }, tx)
     return after!
   })
+
+  // Opening or closing the matter marks its Client Hub page Active or Inactive.
+  // Notion being away never stops the change in the app.
+  if (statusMoved && saved.notionPageId) {
+    await followMatterStatus(db, id).catch((e: any) => console.warn(`Notion status not updated for matter ${saved.number}: ${e?.statusMessage || e?.message}`))
+  }
+  return saved
 })
