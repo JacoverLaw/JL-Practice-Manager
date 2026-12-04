@@ -231,9 +231,14 @@ export const tasksTagged = (tasks: NotionTask[], tag: string | null) =>
  * The notes kept on one Client Hub page. Each page holds its own "Notes"
  * database, so this finds the databases on the page (remembered for a while,
  * as they rarely change) and reads their rows, newest first. Sub-pages written
- * straight onto the page count as notes too.
+ * straight onto the page count as notes too. `notNotes` names databases that
+ * a page may show a view of without their rows being notes: the task list
+ * and the Client Hub itself.
  */
-export async function pageNotes(api: NotionApi, pageId: string, fresh = false): Promise<NotionNote[]> {
+export async function pageNotes(api: NotionApi, pageId: string, fresh = false, notNotes: (string | null | undefined)[] = []): Promise<NotionNote[]> {
+  // A page can also show a view of another database, such as its "Open tasks" list of the task list. Those rows are not notes.
+  const bare = (id: string | null | undefined) => String(id ?? '').replace(/-/g, '').toLowerCase()
+  const skip = new Set(notNotes.map(bare).filter(Boolean))
   const found = await remember(`blocks:${pageId}`, LONG, fresh, async () => {
     const blocks = await all(cursor => api('GET', `/v1/blocks/${pageId}/children?page_size=100${cursor ? `&start_cursor=${cursor}` : ''}`), 500)
     const sources: string[] = []
@@ -251,9 +256,10 @@ export async function pageNotes(api: NotionApi, pageId: string, fresh = false): 
     }))
     return { sources, pages }
   })
-  return remember(`notes:${pageId}`, SHORT, fresh, async () => {
+  return remember(`notes:${pageId}:${[...skip].sort().join(',')}`, SHORT, fresh, async () => {
     const notes: NotionNote[] = [...found.pages]
     for (const source of found.sources) {
+      if (skip.has(bare(source))) continue
       const rows = await query(api, source, { sorts: [{ timestamp: 'created_time', direction: 'descending' }] }, 300)
       for (const p of rows as any[]) {
         if (p.object !== 'page' || p.archived || p.in_trash) continue
