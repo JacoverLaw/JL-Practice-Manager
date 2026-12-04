@@ -1,5 +1,6 @@
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
-import { contacts, expenses, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { bankRules, captureRules, contacts, expenses, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
+import { takeCarried, type CarriedContact, type CarriedMatter } from './reset'
 import { recalcInvoice } from './billing'
 import { reserveMatterNumbers } from './practice'
 import { contactDisplayName } from '#shared/practice'
@@ -776,6 +777,16 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     for (const r of rows) contactId.set(r.clioId!, r.id)
   }
 
+  // After "Start fresh": put back what ties a new copy of a contact to Confido, BILL and the bank rules.
+  const madeContacts = plan.contacts.filter(s => s.action === 'create').map(s => s.clioId)
+  for (const [clioId, c] of await takeCarried<CarriedContact>(tx, 'contact', madeContacts)) {
+    await tx.update(contacts).set({ isVendor: c.isVendor, vendor1099: c.vendor1099, confidoClientId: c.confidoClientId, billVendorId: c.billVendorId })
+      .where(eq(contacts.id, contactId.get(clioId)!))
+  }
+  for (const [clioId, r] of await takeCarried<{ ruleIds: string[] }>(tx, 'bank_rule_payee', madeContacts)) {
+    if (r.ruleIds.length) await tx.update(bankRules).set({ payeeId: contactId.get(clioId)! }).where(and(inArray(bankRules.id, r.ruleIds), isNull(bankRules.payeeId)))
+  }
+
   for (const s of plan.contacts) {
     if (s.action === 'link') {
       // The record was already here: tie it to Clio and only fill in what is blank.
@@ -822,13 +833,30 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
   })
   // New matters take the next running numbers here, oldest first.
   const newMatters = plan.matters.filter(s => s.action === 'create').sort((a, b) => a.openedOn.localeCompare(b.openedOn) || a.clioId - b.clioId)
-  const numbers = await reserveMatterNumbers(tx, newMatters.length)
-  const numberFor = new Map(newMatters.map((s, i) => [s.clioId, numbers[i]!]))
+  // After "Start fresh" a matter takes back the number and Notion page it had; the rest take the next running numbers.
+  const carried = await takeCarried<CarriedMatter>(tx, 'matter', newMatters.map(s => s.clioId))
+  const taken = new Set((await tx.select({ number: matters.number }).from(matters)).map(m => m.number))
+  for (const [clioId, c] of carried) {
+    if (taken.has(c.number)) carried.delete(clioId)
+    else taken.add(c.number)
+  }
+  const unnumbered = newMatters.filter(s => !carried.has(s.clioId))
+  const numbers = await reserveMatterNumbers(tx, unnumbered.length)
+  const numberFor = new Map(unnumbered.map((s, i) => [s.clioId, numbers[i]!]))
   for (const batch of chunks(newMatters)) {
     const rows = await tx.insert(matters)
-      .values(batch.map(s => ({ ...row(s), number: numberFor.get(s.clioId)!, billingMode: s.billingMode, clioId: s.clioId })))
+      .values(batch.map((s) => {
+        const c = carried.get(s.clioId)
+        return {
+          ...row(s), number: c?.number ?? numberFor.get(s.clioId)!, billingMode: s.billingMode, clioId: s.clioId,
+          notionName: c?.notionName ?? null, notionPageId: c?.notionPageId ?? null, notionTag: c?.notionTag ?? null
+        }
+      }))
       .returning({ id: matters.id, clioId: matters.clioId })
     for (const r of rows) matterId.set(r.clioId!, r.id)
+  }
+  for (const [clioId, r] of await takeCarried<{ emails: string[] }>(tx, 'capture_rule', newMatters.map(s => s.clioId))) {
+    if (r.emails.length) await tx.insert(captureRules).values(r.emails.map(email => ({ email, matterId: matterId.get(clioId)! }))).onConflictDoNothing()
   }
   for (const s of plan.matters.filter(s => s.action === 'update')) {
     // Billing terms are left alone: rates are set here, not copied from Clio.

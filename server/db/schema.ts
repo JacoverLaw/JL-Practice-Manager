@@ -908,3 +908,16 @@ export const captureRules = pgTable('capture_rules', {
   matterId: uuid('matter_id').notNull().references(() => matters.id, { onDelete: 'cascade' }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 })
+
+/**
+ * What "Start fresh" sets aside so the next copy from Clio can put it back on
+ * the same records: a matter's number and Notion page, a contact's ids at
+ * Confido and BILL, the payee on a bank rule, a learned time-capture address.
+ * Keyed by Clio's id for the matter or contact; a row is removed once used.
+ */
+export const resetCarryover = pgTable('reset_carryover', {
+  kind: text('kind').notNull(),
+  clioId: bigint('clio_id', { mode: 'number' }).notNull(),
+  data: jsonb('data').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [primaryKey({ columns: [t.kind, t.clioId] })])

@@ -24,6 +24,7 @@ const ALL: NavEntry[] = [
   { label: 'Email', icon: 'i-lucide-mail', to: '/settings/email', area: 'settings' },
   { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings' },
   { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings' },
+  { label: 'Start fresh', icon: 'i-lucide-eraser', to: '/settings/start-fresh', area: 'settings' },
   { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice' }
 ]
 
