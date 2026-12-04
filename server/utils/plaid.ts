@@ -96,6 +96,14 @@ export async function checkPlaidKeys(api: PlaidApi) {
   await api('/institutions/get', { count: 1, offset: 0, country_codes: ['US'] })
 }
 
+/** Which Plaid mode an access token belongs to; Plaid puts it at the start of the token. */
+export function tokenEnvironment(accessToken: string): 'sandbox' | 'production' | 'other' {
+  if (accessToken.startsWith('access-sandbox-')) return 'sandbox'
+  if (accessToken.startsWith('access-production-')) return 'production'
+  return 'other'
+}
+const itemEnvironment = (item: { accessTokenEnc: string }) => tokenEnvironment(decryptSecret(item.accessTokenEnc))
+
 // ── Connecting a bank ─────────────────────────────────────────────────────
 
 /** A Link token: to connect a bank, or, with an item, to sign in at the bank again. */
@@ -154,12 +162,49 @@ export async function removeItem(db: Db, api: PlaidApi | null, itemRowId: string
       await api('/item/remove', { access_token: decryptSecret(item.accessTokenEnc) })
     }
     catch (e) {
-      // Already gone at Plaid is fine; anything else is reported, and the connection is forgotten here anyway.
+      // Already gone at Plaid, or made in the other mode, is fine; anything else is reported, and the connection is forgotten here anyway.
       if (!(e instanceof PlaidError && ['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN'].includes(e.code))) warning = (e as Error).message
     }
   }
-  await db.delete(plaidItems).where(eq(plaidItems.id, itemRowId))
-  return { warning }
+  // A Sandbox connection's lines are Plaid's test data: those not yet dealt with go with it. Real lines always stay.
+  let removedLines = 0
+  let keptLines = 0
+  if (itemEnvironment(item) === 'sandbox') {
+    const lines = await db.select({ id: bankTransactions.id, status: bankTransactions.status }).from(bankTransactions)
+      .innerJoin(plaidTransactions, eq(plaidTransactions.bankTransactionId, bankTransactions.id))
+      .innerJoin(plaidAccounts, eq(plaidAccounts.id, plaidTransactions.plaidAccountId))
+      .where(and(eq(plaidAccounts.itemId, item.id), sql`${bankTransactions.fingerprint} like 'plaid:%'`))
+    const drop = lines.filter(l => l.status === 'new').map(l => l.id)
+    keptLines = lines.length - drop.length
+    await db.transaction(async (tx) => {
+      await tx.delete(plaidItems).where(eq(plaidItems.id, itemRowId))
+      if (drop.length) await tx.delete(bankTransactions).where(inArray(bankTransactions.id, drop))
+    })
+    removedLines = drop.length
+    if (keptLines) warning = `${keptLines} test line${keptLines === 1 ? ' was' : 's were'} already entered or matched on the Bank tab and stay there. Undo ${keptLines === 1 ? 'it' : 'them'} on the Bank tab if ${keptLines === 1 ? 'it was' : 'they were'} only a test.`
+  }
+  else await db.delete(plaidItems).where(eq(plaidItems.id, itemRowId))
+  return { warning, removedLines }
+}
+
+/**
+ * After switching between Sandbox and real bank data: forgets the connections
+ * made in the other mode (telling Plaid with the old keys where they still
+ * work), with their untouched test lines.
+ */
+export async function dropOtherEnvironment(db: Db, oldApi: PlaidApi | null, environment: PlaidSettings['environment']) {
+  const items = await db.select().from(plaidItems)
+  let removed = 0
+  let removedLines = 0
+  const warnings: string[] = []
+  for (const item of items) {
+    if (itemEnvironment(item) === environment) continue
+    const r = await removeItem(db, oldApi, item.id)
+    removed++
+    removedLines += r.removedLines
+    if (r.warning) warnings.push(r.warning)
+  }
+  return { removed, removedLines, warnings }
 }
 
 /**
@@ -333,11 +378,18 @@ export async function runBankFeedSync(db: Db) {
     const p = await loadPlaid(db)
     if (!p.keys) return { connected: false, added: 0, paired: 0, problems: [] as string[] }
     const api = plaidApi(p.keys, p.settings.environment)
-    const items = await db.select({ id: plaidItems.id, name: plaidItems.institutionName }).from(plaidItems)
+    const items = await db.select().from(plaidItems)
     let added = 0
     let paired = 0
     const problems: string[] = []
-    for (const item of items) {
+    for (const { id, institutionName: name, accessTokenEnc } of items) {
+      const item = { id, name }
+      if (itemEnvironment({ accessTokenEnc }) !== p.settings.environment) {
+        const msg = `${name} was connected in ${p.settings.environment === 'production' ? 'Sandbox' : 'real-data mode'}. Disconnect it and connect again under Settings, Integrations.`
+        await db.update(plaidItems).set({ status: 'wrong_mode', lastError: msg }).where(eq(plaidItems.id, id))
+        problems.push(msg)
+        continue
+      }
       try {
         const r = await syncItem(db, api, item.id)
         added += r.added
@@ -369,8 +421,9 @@ export async function listConnections(db: Db | Tx) {
   const accounts = await db.select().from(plaidAccounts).orderBy(asc(plaidAccounts.name))
   const pending = await db.select({ id: plaidTransactions.plaidAccountId, n: sql<number>`count(*)::int` }).from(plaidTransactions)
     .where(eq(plaidTransactions.pending, true)).groupBy(plaidTransactions.plaidAccountId)
-  return items.map(({ accessTokenEnc: _, cursor: __, ...i }) => ({
+  return items.map(({ accessTokenEnc, cursor: __, ...i }) => ({
     ...i,
+    environment: tokenEnvironment(decryptSecret(accessTokenEnc)),
     accounts: accounts.filter(a => a.itemId === i.id).map(a => ({ ...a, pendingCount: pending.find(p => p.id === a.id)?.n ?? 0 }))
   }))
 }

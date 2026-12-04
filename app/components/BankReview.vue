@@ -349,6 +349,7 @@ const cols = computed(() => selected.value
         <div v-if="feedFor(a.id)" class="mt-1 flex items-center gap-1.5 text-xs" :class="feedFor(a.id)!.status === 'ok' ? 'text-muted' : 'text-error'">
           <UIcon name="i-lucide-radio-tower" class="size-3.5 shrink-0" />
           <span v-if="feedFor(a.id)!.status === 'login_required'">Bank feed needs you to sign in again</span>
+          <span v-else-if="feedFor(a.id)!.status === 'wrong_mode'">Bank feed needs connecting again (Settings, Integrations)</span>
           <span v-else class="truncate">
             <template v-if="feedFor(a.id)!.currentCents != null">Bank says {{ formatCents(feedFor(a.id)!.currentCents!) }}<template v-if="feedFor(a.id)!.currentCents !== a.booksCents"> ({{ formatCents(Math.abs(feedFor(a.id)!.currentCents! - a.booksCents)) }} apart)</template> · </template>{{ since(feedFor(a.id)!.lastSyncedAt) }}
           </span>

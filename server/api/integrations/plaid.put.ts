@@ -22,8 +22,12 @@ export default defineEventHandler(async (event) => {
     throw asHttp(e)
   }
   const changed = !!clientId || !!secret || before.settings.environment !== settings.environment
+  // Connections made in the other mode cannot work with these keys: forget them, telling Plaid with the old keys.
+  const switched = before.settings.environment !== settings.environment
+    ? await dropOtherEnvironment(db, before.keys ? plaidApi(before.keys, before.settings.environment) : null, settings.environment)
+    : { removed: 0, removedLines: 0, warnings: [] as string[] }
   await savePlaid(db, settings, changed ? keys : undefined)
   // The audit entry records what changed, never the keys.
-  await audit(event, { action: 'integration.saved', entity: 'integration', entityId: 'plaid', before: before.settings, after: { ...settings, newKeys: changed } })
-  return { ok: true }
+  await audit(event, { action: 'integration.saved', entity: 'integration', entityId: 'plaid', before: before.settings, after: { ...settings, newKeys: changed, connectionsRemoved: switched.removed } })
+  return { ok: true, ...switched }
 })

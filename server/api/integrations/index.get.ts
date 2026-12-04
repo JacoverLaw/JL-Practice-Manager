@@ -19,11 +19,14 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
   const plaid = await loadPlaid(db)
   const connections = plaid.keys ? await listConnections(db) : []
   const tied = plaid.keys ? await db.$count(plaidAccounts, isNotNull(plaidAccounts.bankAccountId)) : 0
+  const wrongMode = connections.find(c => c.environment !== plaid.settings.environment)
   const broken = connections.find(c => c.status !== 'ok')
   const lastSync = connections.map(c => c.lastSyncedAt).filter(Boolean).sort().at(0) ?? null
   const plaidStatus: IntegrationStatus = !plaid.keys
     ? { key: 'plaid', state: 'off', label: 'Not set up', detail: 'Bring Chase transactions in by themselves' }
-    : broken
+    : wrongMode
+      ? { key: 'plaid', state: 'attention', label: 'Connect again', detail: `${wrongMode.institutionName} was connected in ${wrongMode.environment === 'sandbox' ? 'Sandbox' : 'the other mode'}; disconnect it and connect again` }
+      : broken
       ? { key: 'plaid', state: 'attention', label: broken.status === 'login_required' ? 'Sign in again' : 'Check failed', detail: broken.status === 'login_required' ? `${broken.institutionName} wants you to sign in again` : `${broken.institutionName}: last check failed` }
       : !connections.length
           ? { key: 'plaid', state: 'attention', label: 'Connect the bank', detail: 'Keys saved; no bank connected yet' }
