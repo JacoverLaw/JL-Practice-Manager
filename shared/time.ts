@@ -121,7 +121,9 @@ export const ExpenseInput = z.object({
   billable: z.boolean().default(true),
   vendorId: z.string().uuid().nullable().optional().transform(v => v || null),
   /** Set to also put the expense in the bills to pay, when the vendor has not been paid yet. */
-  bill: ExpenseAsBill.nullish()
+  bill: ExpenseAsBill.nullish(),
+  /** Receipts or invoices uploaded before the expense was saved. */
+  fileIds: z.array(z.string().uuid()).max(20).default([])
 })
 export type ExpenseInput = z.infer<typeof ExpenseInput>
 
@@ -135,7 +137,8 @@ export const ExpenseUpdate = z.object({
   billable: z.boolean(),
   vendorId: z.string().uuid().nullable(),
   /** Set to make an existing expense a bill to pay as well. */
-  bill: ExpenseAsBill.nullable()
+  bill: ExpenseAsBill.nullable(),
+  fileIds: z.array(z.string().uuid()).max(20)
 }).partial()
 
 export const ENTRY_STATES = [

@@ -79,5 +79,11 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'clio', state: 'attention', label: 'Not connected', detail: 'Keys saved; connect from the Mini' }
         : { key: 'clio', state: 'ok', label: 'Connected', detail: `${row?.accountLabel ? `Signed in as ${row.accountLabel}` : 'Signed in'}${lastImport ? ` · last copied ${day(lastImport.at)}` : ' · nothing copied yet'}` }
 
-  return [plaidStatus, confidoStatus, billStatus, googleStatus, notionStatus, clioStatus]
+  // Receipt scanning
+  const scanner = await loadScanner(db)
+  const scannerStatus: IntegrationStatus = !scanner.apiKey
+    ? { key: 'anthropic', state: 'off', label: 'Not set up', detail: 'Fill in an expense from its receipt or invoice' }
+    : { key: 'anthropic', state: 'ok', label: 'Ready', detail: 'Reads a document only when you press Scan' }
+
+  return [plaidStatus, confidoStatus, billStatus, googleStatus, notionStatus, scannerStatus, clioStatus]
 })
