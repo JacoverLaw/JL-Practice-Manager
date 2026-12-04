@@ -25,6 +25,7 @@ const ALL: NavEntry[] = [
   { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings' },
   { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings' },
   { label: 'Check against Clio', icon: 'i-lucide-scale', to: '/settings/clio-check', area: 'settings' },
+  { label: 'Switch off Clio', icon: 'i-lucide-flag-triangle-right', to: '/settings/switch-off-clio', area: 'settings' },
   { label: 'Start fresh', icon: 'i-lucide-eraser', to: '/settings/start-fresh', area: 'settings' },
   { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice' }
 ]

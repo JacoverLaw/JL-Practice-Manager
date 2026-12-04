@@ -81,10 +81,13 @@ suite('hourly rates from Clio', () => {
   })
 
   it('asks Clio for matter rates and usual rates, and falls back when it will not send them', async () => {
+    const asked: string[] = []
+    let refuse = true
     const get = async (path: string, query: Record<string, string | number> = {}) => {
       const fields = String(query.fields ?? '')
       if (path === '/matters.json') {
-        if (fields.includes('custom_rate')) throw Object.assign(new Error('bad field'), { data: { clioStatus: 400 } })
+        asked.push(fields)
+        if (fields.includes('custom_rate') && refuse) throw Object.assign(new Error('bad field'), { data: { clioStatus: 400 } })
         return { data: [{ id: 1, description: 'M', client: { id: 2 } }] }
       }
       if (path === '/users.json') return { data: [{ id: 7, name: 'Aric', rate: 475 }] }
@@ -94,5 +97,11 @@ suite('hourly rates from Clio', () => {
     expect(data.users).toEqual([{ id: 7, name: 'Aric', rate: 475 }])
     expect(data.notes[0]).toMatch(/rate agreed for each matter/)
     expect(data.notes).toHaveLength(1)
+
+    // Clio rejects fields picked two levels down, so the rates are asked for whole.
+    expect(asked[0]).toContain('custom_rate{type,rates}')
+    expect(asked.join(' ')).not.toContain('rates{')
+    refuse = false
+    expect((await readClio(get as any)).notes).toEqual([])
   })
 })

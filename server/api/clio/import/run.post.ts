@@ -5,6 +5,7 @@ let running = false
 /** Copies contacts and matters from Clio. Safe to run again: records already copied are matched by their Clio id. */
 export default defineEventHandler(async (event) => {
   const user = await requireArea(event, 'settings')
+  await mustAllowClioImport(useDb())
   if (running) throw createError({ statusCode: 409, statusMessage: 'An import is already running' })
   running = true
   try {
