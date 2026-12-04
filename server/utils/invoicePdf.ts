@@ -17,6 +17,8 @@ export interface PdfInvoice {
   discountNote: string | null
   subtotalCents: number
   totalCents: number
+  /** Written off or credited after issue; already taken out of totalCents. */
+  creditedCents?: number
   paidCents: number
   matterNumber: string
   matterTitle: string
@@ -271,7 +273,10 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
     totals.push({ label: 'Subtotal', value: formatCents(inv.subtotalCents) })
     totals.push({ label: inv.discountNote || 'Discount', value: `-${formatCents(inv.discountCents)}` })
   }
-  totals.push({ label: 'Total', value: formatCents(inv.totalCents), strong: true })
+  // A write-off after issue shows under the amount billed, so the client sees both.
+  const credited = inv.creditedCents ?? 0
+  totals.push({ label: 'Total', value: formatCents(inv.totalCents + credited), strong: true })
+  if (credited) totals.push({ label: 'Credit', value: `-${formatCents(credited)}` })
   if (inv.paidCents) {
     if (layout.showPaymentDetail && inv.payments.length) {
       for (const p of inv.payments) totals.push({ label: `Payment received ${at(p.receivedOn, shortDay)}`, value: `-${formatCents(p.amountCents)}` })

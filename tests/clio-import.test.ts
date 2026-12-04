@@ -293,7 +293,7 @@ suite('importing from Clio', () => {
       ]
     }
     const plan = await planImport(db, data)
-    expect(plan.summary.invoices).toEqual({ inClio: 5, create: 3, update: 0, unchanged: 0, skip: 1, notIssued: 1, unpaid: 1, outstandingCents: 219500, paid: 1, void: 1 })
+    expect(plan.summary.invoices).toEqual({ inClio: 5, create: 3, update: 0, unchanged: 0, skip: 1, notIssued: 1, unpaid: 1, outstandingCents: 219500, paid: 1, void: 1, payments: 2, credits: 0, creditCents: 0, lumped: 0 })
     expect(plan.summary.problems.find(p => p.kind === 'invoice')).toMatchObject({ label: 'Invoice 4005 · Halcyon Robotics, Inc.', reason: 'Clio does not say which of the client\'s matters it is for.' })
     await db.transaction(tx => applyImport(tx, plan, user!.id))
 

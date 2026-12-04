@@ -220,6 +220,8 @@ export const timeEntries = pgTable('time_entries', {
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   billedInClio: boolean('billed_in_clio').notNull().default(false),
   /** The invoice this entry is on. Null while it is still unbilled. */
+  /** Written off in Clio before it was billed: kept for the record, never offered for billing. */
+  writtenOff: boolean('written_off').notNull().default(false),
   invoiceId: uuid('invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -262,6 +264,8 @@ export const expenses = pgTable('expenses', {
   clioUpdatedAt: timestamp('clio_updated_at', { withTimezone: true }),
   billedInClio: boolean('billed_in_clio').notNull().default(false),
   /** The invoice this entry is on. Null while it is still unbilled. */
+  /** Written off in Clio before it was billed: kept for the record, never offered for billing. */
+  writtenOff: boolean('written_off').notNull().default(false),
   invoiceId: uuid('invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
   /** Set on a bank or wire fee passed on to the client: the vendor payment it came with. Removing that payment removes it. */
   billPaymentId: uuid('bill_payment_id').references((): AnyPgColumn => billPayments.id, { onDelete: 'set null' }),
@@ -299,6 +303,8 @@ export const invoices = pgTable('invoices', {
   subtotalCents: integer('subtotal_cents').notNull().default(0),
   totalCents: integer('total_cents').notNull().default(0),
   paidCents: integer('paid_cents').notNull().default(0),
+  /** Written off or credited after issue. Already taken out of totalCents, so total less paid is always what is owed. */
+  creditedCents: integer('credited_cents').notNull().default(0),
   voidReason: text('void_reason'),
   /** Set on a bill copied from Clio, so importing again updates it rather than duplicating it. */
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
@@ -350,6 +356,8 @@ export const payments = pgTable('payments', {
   notes: text('notes'),
   /** The amount Clio showed as paid on a copied bill. Replaced when the bill is imported again. */
   fromClio: boolean('from_clio').notNull().default(false),
+  /** Clio's id for the payment (its allocation to this bill), when it was copied one by one. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
   /** The trust withdrawal that paid this, when the money came from the client's trust funds. */
   trustTransactionId: uuid('trust_transaction_id').references((): AnyPgColumn => trustTransactions.id),
   /** The entry in the books for this receipt. Amounts copied from Clio have none. */
@@ -365,6 +373,26 @@ export const payments = pgTable('payments', {
 }, t => [
   index('payments_invoice_idx').on(t.invoiceId),
   check('payments_amount_positive', sql`${t.amountCents} > 0`)
+])
+
+/**
+ * An amount taken off an issued invoice that was not money received: a
+ * write-off, or a credit note copied from Clio. Never entered in the books:
+ * on cash basis, money that did not arrive was never income.
+ */
+export const invoiceCredits = pgTable('invoice_credits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  invoiceId: uuid('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+  creditedOn: date('credited_on').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  reason: text('reason').notNull().default(''),
+  /** Clio's id for the credit (its allocation to this bill). Rows with one are replaced when the bill is imported again. */
+  clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('invoice_credits_invoice_idx').on(t.invoiceId),
+  check('invoice_credits_amount_positive', sql`${t.amountCents} > 0`)
 ])
 
 /**

@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import { bankRules, captureRules, contacts, expenses, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
+import { bankRules, captureRules, contacts, expenses, invoiceCredits, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
 import { takeCarried, type CarriedContact, type CarriedMatter } from './reset'
 import { recalcInvoice } from './billing'
 import { reserveMatterNumbers } from './practice'
@@ -96,6 +96,24 @@ export interface ClioBill {
   matters?: { id: number }[] | null
 }
 
+/**
+ * Money or a credit put against one bill. A payment split over three bills is
+ * three allocations; a credit note (which is also how Clio records a write-off)
+ * is an allocation whose parent is a CreditMemo.
+ */
+export interface ClioAllocation {
+  id: number
+  amount?: number | string | null
+  date?: string | null
+  description?: string | null
+  voided_at?: string | null
+  bill?: { id: number } | null
+  /** Payment or CreditMemo. */
+  parent?: { id?: number, type?: string | null } | null
+  /** The bank account the money came from: operating or trust. */
+  source?: { id?: number, name?: string | null, type?: string | null } | null
+}
+
 export interface ClioData {
   contacts: ClioContact[]
   matters: ClioMatter[]
@@ -104,6 +122,10 @@ export interface ClioData {
   activities?: ClioActivity[]
   /** Left out by callers that do not want invoices. */
   bills?: ClioBill[]
+  /** Left out when Clio would not send them; each invoice then shows one amount paid or credited. */
+  allocations?: ClioAllocation[]
+  /** Ids of time and expenses written off in Clio before they were billed. */
+  writtenOffIds?: number[]
   /** Things the reader had to work around, shown on the preview. */
   notes: string[]
 }
@@ -118,11 +140,11 @@ type Fetcher = <T>(path: string, query?: Record<string, string | number>) => Pro
  * not know one of the fields asked for, so `fieldSets` runs from the fullest
  * list to the safest and the first one Clio accepts is used.
  */
-async function readAll<T>(get: Fetcher, path: string, fieldSets: string[], order: string | null = 'id(asc)'): Promise<{ rows: T[], fieldSet: number }> {
+async function readAll<T>(get: Fetcher, path: string, fieldSets: string[], order: string | null = 'id(asc)', extra: Record<string, string> = {}): Promise<{ rows: T[], fieldSet: number }> {
   for (let i = 0; i < fieldSets.length; i++) {
     try {
       const rows: T[] = []
-      let page = await get<Page<T>>(path, { fields: fieldSets[i]!, limit: 200, ...(order ? { order } : {}) })
+      let page = await get<Page<T>>(path, { fields: fieldSets[i]!, limit: 200, ...(order ? { order } : {}), ...extra })
       for (let n = 0; ; n++) {
         rows.push(...page.data)
         const next = page.meta?.paging?.next
@@ -219,7 +241,42 @@ export async function readClio(get: Fetcher = clioFetch): Promise<ClioData> {
     notes.push(`Clio would not send invoices${why}, so none are copied.`)
   }
 
-  return { contacts: c.rows, matters: m.rows, relationships, activities, bills, notes }
+  let allocations: ClioAllocation[] | undefined
+  if (bills.length) {
+    try {
+      const base = 'id,amount,date,bill{id}'
+      const sets = [
+        `${base},description,voided_at,parent{id,type},source{id,name,type}`,
+        `${base},description,voided_at,parent{id,type}`,
+        `${base},voided_at,parent{id,type}`,
+        `${base},voided_at`,
+        base
+      ]
+      const a = await readAll<ClioAllocation>(get, '/allocations.json', sets)
+      allocations = a.rows
+      const used = sets[a.fieldSet]!
+      if (!used.includes('parent{')) notes.push('Clio would not say which amounts were payments and which were credit notes or write-offs, so all of them come across as payments.')
+      else if (!used.includes('source{')) notes.push('Clio would not say which payments came from trust, so none are marked that way.')
+      if (!used.includes('voided_at')) notes.push('Clio would not say which payments were later voided. Check the amounts paid against Clio.')
+    }
+    catch (e: any) {
+      if (e?.statusCode === 409) throw e
+      notes.push('Clio would not send individual payments, so each invoice shows one amount paid or credited, dated when Clio last marked it.')
+    }
+  }
+
+  let writtenOffIds: number[] | undefined
+  if (activities.length) {
+    try {
+      writtenOffIds = (await readAll<{ id: number }>(get, '/activities.json', ['id'], 'id(asc)', { status: 'written_off' })).rows.map(r => r.id)
+    }
+    catch (e: any) {
+      if (e?.statusCode === 409) throw e
+      notes.push('Clio would not say which time and expenses were written off, so any written off before billing come across as unbilled. Check before invoicing.')
+    }
+  }
+
+  return { contacts: c.rows, matters: m.rows, relationships, activities, bills, allocations, writtenOffIds, notes }
 }
 
 // ── Working out the plan ───────────────────────────────────────────────────
@@ -274,6 +331,7 @@ interface TimeStep {
   billable: boolean
   rateCents: number | null
   billedInClio: boolean
+  writtenOff: boolean
   clioUpdatedAt: Date | null
 }
 
@@ -290,6 +348,7 @@ interface ExpenseStep {
   billable: boolean
   vendorClioId: number | null
   billedInClio: boolean
+  writtenOff: boolean
   clioUpdatedAt: Date | null
   /** A time entry an earlier import made from this expense by mistake; it is removed. */
   replacesTimeId?: string
@@ -309,6 +368,10 @@ interface InvoiceStep {
   /** Paid or credited in Clio: the total less what Clio says is still owed. */
   paidCents: number
   paidOn: string
+  /** The money received, one row per payment in Clio. A row without a Clio id is what Clio's payments did not account for. */
+  receipts: { clioId: number | null, date: string, cents: number, note: string }[]
+  /** Credit notes and write-offs. With the receipts they add up to paidCents. */
+  credits: { clioId: number, date: string, cents: number, reason: string }[]
   /** The entries and other charges on the bill, in Clio's order. */
   lines: { clioId: number, type: 'time' | 'expense' | 'other', flatFee: boolean, date: string | null, description: string, amountCents: number }[]
   clioUpdatedAt: Date | null
@@ -330,7 +393,15 @@ export interface ImportSummary {
     outstandingCents: number
     paid: number
     void: number
+    /** Among the invoices copied this time: payments and credits brought over one by one. */
+    payments?: number
+    credits?: number
+    creditCents?: number
+    /** Invoices whose payments in Clio did not add up to what Clio shows as paid; these show one amount instead. */
+    lumped?: number
   }
+  /** Time and expenses written off in Clio before billing; copied, and never offered for billing. */
+  writtenOff?: number
   contacts: { inClio: number, create: number, link: number, update: number, unchanged: number, skip: number }
   matters: { inClio: number, create: number, update: number, unchanged: number, skip: number }
   parties: { add: number }
@@ -519,6 +590,8 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   const timeSteps: TimeStep[] = []
   const expenseSteps: ExpenseStep[] = []
   const timekeepers = new Set<number>()
+  const writtenOffIds = new Set(data.writtenOffIds ?? [])
+  let writtenOffCount = 0
   let timeInClio = 0
   let expensesInClio = 0
   for (const a of data.activities ?? []) {
@@ -537,7 +610,10 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
     if (!matter) { skip('Its matter is not being copied.'); continue }
     if (!day) { skip('It has no date.'); continue }
     const clioUpdatedAt = asDate(a.updated_at)
-    const billable = a.non_billable !== true
+    const writtenOff = writtenOffIds.has(a.id)
+    if (writtenOff) writtenOffCount++
+    // Written off before billing: kept for the record, and never offered for billing.
+    const billable = a.non_billable !== true && !writtenOff
     const billedInClio = a.billed === true
     const description = cut(clean(a.note) ?? '', 4000)
 
@@ -563,6 +639,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
         billable,
         vendorClioId: a.vendor?.id && known.has(a.vendor.id) ? a.vendor.id : null,
         billedInClio,
+        writtenOff,
         clioUpdatedAt,
         replacesTimeId: misfiled?.id
       })
@@ -586,6 +663,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       billable,
       rateCents: a.flat_rate ? null : cents(a.price),
       billedInClio,
+      writtenOff,
       clioUpdatedAt
     })
   }
@@ -604,11 +682,18 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   for (const m of knownMatters.values()) mattersOfClient.set(m.clientClioId, [...(mattersOfClient.get(m.clientClioId) ?? []), m.clioId])
   const existingInvoices = await db.select({
     id: invoices.id, number: invoices.number, clioId: invoices.clioId, clioUpdatedAt: invoices.clioUpdatedAt,
-    ownPayments: sql<number>`(select count(*)::int from payments p where p.invoice_id = "invoices"."id" and not p.from_clio)`
+    // Money or a write-off recorded here means the invoice has moved on from Clio's copy.
+    ownPayments: sql<number>`(select count(*)::int from payments p where p.invoice_id = "invoices"."id" and not p.from_clio) + (select count(*)::int from invoice_credits c where c.invoice_id = "invoices"."id" and c.clio_id is null)`
   }).from(invoices)
   const invoiceByClio = new Map(existingInvoices.filter(i => i.clioId != null).map(i => [i.clioId!, i]))
   const numberOwner = new Map(existingInvoices.filter(i => i.number).map(i => [i.number!, i.clioId]))
   const invoiceSteps: InvoiceStep[] = []
+  const allocationsOn = new Map<number, ClioAllocation[]>()
+  for (const a of data.allocations ?? []) {
+    if (!a.bill?.id || a.voided_at) continue
+    allocationsOn.set(a.bill.id, [...(allocationsOn.get(a.bill.id) ?? []), a])
+  }
+  let lumped = 0
   let notIssued = 0
   for (const b of data.bills ?? []) {
     const state = String(b.state ?? '').toLowerCase()
@@ -654,6 +739,31 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
     // A number already used here by a different invoice is kept apart rather than refused.
     if (numberOwner.has(number) && numberOwner.get(number) !== b.id) number = `${number}-C`
     numberOwner.set(number, b.id)
+    // Payments and credits one by one, as long as they fit inside what Clio says is settled.
+    const paidOn = asDay(b.paid_at) ?? asDay(b.updated_at) ?? issuedOn
+    let receipts: InvoiceStep['receipts'] = []
+    let credits: InvoiceStep['credits'] = []
+    for (const a of (allocationsOn.get(b.id) ?? []).slice().sort((x, y) => String(x.date ?? '').localeCompare(String(y.date ?? '')) || x.id - y.id)) {
+      const amount = cents(a.amount)
+      if (!amount || amount <= 0) continue
+      const date = asDay(a.date) ?? paidOn
+      const note = cut(clean(a.description) ?? '', 500)
+      if (/credit/i.test(String(a.parent?.type ?? ''))) credits.push({ clioId: a.id, date, cents: amount, reason: note || 'Credit note in Clio' })
+      else {
+        const fromTrust = /trust/i.test(`${a.source?.type ?? ''} ${a.source?.name ?? ''}`)
+        receipts.push({ clioId: a.id, date, cents: amount, note: [fromTrust ? 'Paid from trust in Clio' : 'Paid in Clio', note].filter(Boolean).join(': ') })
+      }
+    }
+    const itemized = receipts.reduce((n, r) => n + r.cents, 0) + credits.reduce((n, c) => n + c.cents, 0)
+    if (itemized > paidCents) {
+      // Clio's payments say more than Clio's balance does (a refund, say). The balance is what counts.
+      if (status !== 'void') lumped++
+      receipts = []
+      credits = []
+    }
+    const rest = paidCents - receipts.reduce((n, r) => n + r.cents, 0) - credits.reduce((n, c) => n + c.cents, 0)
+    if (rest > 0) receipts.push({ clioId: null, date: paidOn, cents: rest, note: 'Paid or credited in Clio' })
+
     invoiceSteps.push({
       clioId: b.id,
       action: !linked ? 'create' : linked.ownPayments > 0 ? 'kept' : isNewer(clioUpdatedAt, linked.clioUpdatedAt) ? 'update' : 'unchanged',
@@ -665,7 +775,9 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       dueOn: asDay(b.due_at),
       totalCents,
       paidCents,
-      paidOn: asDay(b.paid_at) ?? asDay(b.updated_at) ?? issuedOn,
+      paidOn,
+      receipts,
+      credits,
       lines,
       clioUpdatedAt
     })
@@ -713,7 +825,11 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       unpaid: unpaidCopied.length,
       outstandingCents: unpaidCopied.reduce((n, s) => n + s.totalCents - s.paidCents, 0),
       paid: copied.filter(s => s.status === 'paid').length,
-      void: copied.filter(s => s.status === 'void').length
+      void: copied.filter(s => s.status === 'void').length,
+      payments: copied.reduce((n, s) => n + s.receipts.length, 0),
+      credits: copied.reduce((n, s) => n + s.credits.length, 0),
+      creditCents: copied.reduce((n, s) => n + s.credits.reduce((m, c) => m + c.cents, 0), 0),
+      lumped
     },
     contacts: {
       inClio: data.contacts.length,
@@ -731,6 +847,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       skip: problems.filter(p => p.kind === 'matter').length
     },
     parties: { add: parties.length },
+    writtenOff: writtenOffCount,
     notes: data.notes,
     // Contacts and matters first: one of those left out explains many entries left out.
     problems: [...problems].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)).slice(0, 100),
@@ -881,6 +998,7 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     billable: s.billable,
     rateCents: s.rateCents,
     billedInClio: s.billedInClio,
+    writtenOff: s.writtenOff,
     clioUpdatedAt: s.clioUpdatedAt
   })
   for (const batch of chunks(plan.time.filter(s => s.action === 'create'))) {
@@ -908,6 +1026,7 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     billable: s.billable,
     vendorId: s.vendorClioId ? contactId.get(s.vendorClioId) ?? null : null,
     billedInClio: s.billedInClio,
+    writtenOff: s.writtenOff,
     clioUpdatedAt: s.clioUpdatedAt
   })
   for (const batch of chunks(plan.expenses.filter(s => s.action === 'create'))) {
@@ -974,9 +1093,19 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
         description: itemized?.n ? 'Other charges, discounts and adjustments on the Clio bill' : 'Billed in Clio'
       })
     }
+    // Clio's payments and credits replace the ones copied last time. A payment Clio has since moved to another bill moves here too.
     await tx.delete(payments).where(and(eq(payments.invoiceId, id), eq(payments.fromClio, true)))
-    if (s.paidCents > 0) {
-      await tx.insert(payments).values({ invoiceId: id, receivedOn: s.paidOn, amountCents: s.paidCents, method: 'other', notes: 'Paid or credited in Clio', fromClio: true, createdBy: userId })
+    await tx.delete(invoiceCredits).where(and(eq(invoiceCredits.invoiceId, id), isNotNull(invoiceCredits.clioId)))
+    const receiptIds = s.receipts.map(r => r.clioId).filter((x): x is number => x != null)
+    const movedFrom = new Set<string>()
+    if (receiptIds.length) for (const r of await tx.delete(payments).where(inArray(payments.clioId, receiptIds)).returning({ invoiceId: payments.invoiceId })) movedFrom.add(r.invoiceId)
+    if (s.credits.length) for (const r of await tx.delete(invoiceCredits).where(inArray(invoiceCredits.clioId, s.credits.map(c => c.clioId))).returning({ invoiceId: invoiceCredits.invoiceId })) movedFrom.add(r.invoiceId)
+    for (const other of movedFrom) await recalcInvoice(tx, other)
+    if (s.receipts.length) {
+      await tx.insert(payments).values(s.receipts.map(r => ({ invoiceId: id!, receivedOn: r.date, amountCents: r.cents, method: 'other' as const, notes: r.note, fromClio: true, clioId: r.clioId, createdBy: userId })))
+    }
+    if (s.credits.length) {
+      await tx.insert(invoiceCredits).values(s.credits.map(c => ({ invoiceId: id!, creditedOn: c.date, amountCents: c.cents, reason: c.reason, clioId: c.clioId, createdBy: userId })))
     }
     await recalcInvoice(tx, id)
     if (s.status === 'void') await tx.update(invoices).set({ status: 'void', voidReason: 'Void in Clio' }).where(eq(invoices.id, id))

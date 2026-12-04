@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
-import { contacts, emailLog, expenses, invoiceCounters, invoiceLines, invoices, matters, paymentLinks, payments, timeEntries } from '../db/schema'
+import { contacts, emailLog, expenses, invoiceCounters, invoiceCredits, invoiceLines, invoices, matters, paymentLinks, payments, timeEntries } from '../db/schema'
 import { addDays, invoiceTotals } from '#shared/billing'
 import { loadInvoiceSettings } from './settings'
 import { timeValueCents } from '#shared/time'
@@ -125,13 +125,14 @@ export async function recalcInvoice(tx: Tx, invoiceId: string) {
   if (!inv) throw fail(404, 'Invoice not found')
   const lines = await tx.select({ amountCents: invoiceLines.amountCents }).from(invoiceLines).where(eq(invoiceLines.invoiceId, invoiceId))
   const [paid] = await tx.select({ cents: sql<number>`coalesce(sum(${payments.amountCents}), 0)::int` }).from(payments).where(eq(payments.invoiceId, invoiceId))
-  const totals = invoiceTotals(lines.map(l => l.amountCents), inv.discountCents)
+  const [credited] = await tx.select({ cents: sql<number>`coalesce(sum(${invoiceCredits.amountCents}), 0)::int` }).from(invoiceCredits).where(eq(invoiceCredits.invoiceId, invoiceId))
+  const totals = invoiceTotals(lines.map(l => l.amountCents), inv.discountCents, credited?.cents ?? 0)
   const paidCents = paid?.cents ?? 0
   const status = inv.status === 'issued' || inv.status === 'paid'
     ? (paidCents >= totals.totalCents ? 'paid' as const : 'issued' as const)
     : inv.status
   const [after] = await tx.update(invoices)
-    .set({ subtotalCents: totals.subtotalCents, discountCents: totals.discountCents, totalCents: totals.totalCents, paidCents, status, updatedAt: new Date() })
+    .set({ subtotalCents: totals.subtotalCents, discountCents: totals.discountCents, creditedCents: totals.creditedCents, totalCents: totals.totalCents, paidCents, status, updatedAt: new Date() })
     .where(eq(invoices.id, invoiceId)).returning()
   return after!
 }
@@ -194,6 +195,31 @@ export async function issueInvoice(tx: Tx, id: string, today: string) {
     dueOn: inv.dueOn ?? addDays(issuedOn, termsDays)
   }).where(eq(invoices.id, id))
   return await recalcInvoice(tx, id)
+}
+
+/**
+ * Takes an amount off what is still owed on an issued invoice, without money
+ * coming in. Nothing goes in the books. Writing off the whole balance settles the invoice.
+ */
+export async function writeOffInvoice(tx: Tx, id: string, input: { amountCents: number, reason: string, date: string }, userId: string | null) {
+  const inv = await lockInvoice(tx, id, 'open')
+  const balance = inv.totalCents - inv.paidCents
+  if (balance <= 0) throw fail(409, 'Nothing is owed on this invoice.')
+  if (input.amountCents > balance) throw fail(400, 'That is more than the balance due on this invoice.')
+  const [link] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), eq(paymentLinks.status, 'open'))).limit(1)
+  if (link) throw fail(409, 'This invoice has an online payment link for the full balance. Turn the link off first, then write the amount off.')
+  const [credit] = await tx.insert(invoiceCredits).values({ invoiceId: id, creditedOn: input.date, amountCents: input.amountCents, reason: input.reason, createdBy: userId }).returning()
+  return { credit: credit!, invoice: await recalcInvoice(tx, id) }
+}
+
+/** Takes back a write-off made here. One copied from Clio is changed in Clio. */
+export async function removeWriteOff(tx: Tx, id: string, creditId: string) {
+  await lockInvoice(tx, id, 'open')
+  const [credit] = await tx.select().from(invoiceCredits).where(and(eq(invoiceCredits.id, creditId), eq(invoiceCredits.invoiceId, id))).limit(1)
+  if (!credit) throw fail(404, 'Write-off not found')
+  if (credit.clioId != null) throw fail(409, 'This credit was copied from Clio and cannot be removed here.')
+  await tx.delete(invoiceCredits).where(eq(invoiceCredits.id, creditId))
+  return { credit, invoice: await recalcInvoice(tx, id) }
 }
 
 /** Cancels an issued invoice. Its number stays used; its work becomes unbilled again. */
@@ -277,5 +303,6 @@ export async function loadInvoice(db: Db | Tx, id: string) {
   // The open online payment link, else the latest one, so a paid or cancelled link still shows.
   const [paymentLink] = await db.select().from(paymentLinks).where(eq(paymentLinks.invoiceId, id))
     .orderBy(sql`case ${paymentLinks.status} when 'open' then 0 else 1 end`, desc(paymentLinks.createdAt)).limit(1)
-  return { ...row, lines, payments: paid, emails, paymentLink: paymentLink ?? null }
+  const credits = await db.select().from(invoiceCredits).where(eq(invoiceCredits.invoiceId, id)).orderBy(asc(invoiceCredits.creditedOn), asc(invoiceCredits.createdAt))
+  return { ...row, lines, payments: paid, credits, emails, paymentLink: paymentLink ?? null }
 }

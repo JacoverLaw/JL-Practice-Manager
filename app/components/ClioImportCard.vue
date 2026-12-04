@@ -178,6 +178,17 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             {{ preview.invoices.paid.toLocaleString() }} paid<span v-if="preview.invoices.void">, {{ preview.invoices.void.toLocaleString() }} void</span>.
             They keep their Clio numbers. Compare the outstanding figure with Clio before relying on it.
           </p>
+          <p v-if="preview.invoices.payments || preview.invoices.credits">
+            With them come <span class="font-medium">{{ (preview.invoices.payments ?? 0).toLocaleString() }} payments</span><span v-if="preview.invoices.credits">
+              and <span class="font-medium">{{ preview.invoices.credits.toLocaleString() }} credit notes or write-offs</span> ({{ formatCents(preview.invoices.creditCents ?? 0) }})</span>.
+            None of them are entered in the books.
+          </p>
+          <p v-if="preview.invoices.lumped" class="text-muted">
+            On {{ preview.invoices.lumped.toLocaleString() }} invoices Clio's payments add up to more than Clio shows as paid, so each of those shows one amount paid instead.
+          </p>
+          <p v-if="preview.writtenOff" class="text-muted">
+            {{ preview.writtenOff.toLocaleString() }} time entries and expenses were written off in Clio before billing. They are copied, and are not offered for billing.
+          </p>
           <p v-if="preview.invoices.notIssued" class="text-muted">
             {{ preview.invoices.notIssued.toLocaleString() }} draft or unapproved Clio bills are not copied; their time and expenses stay unbilled here.
           </p>

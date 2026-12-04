@@ -35,6 +35,7 @@ export const WIPED: [label: string, table: PgTable][] = [
   ['Invoice lines', s.invoiceLines],
   ['Vendor bill lines', s.billLines],
   ['Payments', s.payments],
+  ['Write-offs and credits', s.invoiceCredits],
   ['Vendor bill payments', s.billPayments],
   ['Payroll run lines', s.payrollRunLines],
   ['Payroll runs', s.payrollRuns],

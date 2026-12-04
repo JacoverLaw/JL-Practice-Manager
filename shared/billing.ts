@@ -54,12 +54,22 @@ export const PaymentInput = z.object({
   notes: z.string().trim().max(1000).nullish()
 })
 
-/** Subtotal, discount actually applied, and total, from line amounts. */
-export function invoiceTotals(lineAmounts: number[], discountCents: number) {
+/**
+ * Subtotal, discount actually applied, credits actually applied, and total, from line amounts.
+ * Credits (write-offs after issue) come off the total, so total less paid is what is owed.
+ */
+export function invoiceTotals(lineAmounts: number[], discountCents: number, creditCents = 0) {
   const subtotalCents = lineAmounts.reduce((n, a) => n + a, 0)
   const discount = Math.max(0, Math.min(discountCents, Math.max(0, subtotalCents)))
-  return { subtotalCents, discountCents: discount, totalCents: Math.max(0, subtotalCents - discount) }
+  const billed = Math.max(0, subtotalCents - discount)
+  const credited = Math.max(0, Math.min(creditCents, billed))
+  return { subtotalCents, discountCents: discount, creditedCents: credited, totalCents: billed - credited }
 }
+
+export const WriteOffInput = z.object({
+  amountCents: z.number().int().min(1).max(100_000_000),
+  reason: z.string().trim().min(1, 'Say why it is being written off').max(500)
+})
 
 export function addDays(day: string, days: number): string {
   const d = new Date(`${day}T12:00:00Z`)

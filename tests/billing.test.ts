@@ -9,9 +9,12 @@ import { addDays, invoiceState, invoiceTotals } from '../shared/billing'
 
 describe('invoice arithmetic', () => {
   it('never discounts below zero', () => {
-    expect(invoiceTotals([10000, 2500], 1500)).toEqual({ subtotalCents: 12500, discountCents: 1500, totalCents: 11000 })
-    expect(invoiceTotals([10000], 99999)).toEqual({ subtotalCents: 10000, discountCents: 10000, totalCents: 0 })
-    expect(invoiceTotals([5000, -8000], 0)).toEqual({ subtotalCents: -3000, discountCents: 0, totalCents: 0 })
+    expect(invoiceTotals([10000, 2500], 1500)).toEqual({ subtotalCents: 12500, discountCents: 1500, creditedCents: 0, totalCents: 11000 })
+    expect(invoiceTotals([10000], 99999)).toEqual({ subtotalCents: 10000, discountCents: 10000, creditedCents: 0, totalCents: 0 })
+    expect(invoiceTotals([5000, -8000], 0)).toEqual({ subtotalCents: -3000, discountCents: 0, creditedCents: 0, totalCents: 0 })
+    // A write-off after issue comes off the total, and never takes it below zero.
+    expect(invoiceTotals([10000], 1000, 2500)).toEqual({ subtotalCents: 10000, discountCents: 1000, creditedCents: 2500, totalCents: 6500 })
+    expect(invoiceTotals([10000], 0, 99999)).toMatchObject({ creditedCents: 10000, totalCents: 0 })
   })
   it('adds days across a month end', () => {
     expect(addDays('2026-12-15', 30)).toBe('2027-01-14')
