@@ -3,8 +3,14 @@ import { EXPENSE_CATEGORIES } from '#shared/time'
 import { parseDollars } from '#shared/practice'
 import { canAccess } from '#shared/roles'
 import { clientCostAccount } from '#shared/billing'
+import { expenseBillBlock } from '#shared/bills'
+import type { ExpenseFileMeta, ExpenseScan } from '#shared/expenseFiles'
 
-/** Add or edit an expense on a matter. */
+/**
+ * Changes a cost on a matter that is not tied to a vendor's expense record:
+ * a soft cost, or an older or bank-entered one. New expenses, and those owed
+ * to a vendor, open in the expense window instead.
+ */
 export interface ExpenseRow {
   id: string
   matterId: string
@@ -15,7 +21,13 @@ export interface ExpenseRow {
   kind: 'hard' | 'soft'
   billable: boolean
   vendorId: string | null
-  billStatus?: 'open' | 'paid' | null
+  billStatus?: 'open' | 'waiting' | 'paid' | null
+  billId?: string | null
+  invoiceId?: string | null
+  fromClio?: boolean
+  fromBank?: boolean
+  fromBillPayment?: boolean
+  files?: ExpenseFileMeta[]
 }
 
 const props = defineProps<{ expense?: ExpenseRow | null, matterId?: string }>()
@@ -41,7 +53,12 @@ const form = reactive({
 
 // Also enter it as a bill to pay, for a cost the vendor has billed but the firm has not paid yet.
 const { user } = useUserSession()
-const canBill = computed(() => !props.expense && !!user.value?.role && canAccess(user.value.role, 'accounting'))
+const mayBill = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
+// An existing expense can become a bill too, unless its money has already gone out (or it is Clio history).
+const billBlock = computed(() => props.expense
+  ? expenseBillBlock({ billStatus: props.expense.billStatus ?? null, fromClio: !!props.expense.fromClio, fromBank: !!props.expense.fromBank, fromBillPayment: !!props.expense.fromBillPayment })
+  : null)
+const canBill = computed(() => mayBill.value && !billBlock.value)
 const bill = reactive({ on: false, number: '', dueOn: '', accountId: undefined as string | undefined })
 const billAccounts = ref<{ id: string, label: string, systemKey: string | null }[]>([])
 // A hard cost the client will repay is an advance; anything else on a matter is the firm's expense.
@@ -63,6 +80,23 @@ const busy = ref(false)
 const error = ref('')
 watch(() => form.vendorId, () => error.value = '')
 
+// Receipts and vendor invoices, kept on the expense at once.
+const files = ref<ExpenseFileMeta[]>([...(props.expense?.files ?? [])])
+function applyScan(r: ExpenseScan) {
+  const notes: string[] = []
+  if (r.incurredOn) form.incurredOn = r.incurredOn
+  if (r.amountCents) form.amount = (r.amountCents / 100).toFixed(2)
+  if (r.description) form.description = r.description
+  if (r.category) form.category = r.category
+  if (r.vendorId) form.vendorId = r.vendorId
+  else if (r.vendorName) notes.push(`The vendor, ${r.vendorName}, is not in your contacts. Add them under Contacts to choose them as Paid to.`)
+  if (r.invoiceNumber) bill.number = r.invoiceNumber
+  if (r.dueOn) bill.dueOn = r.dueOn
+  if (r.alreadyPaid === true) notes.push('The document shows it has been paid.')
+  else if (r.alreadyPaid === false && canBill.value && !bill.on) notes.push('It asks for payment. If the firm has not paid it yet, switch on Not paid yet below; its number and due date are filled in.')
+  return notes
+}
+
 const KINDS = [
   { label: 'Hard cost', value: 'hard', description: 'Paid to someone else, such as a filing fee.' },
   { label: 'Soft cost', value: 'soft', description: 'Firm overhead passed on, such as postage.' }
@@ -73,7 +107,7 @@ async function save() {
   const amountCents = parseDollars(form.amount)
   if (!form.matterId) return void (error.value = 'Choose a matter')
   if (!amountCents) return void (error.value = 'Enter an amount')
-  if (bill.on && !form.vendorId) return void (error.value = 'Choose who it is paid to, so the bill has a vendor')
+  if (bill.on && !form.vendorId) return void (error.value = 'Choose who it is paid to, so it can be paid')
   busy.value = true
   try {
     const body = {
@@ -86,8 +120,9 @@ async function save() {
       billable: form.billable,
       vendorId: form.vendorId ?? null
     }
-    if (props.expense) await $fetch(`/api/expenses/${props.expense.id}`, { method: 'PATCH', body })
-    else await $fetch('/api/expenses', { method: 'POST', body: { ...body, bill: bill.on ? { number: bill.number || null, dueOn: bill.dueOn || null, accountId: bill.accountId ?? null } : null } })
+    const asBill = bill.on ? { number: bill.number || null, dueOn: bill.dueOn || null, accountId: bill.accountId ?? null } : null
+    if (props.expense) await $fetch(`/api/expenses/${props.expense.id}`, { method: 'PATCH', body: { ...body, bill: asBill } })
+    else await $fetch('/api/expenses', { method: 'POST', body: { ...body, bill: asBill } })
     emit('saved')
   }
   catch (e: any) {
@@ -116,6 +151,7 @@ async function remove() {
 
 <template>
   <form class="space-y-4" @submit.prevent="save">
+    <ExpenseFiles v-model="files" v-model:error="error" :owner="expense ? { expenseId: expense.id } : null" :apply="applyScan" />
     <UFormField label="Matter">
       <USelectMenu v-model="form.matterId" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
     </UFormField>
@@ -146,7 +182,8 @@ async function remove() {
     <USwitch v-model="form.billable" label="Bill this to the client" />
 
     <div v-if="canBill" class="space-y-3">
-      <USwitch v-model="bill.on" label="Also add as a bill to pay" description="For a cost the vendor has billed and the firm has not paid yet. It shows under Accounting, Bills until it is paid." />
+      <USwitch v-model="bill.on" label="Not paid yet" description="The vendor has billed the firm and is still owed. It shows in Accounts payable until it is paid." />
+      <UAlert v-if="bill.on && expense" color="warning" variant="subtle" icon="i-lucide-triangle-alert" title="Only if the firm has not paid it yet" description="If the charge is already on the Bank tab or in the books, marking it unpaid would count the cost twice. When the payment shows up on the Bank tab, it is offered there to match. Deleting it from Accounts payable later deletes this expense with it." />
       <div v-if="bill.on" class="rounded-md border border-default p-3 space-y-3">
         <div class="grid grid-cols-2 gap-3">
           <UFormField label="Their invoice number" hint="Optional">
@@ -161,8 +198,8 @@ async function remove() {
         </UFormField>
       </div>
     </div>
-    <p v-else-if="expense?.billStatus" class="text-sm text-muted">
-      <UIcon name="i-lucide-file-text" class="align-text-bottom" /> This expense is also a bill to pay, {{ expense.billStatus === 'paid' ? 'now paid' : 'not yet paid' }}. Changing the amount here changes the bill.
+    <p v-else-if="mayBill && billBlock" class="text-sm text-muted">
+      <UIcon name="i-lucide-info" class="align-text-bottom" /> {{ billBlock }}
     </p>
 
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />

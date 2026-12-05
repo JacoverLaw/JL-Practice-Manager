@@ -48,6 +48,7 @@ export const WIPED: [label: string, table: PgTable][] = [
   ['Books entry lines', s.journalLines],
   ['Books entries', s.journalEntries],
   ['Time entries', s.timeEntries],
+  ['Expense files', s.expenseFiles],
   ['Expenses', s.expenses],
   ['Invoices', s.invoices],
   ['Vendor bills', s.bills],

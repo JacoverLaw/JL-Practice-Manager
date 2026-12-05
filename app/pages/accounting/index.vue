@@ -8,7 +8,7 @@ definePageMeta({ area: 'accounting' })
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
-const TABS = [{ label: 'Bank', value: 'bank' }, { label: 'Bills', value: 'bills' }, { label: 'Payroll', value: 'payroll' }, { label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
+const TABS = [{ label: 'Bank', value: 'bank' }, { label: 'Accounts payable', value: 'bills' }, { label: 'Payroll', value: 'payroll' }, { label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
 const tab = ref<'bank' | 'bills' | 'payroll' | 'accounts' | 'journal' | 'reports'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
 watch(tab, t => router.replace({ query: { tab: t } }))
 
@@ -55,7 +55,7 @@ const openingOpen = ref(false)
 
 // Journal
 const entryOpen = ref(false)
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill', payroll: 'Payroll' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Expense', payroll: 'Payroll' }
 type Entry = NonNullable<typeof data.value>['entries'][number]
 const reversing = ref<Entry | null>(null)
 const reason = ref('')

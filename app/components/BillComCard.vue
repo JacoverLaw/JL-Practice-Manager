@@ -257,7 +257,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
           Filled in when you pay a bill, and changeable there. The fee is booked as a bank fee on its own bank line.
         </p>
       </div>
-      <UCheckbox v-model="fees.passThrough" label="Pass the fee on to the client when the bill is a cost for their matter, as its own line" />
+      <UCheckbox v-model="fees.passThrough" label="Pass the fee on to the client when the expense is a cost for their matter, as its own line" />
       <table class="w-full text-sm">
         <thead>
           <tr class="text-xs text-muted text-left">

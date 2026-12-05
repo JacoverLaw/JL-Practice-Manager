@@ -104,6 +104,13 @@ export const TimeEntryUpdate = z.object({
   rateCents: z.number().int().min(0).max(100_000_000).nullable()
 }).partial()
 
+/** The bill to pay that an expense also becomes, when the vendor has not been paid yet. */
+const ExpenseAsBill = z.object({
+  number: z.string().trim().max(80).nullish().transform(v => v || null),
+  dueOn: isoDate.nullish().transform(v => v || null),
+  accountId: z.string().uuid().nullish().transform(v => v || null)
+})
+
 export const ExpenseInput = z.object({
   matterId: z.string().uuid('Choose a matter'),
   incurredOn: isoDate,
@@ -114,11 +121,9 @@ export const ExpenseInput = z.object({
   billable: z.boolean().default(true),
   vendorId: z.string().uuid().nullable().optional().transform(v => v || null),
   /** Set to also put the expense in the bills to pay, when the vendor has not been paid yet. */
-  bill: z.object({
-    number: z.string().trim().max(80).nullish().transform(v => v || null),
-    dueOn: isoDate.nullish().transform(v => v || null),
-    accountId: z.string().uuid().nullish().transform(v => v || null)
-  }).nullish()
+  bill: ExpenseAsBill.nullish(),
+  /** Receipts or invoices uploaded before the expense was saved. */
+  fileIds: z.array(z.string().uuid()).max(20).default([])
 })
 export type ExpenseInput = z.infer<typeof ExpenseInput>
 
@@ -130,7 +135,10 @@ export const ExpenseUpdate = z.object({
   category: text(100).nullable(),
   kind: z.enum(['hard', 'soft']),
   billable: z.boolean(),
-  vendorId: z.string().uuid().nullable()
+  vendorId: z.string().uuid().nullable(),
+  /** Set to make an existing expense a bill to pay as well. */
+  bill: ExpenseAsBill.nullable(),
+  fileIds: z.array(z.string().uuid()).max(20)
 }).partial()
 
 export const ENTRY_STATES = [

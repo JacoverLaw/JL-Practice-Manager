@@ -92,8 +92,8 @@ function toggleBill(b: OpenBill) {
 }
 function payBills() {
   const parts = Object.entries(billAmounts).map(([billId, v]) => ({ billId, amountCents: cents(v) }))
-  if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each bill ticked')
-  run('bill-payment', { bills: parts }, parts.length === 1 ? 'Payment recorded on the bill' : `Payments recorded on ${parts.length} bills`)
+  if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each expense ticked')
+  run('bill-payment', { bills: parts }, parts.length === 1 ? 'Payment recorded' : `Payments recorded on ${parts.length} expenses`)
 }
 // Every field starts afresh when another line is opened.
 watch(() => [props.line?.id, props.start], () => {
@@ -174,7 +174,7 @@ defineExpose({ submit, leaveOut })
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill', payroll: 'Payroll' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Expense', payroll: 'Payroll' }
 </script>
 
 <template>
@@ -196,7 +196,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
     </header>
     <div class="p-5">
       <div class="space-y-4">
-        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays a bill', value: 'bill' }] : [])]" :content="false" size="xs" />
+        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays an expense', value: 'bill' }] : [])]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_7rem_2rem] gap-2 items-center">
@@ -279,19 +279,19 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
 
         <div v-else-if="mode === 'bill'" class="space-y-3">
           <p class="text-sm text-muted">
-            Tick the bill or bills this paid. The payment is recorded on each bill, entered in the books, and tied to this line in one step.
+            Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first.
           </p>
           <UInput v-model="billSearch" icon="i-lucide-search" placeholder="Search by vendor or their invoice number" class="w-full" />
           <ul v-if="billsListed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">
             <li v-for="b in billsListed" :key="b.id" class="flex items-center gap-3 px-3 py-2">
-              <UCheckbox :model-value="b.id in billAmounts" :aria-label="`Bill from ${b.vendor}`" @update:model-value="toggleBill(b)" />
-              <span class="flex-1 min-w-0 truncate">{{ b.vendor }} <span v-if="b.number" class="text-muted">· No. {{ b.number }}</span><span v-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span></span>
+              <UCheckbox :model-value="b.id in billAmounts" :aria-label="`Expense from ${b.vendor}`" @update:model-value="toggleBill(b)" />
+              <span class="flex-1 min-w-0 truncate">{{ b.vendor }} <span v-if="b.number" class="text-muted">· No. {{ b.number }}</span><span v-if="b.markedPaidOn" class="text-muted"> · marked paid {{ date(b.markedPaidOn) }}</span><span v-else-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span></span>
               <span class="tabular-nums text-muted whitespace-nowrap">owed {{ formatCents(b.balanceCents) }}</span>
-              <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the bill from ${b.vendor}`" />
+              <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the expense from ${b.vendor}`" />
             </li>
           </ul>
           <p v-else class="text-sm">
-            No unpaid bills match. Enter the bill on the Bills tab, or use "Enter in the books" if there was no bill.
+            No unpaid expenses match. Add it under Accounting, Accounts payable, or use "Enter in the books".
           </p>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
           <div class="flex items-center gap-2 text-sm">
