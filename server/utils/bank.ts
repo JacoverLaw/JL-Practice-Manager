@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
-import { invoiceSuggestions, parseBankFile, type BankReconcileView, type OpenInvoice, type ReconcileItem } from '#shared/bank'
+import { invoiceSuggestions, parseBankFile, type BankReconcileView, type BankRuleInput, type OpenInvoice, type ReconcileItem } from '#shared/bank'
 import { billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
 import { pairSameDay } from '#shared/bankFeed'
 import { lockInvoice, recalcInvoice } from './billing'
@@ -89,18 +89,73 @@ export async function importBankFile(tx: Tx, bankAccountId: string, input: { fil
   return { saved: true, ...summary }
 }
 
-/** Fills in a suggested account on lines waiting for review, from the saved rules. The longest matching text wins. */
+/** SQL that is true when rule `r` fits bank line `t`. Every condition the rule sets must hold. */
+const ruleFits = (r = 'r') => `(${r}.bank_account_id is null or ${r}.bank_account_id = t.bank_account_id)
+        and (${r}.direction = 'any' or (${r}.direction = 'out') = (t.amount_cents < 0))
+        and (${r}.min_cents is null or abs(t.amount_cents) >= ${r}.min_cents)
+        and (${r}.max_cents is null or abs(t.amount_cents) <= ${r}.max_cents)
+        and (btrim(${r}.contains) = '' or case ${r}.text_match
+          when 'exact' then lower(btrim(t.description)) = lower(btrim(${r}.contains))
+          when 'starts' then position(lower(btrim(${r}.contains)) in lower(btrim(t.description))) = 1
+          else position(lower(${r}.contains) in lower(t.description)) > 0 end)`
+/**
+ * When several rules fit, the most particular wins: the longest text, then
+ * one that names a bank account, then the narrowest amount range, then one
+ * that names money in or out, then the newest.
+ */
+const ruleOrder = (r = 'r') => `length(btrim(${r}.contains)) desc, (${r}.bank_account_id is not null) desc,
+        (coalesce(${r}.max_cents, 2147483647)::bigint - coalesce(${r}.min_cents, 0)) asc, (${r}.direction = 'any') asc, ${r}.created_at desc`
+const RULE_FITS = sql.raw(ruleFits())
+const RULE_ORDER = sql.raw(ruleOrder())
+
+/** Fills in a suggested account on lines waiting for review, from the saved rules. The most particular fitting rule wins. */
 export async function applyRules(tx: Tx, bankAccountId?: string) {
   const pick = (column: string) => sql`(
       select ${sql.raw(column)} from bank_rules r
       join ledger_accounts a on a.id = r.account_id and not a.archived
-      where (r.bank_account_id is null or r.bank_account_id = t.bank_account_id)
-        and position(lower(r.contains) in lower(t.description)) > 0
-      order by length(r.contains) desc, r.created_at desc limit 1)`
+      where r.active and ${RULE_FITS}
+      order by ${RULE_ORDER} limit 1)`
   await tx.execute(sql`
     update bank_transactions t set suggested_account_id = ${pick('r.account_id')}, payee_id = coalesce(t.payee_id, ${pick('r.payee_id')})
     where t.status = 'new' and t.bank_account_id not in (select id from bank_accounts where kind = 'trust')
       ${bankAccountId ? sql`and t.bank_account_id = ${bankAccountId}` : sql``}`)
+}
+
+/** Lines waiting for review that a rule (saved or being drafted) would fit, for the rule editor. */
+export async function linesFittingRule(db: Db | Tx, rule: BankRuleInput) {
+  const rows = await db.execute<{ id: string, posted_on: string, description: string, amount_cents: number, bank: string, total: number }>(sql`
+    with r as (select ${rule.contains}::text as contains, ${rule.textMatch}::text as text_match, ${rule.direction}::text as direction,
+      ${rule.minCents}::int as min_cents, ${rule.maxCents}::int as max_cents, ${rule.bankAccountId}::uuid as bank_account_id)
+    select t.id, t.posted_on::text, t.description, t.amount_cents, b.name as bank, count(*) over () as total
+    from bank_transactions t cross join r join bank_accounts b on b.id = t.bank_account_id
+    where t.status = 'new' and b.kind <> 'trust' and ${RULE_FITS}
+    order by t.posted_on desc limit 8`)
+  const list = [...rows]
+  return { count: Number(list[0]?.total ?? 0), sample: list.map(l => ({ id: l.id, postedOn: l.posted_on, description: l.description, amountCents: Number(l.amount_cents), bank: l.bank })) }
+}
+
+/** Saves a new rule, or changes one, and refreshes the suggestions on lines waiting for review. */
+export async function saveRule(tx: Tx, id: string | null, rule: BankRuleInput) {
+  const [account] = await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, rule.accountId)).limit(1)
+  if (!account || account.archived) throw ledgerFail(400, 'Choose an account that is in use.')
+  if (account.systemKey && TRUST_ONLY_ACCOUNTS.includes(account.systemKey)) throw ledgerFail(409, `"${account.name}" changes only through the Trust screens.`)
+  if (rule.bankAccountId) {
+    const [bank] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, rule.bankAccountId)).limit(1)
+    if (!bank) throw ledgerFail(400, 'That bank account no longer exists.')
+    if (bank.kind === 'trust') throw ledgerFail(400, 'Trust lines are matched to trust entries, so rules do not apply to them.')
+  }
+  const values = { ...rule, contains: rule.contains.trim(), updatedAt: new Date() }
+  let row
+  if (id) {
+    const [before] = await tx.select().from(bankRules).where(eq(bankRules.id, id)).for('update').limit(1)
+    if (!before) throw ledgerFail(404, 'Rule not found')
+    ;[row] = await tx.update(bankRules).set(values).where(eq(bankRules.id, id)).returning()
+    await applyRules(tx)
+    return { before, after: row! }
+  }
+  ;[row] = await tx.insert(bankRules).values(values).returning()
+  await applyRules(tx)
+  return { before: null, after: row! }
 }
 
 async function lockTxn(tx: Tx, id: string) {
@@ -185,10 +240,14 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, payeeId: payeeId ?? null, expenseId, paidExistingExpense: !!input.paysExpenseId, updatedAt: new Date() })
     .where(eq(bankTransactions.id, id)).returning()
   if (input.remember && input.splits.length === 1) {
+    // A quick "remember" is a plain text rule for this bank account and this direction of money.
+    // It replaces an earlier plain rule for the same text, never one with an amount range.
+    const direction = out ? 'out' : 'in'
     const [same] = await tx.select({ id: bankRules.id }).from(bankRules)
-      .where(and(sql`lower(${bankRules.contains}) = lower(${input.remember})`, sql`${bankRules.bankAccountId} is not distinct from ${account.id}`)).limit(1)
-    if (same) await tx.update(bankRules).set({ accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null }).where(eq(bankRules.id, same.id))
-    else await tx.insert(bankRules).values({ contains: input.remember, bankAccountId: account.id, accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null })
+      .where(and(sql`lower(btrim(${bankRules.contains})) = lower(btrim(${input.remember}))`, sql`${bankRules.bankAccountId} is not distinct from ${account.id}`,
+        eq(bankRules.textMatch, 'contains'), sql`${bankRules.direction} in ('any', ${direction})`, isNull(bankRules.minCents), isNull(bankRules.maxCents))).limit(1)
+    if (same) await tx.update(bankRules).set({ accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null, active: true, updatedAt: new Date() }).where(eq(bankRules.id, same.id))
+    else await tx.insert(bankRules).values({ contains: input.remember.trim(), direction, bankAccountId: account.id, accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null })
     await applyRules(tx, account.id)
   }
   return after!
@@ -386,15 +445,28 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
 }
 
 export async function listRules(db: Db | Tx) {
-  return await db.select({
-    id: bankRules.id, contains: bankRules.contains, bankAccountId: bankRules.bankAccountId, bankAccount: bankAccounts.name,
-    payee: contacts.displayName,
-    accountId: bankRules.accountId, accountCode: ledgerAccounts.code, accountName: ledgerAccounts.name
+  const rules = await db.select({
+    id: bankRules.id, contains: bankRules.contains, textMatch: bankRules.textMatch, direction: bankRules.direction,
+    minCents: bankRules.minCents, maxCents: bankRules.maxCents, active: bankRules.active,
+    bankAccountId: bankRules.bankAccountId, bankAccount: bankAccounts.name,
+    payeeId: bankRules.payeeId, payee: contacts.displayName,
+    accountId: bankRules.accountId, accountCode: ledgerAccounts.code, accountName: ledgerAccounts.name,
+    createdAt: bankRules.createdAt, updatedAt: bankRules.updatedAt
   }).from(bankRules)
     .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, bankRules.accountId))
     .leftJoin(bankAccounts, eq(bankAccounts.id, bankRules.bankAccountId))
     .leftJoin(contacts, eq(contacts.id, bankRules.payeeId))
-    .orderBy(asc(bankRules.contains))
+    .orderBy(asc(sql`lower(${bankRules.contains})`), asc(bankRules.minCents))
+  // How many lines waiting for review each rule is the one suggesting for.
+  const usage = await db.execute<{ id: string, waiting: number }>(sql`
+    select w.id, count(*) as waiting
+    from bank_transactions t join bank_accounts b on b.id = t.bank_account_id and b.kind <> 'trust'
+    cross join lateral (select r.id from bank_rules r join ledger_accounts a on a.id = r.account_id and not a.archived
+      where r.active and ${RULE_FITS} order by ${RULE_ORDER} limit 1) w
+    where t.status = 'new'
+    group by w.id`)
+  const waiting = new Map([...usage].map(u => [u.id, Number(u.waiting)]))
+  return rules.map(r => ({ ...r, waiting: waiting.get(r.id) ?? 0 }))
 }
 
 /**

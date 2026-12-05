@@ -291,3 +291,57 @@ export function invoiceSuggestions(line: { amountCents: number, description: str
     .sort((a, b) => named(b) - named(a) || (a.issuedOn ?? '').localeCompare(b.issuedOn ?? ''))
     .slice(0, 5)
 }
+
+export const RULE_TEXT_MATCHES = [
+  { value: 'contains', label: 'contains' },
+  { value: 'starts', label: 'starts with' },
+  { value: 'exact', label: 'is exactly' }
+] as const
+export const RULE_DIRECTIONS = [
+  { value: 'any', label: 'Money in or out' },
+  { value: 'out', label: 'Money out' },
+  { value: 'in', label: 'Money in' }
+] as const
+
+/** A bank rule as the editor sends it. Amounts are in cents and ignore the sign. */
+export const BankRuleInput = z.object({
+  contains: z.string().trim().max(200),
+  textMatch: z.enum(['contains', 'starts', 'exact']).default('contains'),
+  direction: z.enum(['any', 'in', 'out']).default('any'),
+  minCents: z.number().int().min(0).nullable().default(null),
+  maxCents: z.number().int().min(0).nullable().default(null),
+  bankAccountId: z.string().uuid().nullable().default(null),
+  accountId: z.string().uuid({ message: 'Choose the account to suggest' }),
+  payeeId: z.string().uuid().nullable().default(null),
+  active: z.boolean().default(true)
+}).refine(r => r.contains !== '' || r.minCents != null || r.maxCents != null, { message: 'Give some text to look for, or an amount range', path: ['contains'] })
+  .refine(r => r.minCents == null || r.maxCents == null || r.minCents <= r.maxCents, { message: 'The lowest amount is more than the highest', path: ['maxCents'] })
+export type BankRuleInput = z.infer<typeof BankRuleInput>
+
+/** The rule's conditions in words, such as "Money out · description contains "adobe" · $20.00 to $30.00 · on Chase checking". */
+export function describeRule(r: { contains: string, textMatch: string, direction: string, minCents: number | null, maxCents: number | null, bankAccount?: string | null }, money: (c: number) => string): string {
+  const parts: string[] = []
+  if (r.direction !== 'any') parts.push(r.direction === 'out' ? 'Money out' : 'Money in')
+  if (r.contains.trim()) parts.push(`description ${RULE_TEXT_MATCHES.find(m => m.value === r.textMatch)?.label ?? 'contains'} "${r.contains.trim()}"`)
+  if (r.minCents != null && r.maxCents != null) parts.push(r.minCents === r.maxCents ? `exactly ${money(r.minCents)}` : `${money(r.minCents)} to ${money(r.maxCents)}`)
+  else if (r.minCents != null) parts.push(`${money(r.minCents)} or more`)
+  else if (r.maxCents != null) parts.push(`up to ${money(r.maxCents)}`)
+  if (r.bankAccount) parts.push(`on ${r.bankAccount}`)
+  const text = parts.join(' · ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** A read-only look at an invoice, vendor expense, matter cost or books entry, from the Bank tab. */
+export interface BankPreview {
+  kind: 'invoice' | 'bill' | 'cost' | 'entry'
+  title: string
+  subtitle: string
+  amountCents: number
+  facts: { label: string, value: string, strong?: boolean }[]
+  tables: { title: string, columns: string[], rows: string[][] }[]
+  files: { id: string, fileName: string, contentType: string }[]
+  /** The invoice itself, to show beside the facts. */
+  pdfUrl: string | null
+  /** Where the full record lives in the app. */
+  openUrl: string | null
+}

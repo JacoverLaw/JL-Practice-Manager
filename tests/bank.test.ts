@@ -5,8 +5,8 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankRules, bankTransactions, contacts, expenses, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals, postManualEntry, reverseManualEntry } from '../server/utils/accounting'
-import { acceptSuggestions, categorize, ignoreTxn, importBankFile, listBankAccounts, listBankTransactions, matchToBooks, undoTxn } from '../server/utils/bank'
-import { bankDisplayName, bankGroupKey, parseBankFile, parseCsv, ruleTextFrom } from '../shared/bank'
+import { acceptSuggestions, categorize, ignoreTxn, importBankFile, linesFittingRule, listBankAccounts, listBankTransactions, listRules, matchToBooks, saveRule, undoTxn } from '../server/utils/bank'
+import { BankRuleInput, bankDisplayName, bankGroupKey, describeRule, parseBankFile, parseCsv, ruleTextFrom } from '../shared/bank'
 
 const CHECKING = `Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #
 DEBIT,11/03/2026,"USPTO TRADEMARK FEE 571-272-1000 VA",-350.00,ACH_DEBIT,9650.00,,
@@ -170,6 +170,52 @@ suite('the bank', () => {
     expect(result).toEqual({ posted: 2, left: 1 })
     expect(await bal('6400')).toBe(30000 + 2399 * 2 + 2999)
     expect((await line(checking, 'UNKNOWN SHOP')).status).toBe('new')
+  })
+
+  it('fits rules by text, money in or out, amount range and bank account, the most particular winning', async () => {
+    await bring(checking, 'Posting Date,Description,Amount\n11/22/2026,AMAZON MKTPL 111,-15.00\n11/22/2026,AMAZON MKTPL 222,-480.00\n11/23/2026,AMAZON REFUND 333,15.00\n11/23/2026,SQ *COFFEE SHOP,-4.50\n')
+    const rule = (r: Record<string, unknown> & { accountId: string }) => db.transaction(tx => saveRule(tx, null, BankRuleInput.parse(r)))
+    // Small Amazon charges are office supplies; large ones are equipment. Money in is left alone.
+    await rule({ contains: 'amazon', direction: 'out', maxCents: 10000, accountId: acct['6400']! })
+    const big = await rule({ contains: 'amazon', direction: 'out', minCents: 10001, accountId: acct['1500']! })
+    // Anything up to $5, by amount alone.
+    const small = await rule({ contains: '', maxCents: 500, accountId: acct['6420']! })
+    const sugg = async (like: string) => (await line(checking, like)).suggestedAccountId
+    expect(await sugg('MKTPL 111')).toBe(acct['6400'])
+    expect(await sugg('MKTPL 222')).toBe(acct['1500'])
+    expect(await sugg('AMAZON REFUND')).toBeNull()
+    expect(await sugg('COFFEE')).toBe(acct['6420'])
+    // "Starts with" compares the start of the description; a longer text wins over a shorter one.
+    const starts = await rule({ contains: 'amazon mktpl', textMatch: 'starts', accountId: acct['6420']! })
+    expect(await sugg('MKTPL 111')).toBe(acct['6420'])
+    // A rule switched off stops suggesting.
+    await db.transaction(tx => saveRule(tx, starts.after.id, BankRuleInput.parse({ ...starts.after, active: false })))
+    expect(await sugg('MKTPL 111')).toBe(acct['6400'])
+    // "Is exactly" needs the whole description.
+    await rule({ contains: 'amazon mktpl', textMatch: 'exact', accountId: acct['6420']! })
+    expect(await sugg('MKTPL 111')).toBe(acct['6400'])
+    await rule({ contains: 'amazon mktpl 222', textMatch: 'exact', accountId: acct['6400']! })
+    expect(await sugg('MKTPL 222')).toBe(acct['6400'])
+    // Testing a draft rule lists the lines it would fit, without saving it.
+    const fits = await linesFittingRule(db, BankRuleInput.parse({ contains: 'amazon', minCents: 1000, maxCents: 2000, accountId: acct['6400']! }))
+    expect(fits.count).toBe(2)
+    expect(fits.sample.map(f => f.amountCents).sort((a, b) => a - b)).toEqual([-1500, 1500])
+    // Editing a rule re-suggests; the list says how many waiting lines each rule is suggesting for.
+    await db.transaction(tx => saveRule(tx, big.after.id, BankRuleInput.parse({ ...big.after, accountId: acct['6400']! })))
+    const rules = await listRules(db)
+    expect(rules.find(r => r.id === big.after.id)).toMatchObject({ accountId: acct['6400'], waiting: 0 })
+    // The coffee and the $5.00 "UNKNOWN SHOP" line from earlier.
+    expect(rules.find(r => r.id === small.after.id)!.waiting).toBe(2)
+    expect(describeRule({ contains: 'amazon', textMatch: 'contains', direction: 'out', minCents: 10001, maxCents: null, bankAccount: 'Checking' }, c => `$${(c / 100).toFixed(2)}`))
+      .toBe('Money out · description contains "amazon" · $100.01 or more · on Checking')
+    // A rule needs some condition, and the range must run low to high.
+    expect(() => BankRuleInput.parse({ contains: ' ', accountId: acct['6400']! })).toThrow(/text to look for/)
+    expect(() => BankRuleInput.parse({ contains: 'x', minCents: 5, maxCents: 1, accountId: acct['6400']! })).toThrow(/lowest amount/)
+    // Take these lines away again so later checks count as before.
+    for (const like of ['MKTPL 111', 'MKTPL 222', 'AMAZON REFUND', 'COFFEE']) {
+      const l = await line(checking, like)
+      await db.delete(bankTransactions).where(eq(bankTransactions.id, l.id))
+    }
   })
 
   it('undoes an entry by reversing it, and puts the line back for review', async () => {
