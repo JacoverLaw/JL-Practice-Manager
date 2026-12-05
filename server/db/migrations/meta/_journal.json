@@ -239,6 +239,13 @@
       "when": 1796425362172,
       "tag": "0033_expense_files",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796428678010,
+      "tag": "0034_expenses_paid_unpaid",
+      "breakpoints": true
     }
   ]
 }

@@ -9,8 +9,8 @@ export default defineEventHandler(async (event) => {
   await requireArea(event, 'practice')
   const { id } = await getValidatedRouterParams(event, Params.parse)
   const [gone] = await useDb().delete(expenseFiles).where(eq(expenseFiles.id, id))
-    .returning({ id: expenseFiles.id, expenseId: expenseFiles.expenseId, fileName: expenseFiles.fileName, sizeBytes: expenseFiles.sizeBytes })
+    .returning({ id: expenseFiles.id, expenseId: expenseFiles.expenseId, billId: expenseFiles.billId, fileName: expenseFiles.fileName, sizeBytes: expenseFiles.sizeBytes })
   if (!gone) throw createError({ statusCode: 404, statusMessage: 'File not found' })
-  if (gone.expenseId) await audit(event, { action: 'expense.file_removed', entity: 'expense', entityId: gone.expenseId, before: gone })
+  if (gone.expenseId || gone.billId) await audit(event, { action: 'expense.file_removed', entity: gone.expenseId ? 'expense' : 'bill', entityId: (gone.expenseId ?? gone.billId)!, before: gone })
   return { ok: true }
 })

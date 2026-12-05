@@ -286,13 +286,15 @@ const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () =>
 export const expenseFiles = pgTable('expense_files', {
   id: uuid('id').primaryKey().defaultRandom(),
   expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'cascade' }),
+  /** Kept with the vendor's expense record instead, for a cost with no matter or split across several. */
+  billId: uuid('bill_id').references((): AnyPgColumn => bills.id, { onDelete: 'cascade' }),
   fileName: text('file_name').notNull(),
   contentType: text('content_type').notNull(),
   sizeBytes: integer('size_bytes').notNull(),
   data: bytea('data').notNull(),
   uploadedBy: uuid('uploaded_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
-}, t => [index('expense_files_expense_idx').on(t.expenseId)])
+}, t => [index('expense_files_expense_idx').on(t.expenseId), index('expense_files_bill_idx').on(t.billId)])
 
 // ── Billing ────────────────────────────────────────────────────────────────
 
@@ -715,6 +717,13 @@ export const bills = pgTable('bills', {
   status: text('status').notNull().default('open'),
   /** The same bill at BILL, once it has been sent there to pay. */
   billExternalId: text('bill_external_id'),
+  /**
+   * Set when someone says it is paid but the money has not reached the books
+   * yet: it waits for its bank or card line, which records the payment.
+   */
+  markedPaidOn: date('marked_paid_on'),
+  /** The account it was said to be paid from, to find its bank line. */
+  markedPaidFrom: uuid('marked_paid_from').references(() => bankAccounts.id),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -746,7 +755,9 @@ export const billPayments = pgTable('bill_payments', {
   billId: uuid('bill_id').notNull().references(() => bills.id),
   paidOn: date('paid_on').notNull(),
   amountCents: integer('amount_cents').notNull(),
-  bankAccountId: uuid('bank_account_id').notNull().references(() => bankAccounts.id),
+  /** Null when the owner paid it personally: then it is owed back to them (2300). */
+  bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id),
+  paidPersonally: boolean('paid_personally').notNull().default(false),
   reference: text('reference'),
   journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
   /** The bank or card line this payment was recorded from, so undoing that match takes the payment back off the bill. */

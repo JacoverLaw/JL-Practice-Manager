@@ -46,14 +46,14 @@ export function sniffType(data: Buffer): ExpenseFileType | null {
  * scanned before it is saved) it waits unattached; files left that way for a
  * day are cleared out on the next upload.
  */
-export async function storeExpenseFile(db: Db | Tx, input: { fileName: string, data: Buffer, expenseId: string | null }, userId: string) {
+export async function storeExpenseFile(db: Db | Tx, input: { fileName: string, data: Buffer, expenseId: string | null, billId?: string | null }, userId: string) {
   if (!input.data.length) throw ledgerFail(400, 'That file is empty.')
   if (input.data.length > EXPENSE_FILE_MAX_BYTES) throw ledgerFail(413, 'That file is too large. Use one under 20 MB.')
   const contentType = sniffType(input.data)
   if (!contentType) throw ledgerFail(400, 'Attach a PDF or a photo (JPEG, PNG or WebP).')
-  await db.delete(expenseFiles).where(and(isNull(expenseFiles.expenseId), lt(expenseFiles.createdAt, new Date(Date.now() - 24 * 3600_000))))
+  await db.delete(expenseFiles).where(and(isNull(expenseFiles.expenseId), isNull(expenseFiles.billId), lt(expenseFiles.createdAt, new Date(Date.now() - 24 * 3600_000))))
   const fileName = (input.fileName.replace(/[\\/\r\n"]/g, '_').trim() || 'document').slice(0, 200)
-  const [row] = await db.insert(expenseFiles).values({ expenseId: input.expenseId, fileName, contentType, sizeBytes: input.data.length, data: input.data, uploadedBy: userId })
+  const [row] = await db.insert(expenseFiles).values({ expenseId: input.expenseId, billId: input.billId ?? null, fileName, contentType, sizeBytes: input.data.length, data: input.data, uploadedBy: userId })
     .returning({ id: expenseFiles.id, fileName: expenseFiles.fileName, contentType: expenseFiles.contentType, sizeBytes: expenseFiles.sizeBytes })
   return row!
 }
@@ -61,7 +61,7 @@ export async function storeExpenseFile(db: Db | Tx, input: { fileName: string, d
 /** Ties files uploaded before the expense was saved to it. Only unattached files can be claimed. */
 export async function attachExpenseFiles(tx: Tx, expenseId: string, fileIds: string[]) {
   if (!fileIds.length) return
-  const rows = await tx.update(expenseFiles).set({ expenseId }).where(and(inArray(expenseFiles.id, fileIds), isNull(expenseFiles.expenseId))).returning({ id: expenseFiles.id })
+  const rows = await tx.update(expenseFiles).set({ expenseId }).where(and(inArray(expenseFiles.id, fileIds), isNull(expenseFiles.expenseId), isNull(expenseFiles.billId))).returning({ id: expenseFiles.id })
   if (rows.length !== new Set(fileIds).size) throw ledgerFail(409, 'One of the attached files is gone or already belongs to another expense. Attach it again.')
 }
 
