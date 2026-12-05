@@ -7,7 +7,7 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 export type SystemAccount = 'operating_bank' | 'trust_bank' | 'client_trust_funds' | 'fee_income' | 'reimbursed_costs'
   | 'client_costs_advanced' | 'client_costs_paid' | 'credit_card' | 'opening_balances'
   | 'payroll_liabilities' | 'officer_salary' | 'staff_wages' | 'payroll_taxes' | 'payroll_fees' | 'employee_benefits'
-  | 'merchant_fees' | 'due_to_shareholder'
+  | 'merchant_fees' | 'due_to_shareholder' | 'retained_earnings'
 
 /** Accounts only the Trust screens may post to, so the trust ledger and the books can never drift apart. */
 export const TRUST_ONLY_ACCOUNTS: readonly string[] = ['trust_bank', 'client_trust_funds']
