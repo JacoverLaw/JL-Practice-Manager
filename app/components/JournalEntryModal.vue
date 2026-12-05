@@ -72,7 +72,7 @@ async function save() {
             <span>Account</span><span class="text-right">Debit</span><span class="text-right">Credit</span><span />
           </div>
           <div v-for="(line, i) in form.lines" :key="i" class="grid grid-cols-[1fr_7rem_7rem_2rem] gap-2 items-center">
-            <USelectMenu v-model="line.accountId" :items="items" value-key="id" placeholder="Choose an account" class="w-full" />
+            <PickOrAdd v-model="line.accountId" kind="account" :items="items" placeholder="Choose an account" class="w-full" />
             <UInput v-model="line.debit" inputmode="decimal" placeholder="0.00" :ui="{ base: 'text-right' }" :aria-label="`Debit, line ${i + 1}`" @update:model-value="typed(line, 'debit')" />
             <UInput v-model="line.credit" inputmode="decimal" placeholder="0.00" :ui="{ base: 'text-right' }" :aria-label="`Credit, line ${i + 1}`" @update:model-value="typed(line, 'credit')" />
             <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="form.lines.length <= 2" aria-label="Remove line" @click="form.lines.splice(i, 1)" />

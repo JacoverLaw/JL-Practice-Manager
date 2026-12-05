@@ -39,19 +39,21 @@ watch(lines, (rows) => {
 }, { immediate: true })
 
 // What the app makes of a line, in the order it is surest.
-type Kind = 'match' | 'invoice' | 'bill' | 'rule' | 'none'
+type Kind = 'match' | 'invoice' | 'bill' | 'cost' | 'rule' | 'none'
 const exact = (l: BankLine) => l.candidates.find(c => c.exact)
 function kindOf(l: BankLine): Kind {
   if (exact(l)) return 'match'
   if (l.invoices.length) return 'invoice'
   if (l.bills.length) return 'bill'
+  if (l.costs?.length) return 'cost'
   if (!isTrust.value && l.suggestedAccountId) return 'rule'
   return 'none'
 }
 const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 'success' | 'info' | 'neutral', action: string }> = {
   match: { label: 'Already in the books', color: 'primary', action: 'Match' },
   invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
-  bill: { label: 'Pays a bill', color: 'info', action: 'Record payment' },
+  bill: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
+  cost: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
   rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
 }
 function hintText(l: BankLine) {
@@ -59,6 +61,7 @@ function hintText(l: BankLine) {
   if (k === 'match') return exact(l)!.memo
   if (k === 'invoice') return `Invoice ${l.invoices[0]!.number ?? ''} · ${l.invoices[0]!.client}${l.invoices.length > 1 ? ` (and ${l.invoices.length - 1} more for this amount)` : ''}`
   if (k === 'bill') return `${l.bills[0]!.vendor}${l.bills[0]!.number ? ` · No. ${l.bills[0]!.number}` : ''}${l.bills.length > 1 ? ` (and ${l.bills.length - 1} more for this amount)` : ''}`
+  if (k === 'cost') return `${l.costs![0]!.matter}${l.costs![0]!.description ? ` · ${l.costs![0]!.description}` : ''}${l.costs!.length > 1 ? ` (and ${l.costs!.length - 1} more for this amount)` : ''}`
   if (k === 'rule') return accountLabel(l.suggestedAccountId) ?? ''
   return ''
 }
@@ -67,7 +70,7 @@ const oneClick = (l: BankLine) => {
   const k = kindOf(l)
   return k === 'match' || k === 'rule' || (k === 'invoice' && l.invoices.length === 1) || (k === 'bill' && l.bills.length === 1)
 }
-const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
+const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', cost: 'bill', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
 
 // Filters over the list.
 const direction = ref<'all' | 'in' | 'out'>('all')
@@ -138,7 +141,7 @@ function quick(l: BankLine): [path: string, body: Record<string, unknown>, done:
   const k = kindOf(l)
   if (k === 'match') return ['match', { lineIds: exact(l)!.together ?? [exact(l)!.lineId] }, 'Matched']
   if (k === 'invoice') return ['invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment on invoice ${l.invoices[0]!.number ?? ''}`.trim()]
-  if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the bill from ${l.bills[0]!.vendor}`]
+  if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the expense from ${l.bills[0]!.vendor}`]
   return ['categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, `Entered to ${accountLabel(chosen[l.id]) ?? 'the books'}`]
 }
 async function finish(ids: string[], what: string, message: string) {
@@ -394,7 +397,7 @@ const cols = computed(() => selected.value
       <div class="w-full xl:flex-1 min-w-0 space-y-3">
         <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
           <span class="font-medium">{{ ticked.length }} ticked</span>
-          <USelectMenu v-model="bulkAccount" :items="choices" value-key="id" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
+          <PickOrAdd v-model="bulkAccount" kind="account" @created="refreshSetup()" :items="choices" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
           <UButton size="sm" :label="`Enter ${ticked.length}`" :disabled="!bulkAccount" :loading="busy === 'bulk'" @click="enterTicked" />
           <UButton size="sm" color="neutral" variant="outline" icon="i-lucide-eye-off" label="Leave out" :disabled="busy === 'bulk'" @click="leaveOutTicked" />
           <span class="flex-1" />
@@ -450,7 +453,7 @@ const cols = computed(() => selected.value
                       </div>
                     </template>
                     <span v-else-if="selected || isTrust" class="text-xs text-muted">{{ isTrust ? 'No trust entry for this amount yet' : 'Not recognised' }}</span>
-                    <USelectMenu v-else v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
+                    <PickOrAdd v-else v-model="chosen[l.id]" kind="account" @created="refreshSetup()" :account-type="l.amountCents > 0 ? 'income' : 'expense'" :items="choices" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
                   </div>
                   <div v-if="!selected" class="flex justify-end items-center gap-1" @click.stop>
                     <UButton v-if="kindOf(l) !== 'none'" size="xs" :color="kindOf(l) === 'rule' ? 'primary' : 'primary'" :variant="oneClick(l) ? 'solid' : 'outline'" :label="oneClick(l) ? KIND[kindOf(l) as 'match'].action : 'Choose'" :loading="busy === l.id" @click="accept(l)" />
@@ -505,7 +508,7 @@ const cols = computed(() => selected.value
         v-if="selected" ref="panel" class="w-full xl:w-[28rem] shrink-0 order-first xl:order-none xl:sticky xl:top-4"
         :line="selected" :similar="similar" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust"
         :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id"
-        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)"
+        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)" @added="refreshSetup()"
       />
     </div>
 

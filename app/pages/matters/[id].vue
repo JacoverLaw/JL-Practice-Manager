@@ -514,11 +514,7 @@ const showConflict = ref(false)
           <TimeEntryForm v-if="adding === 'time'" :entry="null" :matter-id="matter.id" @saved="added" @cancel="adding = null" />
         </template>
       </UModal>
-      <UModal v-model:open="addCostOpen" title="Add expense" description="A cost paid or incurred for a matter.">
-        <template #body>
-          <ExpenseForm v-if="adding === 'expense'" :expense="null" :matter-id="matter.id" @saved="added" @cancel="adding = null" />
-        </template>
-      </UModal>
+      <ExpenseModal v-model:open="addCostOpen" :bill-id="null" :matter-id="matter.id" start="client" @done="added" />
 
       <UModal v-model:open="editing" title="Edit matter" :description="matter.number" :ui="{ content: 'sm:max-w-2xl' }">
         <template #body>
@@ -536,7 +532,7 @@ const showConflict = ref(false)
         <template #body>
           <form class="space-y-4" @submit.prevent="addParty">
             <UFormField label="Contact">
-              <USelectMenu v-model="newParty.contactId" :items="contactItems" value-key="id" label-key="displayName" placeholder="Search your contacts" class="w-full" />
+              <PickOrAdd v-model="newParty.contactId" kind="contact" :items="contactItems" label-key="displayName" placeholder="Search your contacts" class="w-full" />
             </UFormField>
             <UFormField label="Role">
               <USelect v-model="newParty.role" :items="[...MATTER_ROLES]" class="w-full" />

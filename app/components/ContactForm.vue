@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { splitPersonName } from '#shared/pickers'
+
 /** Create or edit a contact. Emits the saved record; the parent decides what to do next. */
 interface ContactRecord {
   id: string
@@ -16,21 +18,41 @@ interface ContactRecord {
   isVendor?: boolean
 }
 
-const props = defineProps<{ contact?: ContactRecord | null, defaultType?: 'person' | 'company' }>()
+const props = defineProps<{
+  contact?: ContactRecord | null
+  defaultType?: 'person' | 'company'
+  /** A name typed in a picker, to start a new contact with. */
+  defaultName?: string
+  /** Start a new contact ticked as a vendor. */
+  defaultVendor?: boolean
+}>()
 const emit = defineEmits<{ saved: [contact: ContactRecord], cancel: [] }>()
 
+const typed = props.contact ? '' : (props.defaultName ?? '').trim()
+const startType = props.contact?.type ?? props.defaultType ?? 'person'
+const split = splitPersonName(typed)
 const form = reactive({
-  type: props.contact?.type ?? props.defaultType ?? 'person',
-  firstName: props.contact?.firstName ?? '',
-  lastName: props.contact?.lastName ?? '',
-  companyName: props.contact?.companyName ?? '',
+  type: startType,
+  firstName: props.contact?.firstName ?? (startType === 'person' ? split.firstName : ''),
+  lastName: props.contact?.lastName ?? (startType === 'person' ? split.lastName : ''),
+  companyName: props.contact?.companyName ?? (startType === 'company' ? typed : ''),
   companyId: props.contact?.companyId ?? undefined as string | undefined,
   jobTitle: props.contact?.jobTitle ?? '',
   email: props.contact?.email ?? '',
   phone: props.contact?.phone ?? '',
   address: props.contact?.address ?? '',
   notes: props.contact?.notes ?? '',
-  isVendor: props.contact?.isVendor ?? false
+  isVendor: props.contact?.isVendor ?? props.defaultVendor ?? false
+})
+// A typed name follows a switch between person and company, until either is edited by hand.
+watch(() => form.type, (type) => {
+  if (!typed) return
+  if (type === 'company' && !form.companyName && form.firstName === split.firstName && form.lastName === split.lastName) {
+    Object.assign(form, { companyName: typed, firstName: '', lastName: '' })
+  }
+  else if (type === 'person' && !form.firstName && !form.lastName && form.companyName === typed) {
+    Object.assign(form, { ...split, companyName: '' })
+  }
 })
 
 const { data: companies } = await useFetch('/api/contacts', {
@@ -81,10 +103,10 @@ async function save() {
       </div>
       <div class="grid grid-cols-2 gap-3">
         <UFormField label="Company">
-          <USelectMenu
+          <PickOrAdd
             v-model="form.companyId"
+            kind="company"
             :items="companies ?? []"
-            value-key="id"
             label-key="displayName"
             placeholder="None"
             clear
@@ -115,7 +137,7 @@ async function save() {
       <UTextarea v-model="form.notes" :rows="2" autoresize class="w-full" />
     </UFormField>
 
-    <UCheckbox v-model="form.isVendor" label="Vendor" description="Someone the firm buys from. Vendors are listed first when you enter a bill or an expense." />
+    <UCheckbox v-model="form.isVendor" label="Vendor" description="Someone the firm buys from. Vendors are listed first when you add an expense." />
 
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />
 

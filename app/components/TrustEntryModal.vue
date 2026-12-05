@@ -62,7 +62,7 @@ async function save() {
     <template #body>
       <form class="space-y-4" @submit.prevent="save">
         <UFormField v-if="!matterId" label="Matter">
-          <USelectMenu v-model="form.matterId" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
+          <PickOrAdd v-model="form.matterId" kind="matter" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
         </UFormField>
         <p v-if="balance !== null" class="text-sm text-muted">
           This matter holds <span class="font-medium text-highlighted">{{ formatCents(balance) }}</span> in trust.

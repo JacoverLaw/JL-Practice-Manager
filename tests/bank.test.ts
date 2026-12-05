@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankRules, bankTransactions, ledgerAccounts, users } from '../server/db/schema'
+import { bankAccounts, bankRules, bankTransactions, contacts, expenses, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals, postManualEntry, reverseManualEntry } from '../server/utils/accounting'
 import { acceptSuggestions, categorize, ignoreTxn, importBankFile, listBankAccounts, listBankTransactions, matchToBooks, undoTxn } from '../server/utils/bank'
 import { bankDisplayName, bankGroupKey, parseBankFile, parseCsv, ruleTextFrom } from '../shared/bank'
@@ -256,6 +256,35 @@ suite('the bank', () => {
     expect(await bal('1000')).toBe(books)
     expect((await listBankTransactions(db, { bankAccountId: checking, status: 'ignored', limit: 100 })).map(l => l.note)).toEqual(['Personal, repaid'])
     expect((await db.transaction(tx => undoTxn(tx, shop.id, userId))).status).toBe('new')
+  })
+
+  it('pays a cost already on a matter, such as one from Clio, without adding a second cost', async () => {
+    const [client] = await db.insert(contacts).values({ type: 'company', companyName: 'Halcyon', displayName: 'Halcyon' }).returning()
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [m] = await db.insert(matters).values({ number: 7001, title: 'Halcyon mark', clientId: client!.id, statusId: status!.id, openedOn: '2026-11-01', billingMode: 'hourly' } as typeof matters.$inferInsert).returning()
+    const [cost] = await db.insert(expenses).values({ matterId: m!.id, userId, incurredOn: '2026-11-18', amountCents: 21500, description: 'Foreign filing fee', kind: 'hard', billable: true, clioId: 555 }).returning()
+    await bring(checking, 'Posting Date,Description,Amount\n11/20/2026,WIRE TO ASSOCIATE,-215.00\n')
+    const wire = await line(checking, 'WIRE TO ASSOCIATE')
+    const listed = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 100 })).find(l => l.id === wire.id)!
+    expect(listed.costs.map(c => [c.id, c.fromClio])).toEqual([[cost!.id, true]])
+    const before = await bal('1300')
+    const costsBefore = await db.$count(expenses)
+    // Whatever account the screen sends, a billable cost goes to client costs advanced.
+    await db.transaction(tx => categorize(tx, wire.id, { splits: [{ accountId: acct['6000'] ?? acct['1300']!, amountCents: 21500 }], paysExpenseId: cost!.id }, userId))
+    expect(await bal('1300')).toBe(before + 21500)
+    expect(await db.$count(expenses)).toBe(costsBefore)
+    const [after] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, wire.id))
+    expect(after).toMatchObject({ status: 'posted', expenseId: cost!.id, paidExistingExpense: true })
+    // Paid now: it is not offered again.
+    const again = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 100 }))
+    expect(again.flatMap(l => l.costs.map(c => c.id))).not.toContain(cost!.id)
+    // Undo takes the payment back off and keeps the cost on the matter.
+    await db.transaction(tx => undoTxn(tx, wire.id, userId))
+    expect(await bal('1300')).toBe(before)
+    expect(await db.$count(expenses)).toBe(costsBefore)
+    // A different amount is refused.
+    await db.update(expenses).set({ amountCents: 20000 }).where(eq(expenses.id, cost!.id))
+    await expect(db.transaction(tx => categorize(tx, wire.id, { splits: [{ accountId: acct['1300']!, amountCents: 21500 }], paysExpenseId: cost!.id }, userId))).rejects.toThrow(/different amounts/)
   })
 
   it('keeps the books in balance throughout', async () => {

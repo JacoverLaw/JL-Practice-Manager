@@ -8,8 +8,10 @@ definePageMeta({ area: 'accounting' })
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
-const TABS = [{ label: 'Bank', value: 'bank' }, { label: 'Bills', value: 'bills' }, { label: 'Payroll', value: 'payroll' }, { label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }, { label: 'Reports', value: 'reports' }]
-const tab = ref<'bank' | 'bills' | 'payroll' | 'accounts' | 'journal' | 'reports'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
+const TABS = [{ label: 'Bank', value: 'bank' }, { label: 'Accounts payable', value: 'bills' }, { label: 'Payroll', value: 'payroll' }, { label: 'Accounts', value: 'accounts' }, { label: 'Journal', value: 'journal' }]
+// Reports moved to their own section; old links to the Reports tab go there.
+if (route.query.tab === 'reports') await navigateTo('/reports', { replace: true })
+const tab = ref<'bank' | 'bills' | 'payroll' | 'accounts' | 'journal'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
 watch(tab, t => router.replace({ query: { tab: t } }))
 
 const { data, refresh } = await useFetch('/api/accounting')
@@ -55,7 +57,7 @@ const openingOpen = ref(false)
 
 // Journal
 const entryOpen = ref(false)
-const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Bill', payroll: 'Payroll' }
+const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', manual: 'By hand', bank: 'Bank', bill: 'Expense', payroll: 'Payroll' }
 type Entry = NonNullable<typeof data.value>['entries'][number]
 const reversing = ref<Entry | null>(null)
 const reason = ref('')
@@ -91,6 +93,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
           <UButton v-if="tab === 'accounts'" color="neutral" variant="subtle" icon="i-lucide-flag" label="Opening balances" @click="openingOpen = true" />
           <UButton v-if="tab === 'accounts'" icon="i-lucide-plus" label="Add account" @click="editAccount(null)" />
           <UButton v-if="tab === 'journal'" icon="i-lucide-plus" label="New entry" @click="entryOpen = true" />
+          <UButton color="neutral" variant="ghost" icon="i-lucide-bar-chart-3" label="Reports" to="/reports" />
         </template>
       </AppNavbar>
       <UDashboardToolbar>
@@ -158,8 +161,6 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
           </p>
         </UCard>
       </div>
-
-      <AccountingReports v-else />
 
       <AccountModal v-model:open="accountOpen" :account="editing" @saved="refresh()" />
       <JournalEntryModal v-model:open="entryOpen" :accounts="data?.accounts ?? []" @saved="refresh()" />

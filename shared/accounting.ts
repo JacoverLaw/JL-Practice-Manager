@@ -101,3 +101,14 @@ export function toCsv(rows: (string | number | null | undefined)[][]): string {
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
   }).join(',')).join('\r\n') + '\r\n'
 }
+
+/** The reports under Reports, Accounting. */
+export const ACCOUNTING_REPORTS = [
+  { value: 'profit-and-loss', label: 'Profit and loss', description: 'Income less expenses for a period' },
+  { value: 'balance-sheet', label: 'Balance sheet', description: 'What the firm owns and owes on a day' },
+  { value: 'trial-balance', label: 'Trial balance', description: 'Every account\'s balance, for your accountant' },
+  { value: 'receivables', label: 'Accounts receivable', description: 'Unpaid invoices by days past due' },
+  { value: 'payables', label: 'Accounts payable', description: 'Unpaid bills by days past due' },
+  { value: 'payees', label: 'Payees (1099)', description: 'What each payee was paid in a year' }
+] as const
+export type AccountingReport = typeof ACCOUNTING_REPORTS[number]['value']

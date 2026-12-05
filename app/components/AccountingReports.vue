@@ -1,14 +1,9 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
+import type { AccountingReport } from '#shared/accounting'
 
-/** Profit and loss, balance sheet and trial balance for a chosen period, each downloadable. */
-const report = ref<'profit-and-loss' | 'balance-sheet' | 'trial-balance' | 'payees'>('profit-and-loss')
-const REPORTS = [
-  { label: 'Profit and loss', value: 'profit-and-loss' },
-  { label: 'Balance sheet', value: 'balance-sheet' },
-  { label: 'Trial balance', value: 'trial-balance' },
-  { label: 'Payees (1099)', value: 'payees' }
-]
+/** Profit and loss, balance sheet, trial balance, receivables and payables for a chosen period, each downloadable. */
+const report = defineModel<AccountingReport>('report', { default: 'profit-and-loss' })
 const { period, customFrom, customTo, range, periods } = useReportPeriod('this_year')
 // A balance sheet or trial balance is as of a day; a future period end means "as of today".
 const asOf = computed(() => range.value.to > today() ? today() : range.value.to)
@@ -16,6 +11,9 @@ const query = computed(() => report.value === 'profit-and-loss' ? { from: range.
 
 const { data: pl } = await useFetch('/api/accounting/reports/profit-and-loss', { query: computed(() => ({ from: range.value.from, to: range.value.to })), transform: r => r as Exclude<typeof r, string> })
 const { data: bs } = await useFetch('/api/accounting/reports/balance-sheet', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+// Receivables and payables are not in the cash-basis books; they come from invoices and bills.
+const { data: ar } = await useFetch('/api/accounting/reports/receivables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: ap } = await useFetch('/api/accounting/reports/payables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 const { data: tb } = await useFetch('/api/accounting/reports/trial-balance', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 
 // Payees are counted by calendar year: the year the chosen period ends in.
@@ -47,9 +45,8 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
 </script>
 
 <template>
-  <div class="space-y-4 max-w-3xl">
+  <div class="space-y-4 max-w-5xl">
     <div class="flex flex-wrap items-end gap-3">
-      <UTabs v-model="report" :items="REPORTS" :content="false" size="xs" />
       <USelect v-model="period" :items="periods" class="w-36" />
       <template v-if="period === 'custom'">
         <UInput v-if="report === 'profit-and-loss'" v-model="customFrom" type="date" aria-label="From" />
@@ -60,7 +57,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
       <UButton color="neutral" variant="outline" icon="i-lucide-download" label="Export" :to="exportUrl" external />
     </div>
 
-    <UCard v-if="report === 'profit-and-loss' && pl" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="report === 'profit-and-loss' && pl" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <h2 class="font-semibold">
           Profit and loss
@@ -125,7 +122,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
       </table>
     </UCard>
 
-    <UCard v-else-if="report === 'balance-sheet' && bs" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-else-if="report === 'balance-sheet' && bs" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <div class="flex items-center gap-3">
           <div class="flex-1">
@@ -211,9 +208,21 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
           </tr>
         </tbody>
       </table>
+      <template v-if="ar && ap" #footer>
+        <p class="text-sm text-muted" data-testid="bs-not-in-books">
+          Not in cash-basis books: clients owed
+          <button type="button" class="text-default font-medium tabular-nums hover:underline" @click="report = 'receivables'">{{ formatCents(ar.owedCents) }}</button>
+          on unpaid invoices, and the firm owed
+          <button type="button" class="text-default font-medium tabular-nums hover:underline" @click="report = 'payables'">{{ formatCents(ap.owedCents) }}</button>
+          on unpaid bills.
+        </p>
+      </template>
     </UCard>
 
-    <UCard v-else-if="report === 'trial-balance' && tb" :ui="{ body: 'p-0 sm:p-0' }">
+    <AgingReport v-else-if="report === 'receivables' && ar" kind="receivables" :report="ar" />
+    <AgingReport v-else-if="report === 'payables' && ap" kind="payables" :report="ap" />
+
+    <UCard v-else-if="report === 'trial-balance' && tb" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <div class="flex items-center gap-3">
           <div class="flex-1">
@@ -268,7 +277,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
       </table>
     </UCard>
 
-    <UCard v-if="report === 'payees' && payees" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="report === 'payees' && payees" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <h2 class="font-semibold">
           Payments by payee

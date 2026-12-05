@@ -226,7 +226,7 @@ suite('bills', () => {
     expect(bill).toMatchObject({ vendorId: vendor, totalCents: 35000, billedOn: '2026-11-18', status: 'open' })
     const loaded = await loadBill(db, bill.id)
     expect(loaded!.lines).toMatchObject([{ code: '6750', amountCents: 35000, matterId: matter }])
-    await expect(db.transaction(tx => billForExpense(tx, exp!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/already on a bill/)
+    await expect(db.transaction(tx => billForExpense(tx, exp!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/accounts payable/)
 
     // Changing the expense changes the bill while it is unpaid.
     await db.update(expenses).set({ amountCents: 36000 }).where(eq(expenses.id, exp!.id))
@@ -247,6 +247,57 @@ suite('bills', () => {
     await db.delete(expenses).where(eq(expenses.id, noVendor!.id))
   })
 
+  it('an existing expense already paid, or copied from Clio, cannot become a bill', async () => {
+    const [clio] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 900, description: 'Old cost', kind: 'hard', vendorId: vendor, clioId: 987654321 }).returning()
+    await expect(db.transaction(tx => billForExpense(tx, clio!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/Clio/)
+    await db.delete(expenses).where(eq(expenses.id, clio!.id))
+
+    const [paid] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 800, description: 'Courier', kind: 'hard', vendorId: vendor }).returning()
+    const [line] = await db.insert(bankTransactions).values({ bankAccountId: checking, postedOn: '2026-11-18', description: 'COURIER', amountCents: -800, fingerprint: `exp-bill-${paid!.id}`, status: 'posted', expenseId: paid!.id }).returning()
+    await expect(db.transaction(tx => billForExpense(tx, paid!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/bank or card/)
+    await db.delete(bankTransactions).where(eq(bankTransactions.id, line!.id))
+    await db.delete(expenses).where(eq(expenses.id, paid!.id))
+  })
+
+  it('an expense marked paid waits for its bank line, posts nothing until then, and stays out of accounts payable', async () => {
+    const before = await balance('6500')
+    const { bill } = await save(null, { number: 'R-12', paid: { on: '2026-11-25', from: checking }, lines: [{ accountId: acct['6500']!, description: 'December rent', amountCents: 123400, matterId: null }] })
+    expect(bill).toMatchObject({ status: 'open', markedPaidOn: '2026-11-25', markedPaidFrom: checking, paidCents: 0 })
+    expect(await balance('6500')).toBe(before)
+    const lists = await listBills(db, { status: 'open' }, '2026-12-01')
+    expect(lists.rows.some(r => r.id === bill.id)).toBe(false)
+    expect((await listBills(db, { status: 'waiting' }, '2026-12-01')).rows.map(r => r.id)).toContain(bill.id)
+    expect(lists.totals.waitingCents).toBeGreaterThanOrEqual(123400)
+    // Flagged once it has waited more than ten days.
+    expect((await listBills(db, { status: 'waiting' }, '2026-12-10')).totals.staleCount).toBeGreaterThanOrEqual(1)
+    // The bank line pays it, and the books then show it.
+    const sugg = billSuggestions({ amountCents: -123400, description: 'ACH DEBIT' }, await openBills(db))
+    expect(sugg[0]!.id).toBe(bill.id)
+    await pay(bill.id, 123400, checking, '2026-11-26')
+    const [after] = await db.select().from(bills).where(eq(bills.id, bill.id))
+    expect(after).toMatchObject({ status: 'paid', markedPaidOn: null })
+    expect(await balance('6500') - before).toBe(123400)
+  })
+
+  it('an expense paid personally is in the books at once, owed back to the owner', async () => {
+    const owed = await balance('2300')
+    const { bill } = await save(null, { paid: { on: '2026-11-20', from: null }, lines: [{ accountId: acct['6550']!, description: 'Software', amountCents: 4900, matterId: null }] })
+    expect(bill).toMatchObject({ status: 'paid', paidCents: 4900 })
+    expect(await balance('2300') - owed).toBe(4900)
+    const loaded = await loadBill(db, bill.id)
+    expect(loaded.payments[0]).toMatchObject({ paidPersonally: true, from: 'you, personally' })
+    await db.transaction(tx => removeBillPayment(tx, loaded.payments[0]!.id, userId, '2026-11-21'))
+    expect(await balance('2300')).toBe(owed)
+    await db.transaction(tx => voidBill(tx, bill.id))
+  })
+
+  it('a firm cost on a matter is kept on the matter but not billed to the client', async () => {
+    const { bill } = await save(null, { lines: [{ accountId: acct['6750']!, description: 'Courier we absorb', amountCents: 2100, matterId: matter, billable: false, category: 'Courier and postage' }] })
+    const [cost] = await db.select().from(expenses).where(sql`${expenses.id} = (select expense_id from bill_lines where bill_id = ${bill.id})`)
+    expect(cost).toMatchObject({ billable: false, category: 'Courier and postage', amountCents: 2100 })
+    await db.transaction(tx => voidBill(tx, bill.id))
+  })
+
   it('lists one vendor\'s bill history, and keeps the internal note off the client\'s cost', async () => {
     const all = await listBills(db, { status: 'all' }, '2026-12-01')
     const mine = await listBills(db, { status: 'all', vendorId: landlord }, '2026-12-01')
@@ -256,7 +307,7 @@ suite('bills', () => {
 
     const { bill } = await save(null, { number: 'N-1', memo: 'Internal: dispute this one', lines: [{ accountId: acct['6750']!, description: '', amountCents: 1200, matterId: matter }] })
     const [cost] = await db.select().from(expenses).where(sql`${expenses.id} = (select expense_id from bill_lines where bill_id = ${bill.id})`)
-    expect(cost!.description).toBe('Bill N-1')
+    expect(cost!.description).toBe('Invoice N-1')
     await db.transaction(tx => voidBill(tx, bill.id))
   })
 

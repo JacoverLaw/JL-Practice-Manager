@@ -98,14 +98,14 @@ suite('the books', () => {
   })
 
   it('adds, renames and archives accounts within the rules', async () => {
-    const row = await db.transaction(tx => createAccount(tx, { code: '6800', name: 'Parking', type: 'expense' }))
-    acct['6800'] = row.id
-    await expect(db.transaction(tx => createAccount(tx, { code: '6800', name: 'Again', type: 'expense' }))).rejects.toThrow(/already in use/)
+    const row = await db.transaction(tx => createAccount(tx, { code: '6850', name: 'Parking', type: 'expense' }))
+    acct['6850'] = row.id
+    await expect(db.transaction(tx => createAccount(tx, { code: '6850', name: 'Again', type: 'expense' }))).rejects.toThrow(/already in use/)
     await expect(db.transaction(tx => updateAccount(tx, row.id, { code: '6000' }))).rejects.toThrow(/already in use/)
     expect((await db.transaction(tx => updateAccount(tx, row.id, { name: 'Parking and tolls' }))).after.name).toBe('Parking and tolls')
     await expect(db.transaction(tx => updateAccount(tx, acct['1000']!, { archived: true }))).rejects.toThrow(/by itself/)
 
-    await entry('2026-11-05', 'Garage', [['6800', 2500, 0], ['1000', 0, 2500]])
+    await entry('2026-11-05', 'Garage', [['6850', 2500, 0], ['1000', 0, 2500]])
     await expect(db.transaction(tx => updateAccount(tx, row.id, { archived: true }))).rejects.toThrow(/still has a balance/)
     // The database's own rules: no retyping an account with entries, no deleting one in use.
     await expect(db.update(ledgerAccounts).set({ type: 'asset' }).where(eq(ledgerAccounts.id, row.id))).rejects.toThrow()
@@ -192,7 +192,7 @@ suite('the books', () => {
     await entry('2026-11-30', 'Malpractice premium', [['6250', 120000, 0], ['1000', 0, 120000]])
     const year = await profitAndLoss(db, { from: '2026-01-01', to: '2026-12-31' })
     expect(year.income.map(a => [a.code, a.balanceCents])).toEqual([['4000', 60000]])
-    expect(year.expenses.map(a => [a.code, a.balanceCents])).toEqual([['6250', 120000], ['6800', 2500]])
+    expect(year.expenses.map(a => [a.code, a.balanceCents])).toEqual([['6250', 120000], ['6850', 2500]])
     expect(year).toMatchObject({ incomeCents: 60000, expenseCents: 122500, netCents: -62500 })
     const last = await profitAndLoss(db, { from: '2025-01-01', to: '2025-12-31' })
     expect(last).toMatchObject({ incomeCents: 0, expenseCents: 9000, netCents: -9000 })

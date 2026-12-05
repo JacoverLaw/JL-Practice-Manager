@@ -17,6 +17,7 @@ const GROUPS = [
   { title: 'Paying vendors', items: [{ key: 'bill', name: 'Vendor bill payments', by: 'BILL', icon: 'i-lucide-send' }] },
   { title: 'Capturing time', items: [{ key: 'google', name: 'Gmail and Calendar', by: 'Google', icon: 'i-lucide-mail-search' }] },
   { title: 'Notes and tasks', items: [{ key: 'notion', name: 'Notes and tasks', by: 'Notion', icon: 'i-lucide-notebook-pen' }] },
+  { title: 'Receipts', items: [{ key: 'anthropic', name: 'Receipt scanning', by: 'Claude', icon: 'i-lucide-scan-text' }] },
   { title: 'Moving from Clio', items: [{ key: 'clio', name: 'Clio import', by: 'Clio', icon: 'i-lucide-import' }] }
 ] as const
 type Key = typeof GROUPS[number]['items'][number]['key']
@@ -87,6 +88,7 @@ const working = computed(() => (statuses.value ?? []).filter(s => s.state === 'o
           <BillComCard v-else-if="selected === 'bill'" />
           <GoogleCard v-else-if="selected === 'google'" />
           <NotionCard v-else-if="selected === 'notion'" />
+          <ScannerCard v-else-if="selected === 'anthropic'" />
           <ClioCard v-else-if="selected === 'clio'" />
         </div>
       </div>

@@ -2,7 +2,7 @@
 import { formatCents } from '#shared/practice'
 import { billState } from '#shared/bills'
 
-/** A vendor's bill history on their contact page. Shown once they have a bill. */
+/** Expenses paid to a vendor, on their contact page. Shown once there is one. */
 const props = defineProps<{ vendorId: string, isVendor?: boolean }>()
 const toast = useToast()
 const { data, refresh } = await useFetch('/api/bills', { query: computed(() => ({ status: 'all', vendorId: props.vendorId })) })
@@ -11,17 +11,10 @@ const rows = computed(() => data.value?.rows ?? [])
 const now = computed(() => data.value?.today ?? today())
 const live = computed(() => rows.value.filter(r => r.status !== 'void'))
 const owed = computed(() => live.value.filter(r => r.status === 'open').reduce((n, r) => n + r.totalCents - r.paidCents, 0))
-const overdue = computed(() => live.value.filter(r => r.status === 'open' && r.dueOn && r.dueOn < now.value).reduce((n, r) => n + r.totalCents - r.paidCents, 0))
+const overdue = computed(() => live.value.filter(r => r.status === 'open' && !r.markedPaidOn && r.dueOn && r.dueOn < now.value).reduce((n, r) => n + r.totalCents - r.paidCents, 0))
 const billed = computed(() => live.value.reduce((n, r) => n + r.totalCents, 0))
 const paid = computed(() => live.value.reduce((n, r) => n + r.paidCents, 0))
 const lastPaid = computed(() => live.value.map(r => r.lastPaidOn).filter((d): d is string => !!d).sort().at(-1) ?? null)
-
-const accounts = computed(() => (data.value?.ledger ?? [])
-  .filter(a => !['operating_bank', 'trust_bank', 'client_trust_funds', 'credit_card', 'opening_balances'].includes(a.systemKey ?? '') && (a.type === 'expense' || a.type === 'asset' || a.type === 'liability'))
-  .sort((a, b) => Number(b.type === 'expense') - Number(a.type === 'expense') || a.code.localeCompare(b.code))
-  .map(a => ({ id: a.id, label: `${a.code} ${a.name}` })))
-
-const advanceId = computed(() => data.value?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id)
 
 const modalOpen = ref(false)
 const current = ref<string | null>(null)
@@ -45,13 +38,13 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
     <template #header>
       <div class="flex items-center gap-3">
         <h2 class="font-semibold flex-1">
-          Bills from this vendor
+          Expenses paid to this vendor
         </h2>
-        <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" label="New bill" @click="openBill(null)" />
+        <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" label="New expense" @click="openBill(null)" />
       </div>
     </template>
     <p v-if="!rows.length" class="px-4 py-6 text-muted text-sm">
-      No bills from this vendor yet.
+      No expenses paid to this vendor yet.
     </p>
     <div v-if="rows.length" class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--ui-border) border-b border-default">
       <div class="bg-default px-4 py-3">
@@ -67,13 +60,13 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
       </div>
       <div class="bg-default px-4 py-3">
         <div class="text-xs text-muted">
-          Billed in all
+          In all
         </div>
         <div class="font-semibold tabular-nums">
           {{ formatCents(billed) }}
         </div>
         <div class="text-xs text-muted">
-          {{ live.length === 1 ? '1 bill' : `${live.length} bills` }}
+          {{ live.length === 1 ? '1 expense' : `${live.length} expenses` }}
         </div>
       </div>
       <div class="bg-default px-4 py-3">
@@ -131,10 +124,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             </td>
             <td class="py-2.5 pr-4 max-w-56">
               <div class="truncate">
-                {{ r.accounts }}
+                {{ r.descriptions || r.accounts }}
               </div>
-              <div v-if="r.onMatter" class="text-xs text-muted">
-                <UIcon name="i-lucide-briefcase" class="align-text-bottom" /> Includes a client cost
+              <div v-if="r.matters" class="text-xs text-muted truncate">
+                <UIcon name="i-lucide-briefcase" class="align-text-bottom" /> {{ r.matters }}
               </div>
             </td>
             <td class="py-2.5 pr-4 whitespace-nowrap">
@@ -153,16 +146,13 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               {{ r.status === 'open' ? formatCents(r.totalCents - r.paidCents) : '' }}
             </td>
             <td class="py-2.5 pr-4 text-right">
-              <UButton v-if="r.status === 'open'" size="xs" color="neutral" variant="outline" label="Pay" @click.stop="openBill(r.id, true)" />
+              <UButton v-if="r.status === 'open' && !r.markedPaidOn" size="xs" color="neutral" variant="outline" label="Pay" @click.stop="openBill(r.id, true)" />
             </td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <BillModal
-      v-model:open="modalOpen" :bill-id="current" :today="now" :paying="paying" :vendor-id="vendorId" :accounts="accounts" :advance-account-id="advanceId"
-      :vendors="data?.payees ?? []" :matters="data?.matters ?? []" :sources="data?.sources ?? []" @done="done"
-    />
+    <ExpenseModal v-model:open="modalOpen" :bill-id="current" :paying="paying" :vendor-id="vendorId" start="firm" @done="done" />
   </UCard>
 </template>

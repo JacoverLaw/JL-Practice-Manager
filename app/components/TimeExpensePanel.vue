@@ -16,7 +16,7 @@ const emit = defineEmits<{ changed: [] }>()
 
 interface Shared { matterNumber: string, matterTitle: string, clientId: string, clientName: string, billedInClio?: boolean, invoiceId?: string | null }
 interface TimeRow extends TimeEntryRow, Shared { valueCents: number }
-interface CostRow extends ExpenseRow, Shared { vendorName: string | null }
+interface CostRow extends ExpenseRow, Shared { vendorName: string | null, billDueOn?: string | null }
 interface Row extends Shared {
   key: string
   type: 'time' | 'expense'
@@ -110,6 +110,14 @@ watch(timeChanged, () => refreshTime())
 const stateOf = (r: { billable: boolean, billedInClio?: boolean, invoiceId?: string | null }) =>
   r.invoiceId ? 'On an invoice' : r.billedInClio ? 'Billed in Clio' : r.billable ? 'Unbilled' : 'Not billable'
 
+const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+/** Where an expense paid to a vendor stands: not paid yet, marked paid, or paid. */
+function paidState(r: CostRow) {
+  if (r.billStatus === 'open') return r.billDueOn ? `Not paid yet, due ${short.format(new Date(`${r.billDueOn}T00:00:00Z`))}` : 'Not paid yet'
+  if (r.billStatus === 'waiting') return 'Paid, waiting for the bank'
+  return null
+}
+
 const rows = computed<Row[]>(() => {
   const t: Row[] = show.value === 'expenses'
     ? []
@@ -123,7 +131,7 @@ const rows = computed<Row[]>(() => {
     : (costs.value?.rows ?? []).map(r => ({
         key: `e${r.id}`, type: 'expense', date: r.incurredOn, matterId: r.matterId, matterNumber: r.matterNumber, matterTitle: r.matterTitle,
         clientId: r.clientId, clientName: r.clientName, description: r.description || r.category || '',
-        detail: [r.description ? r.category : null, r.vendorName, r.kind === 'hard' ? 'Hard cost' : 'Soft cost'].filter(Boolean).join(' · '),
+        detail: [r.description ? r.category : null, r.vendorName, r.kind === 'hard' ? 'Hard cost' : 'Soft cost', paidState(r)].filter(Boolean).join(' · '),
         minutes: null, rateCents: null, amountCents: r.amountCents, billable: r.billable, billedInClio: r.billedInClio, invoiceId: r.invoiceId, state: stateOf(r), cost: r
       }))
   return [...t, ...c].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
@@ -136,9 +144,23 @@ const editingTime = ref<TimeRow | null | 'new'>(null)
 const editingCost = ref<CostRow | null | 'new'>(null)
 const timeOpen = computed({ get: () => !!editingTime.value, set: (v) => { if (!v) editingTime.value = null } })
 const costOpen = computed({ get: () => !!editingCost.value, set: (v) => { if (!v) editingCost.value = null } })
+// An expense paid to a vendor opens in the full expense window; others (soft costs, ones from the bank or Clio) in the short form.
+const vendorExpense = ref<string | null>(null)
+const vendorOpen = ref(false)
+function openExpense(billId: string | null) {
+  vendorExpense.value = billId
+  vendorOpen.value = true
+}
 function edit(r: Row) {
   if (r.time) editingTime.value = r.time
+  else if (r.cost?.billId) openExpense(r.cost.billId)
   else if (r.cost) editingCost.value = r.cost
+}
+const toast = useToast()
+async function vendorDone(message: string) {
+  toast.add({ title: message, color: 'success' })
+  await refreshCosts()
+  emit('changed')
 }
 async function savedTime() {
   editingTime.value = null
@@ -219,7 +241,7 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
       <span class="flex-1" />
       <UButton v-if="!matterId" color="neutral" variant="outline" icon="i-lucide-mail-search" label="Capture time" to="/time/capture" />
       <UButton color="neutral" variant="outline" icon="i-lucide-timer" label="Start timer" @click="startTimer" />
-      <UButton color="neutral" variant="outline" icon="i-lucide-receipt" label="Add expense" @click="editingCost = 'new'" />
+      <UButton color="neutral" variant="outline" icon="i-lucide-receipt" label="Add expense" @click="openExpense(null)" />
       <UButton icon="i-lucide-plus" label="Add time" @click="editingTime = 'new'" />
     </div>
 
@@ -303,6 +325,7 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
         <TimeEntryForm v-if="editingTime" :entry="editingTime === 'new' ? null : editingTime" :matter-id="matterId" @saved="savedTime" @cancel="editingTime = null" />
       </template>
     </UModal>
+    <ExpenseModal v-model:open="vendorOpen" :bill-id="vendorExpense" :matter-id="matterId ?? pickedMatter" start="client" @done="vendorDone" />
     <UModal v-model:open="costOpen" :title="editingCost === 'new' ? 'Add expense' : 'Edit expense'" description="A cost paid or incurred for a matter.">
       <template #body>
         <ExpenseForm v-if="editingCost" :expense="editingCost === 'new' ? null : editingCost" :matter-id="matterId" @saved="savedCost" @cancel="editingCost = null" />
