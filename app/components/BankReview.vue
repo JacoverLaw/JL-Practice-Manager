@@ -39,12 +39,13 @@ watch(lines, (rows) => {
 }, { immediate: true })
 
 // What the app makes of a line, in the order it is surest.
-type Kind = 'match' | 'invoice' | 'bill' | 'rule' | 'none'
+type Kind = 'match' | 'invoice' | 'bill' | 'cost' | 'rule' | 'none'
 const exact = (l: BankLine) => l.candidates.find(c => c.exact)
 function kindOf(l: BankLine): Kind {
   if (exact(l)) return 'match'
   if (l.invoices.length) return 'invoice'
   if (l.bills.length) return 'bill'
+  if (l.costs?.length) return 'cost'
   if (!isTrust.value && l.suggestedAccountId) return 'rule'
   return 'none'
 }
@@ -52,6 +53,7 @@ const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 's
   match: { label: 'Already in the books', color: 'primary', action: 'Match' },
   invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
   bill: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
+  cost: { label: 'Pays a matter cost', color: 'info', action: 'Record payment' },
   rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
 }
 function hintText(l: BankLine) {
@@ -59,6 +61,7 @@ function hintText(l: BankLine) {
   if (k === 'match') return exact(l)!.memo
   if (k === 'invoice') return `Invoice ${l.invoices[0]!.number ?? ''} · ${l.invoices[0]!.client}${l.invoices.length > 1 ? ` (and ${l.invoices.length - 1} more for this amount)` : ''}`
   if (k === 'bill') return `${l.bills[0]!.vendor}${l.bills[0]!.number ? ` · No. ${l.bills[0]!.number}` : ''}${l.bills.length > 1 ? ` (and ${l.bills.length - 1} more for this amount)` : ''}`
+  if (k === 'cost') return `${l.costs![0]!.matter}${l.costs![0]!.description ? ` · ${l.costs![0]!.description}` : ''}${l.costs!.length > 1 ? ` (and ${l.costs!.length - 1} more for this amount)` : ''}`
   if (k === 'rule') return accountLabel(l.suggestedAccountId) ?? ''
   return ''
 }
@@ -67,7 +70,7 @@ const oneClick = (l: BankLine) => {
   const k = kindOf(l)
   return k === 'match' || k === 'rule' || (k === 'invoice' && l.invoices.length === 1) || (k === 'bill' && l.bills.length === 1)
 }
-const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
+const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', cost: 'cost', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
 
 // Filters over the list.
 const direction = ref<'all' | 'in' | 'out'>('all')
@@ -93,8 +96,8 @@ const sections = computed(() => view.value === 'new'
 // The line open in the panel.
 const selectedId = ref<string | null>(null)
 const selected = computed(() => view.value === 'new' ? ordered.value.find(l => l.id === selectedId.value) ?? null : null)
-const start = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
-function select(l: BankLine | null, at?: 'split' | 'match' | 'invoice' | 'bill') {
+const start = ref<'split' | 'match' | 'invoice' | 'bill' | 'cost'>('split')
+function select(l: BankLine | null, at?: 'split' | 'match' | 'invoice' | 'bill' | 'cost') {
   selectedId.value = l?.id ?? null
   if (l) start.value = at ?? startFor(l)
 }
@@ -138,7 +141,7 @@ function quick(l: BankLine): [path: string, body: Record<string, unknown>, done:
   const k = kindOf(l)
   if (k === 'match') return ['match', { lineIds: exact(l)!.together ?? [exact(l)!.lineId] }, 'Matched']
   if (k === 'invoice') return ['invoice-payment', { invoices: [{ invoiceId: l.invoices[0]!.id, amountCents: l.amountCents }], method: guessPaymentMethod(l.description, l.bankType) }, `Payment on invoice ${l.invoices[0]!.number ?? ''}`.trim()]
-  if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the bill from ${l.bills[0]!.vendor}`]
+  if (k === 'bill') return ['bill-payment', { bills: [{ billId: l.bills[0]!.id, amountCents: -l.amountCents }] }, `Paid the expense from ${l.bills[0]!.vendor}`]
   return ['categorize', { splits: [{ accountId: chosen[l.id], amountCents: Math.abs(l.amountCents) }] }, `Entered to ${accountLabel(chosen[l.id]) ?? 'the books'}`]
 }
 async function finish(ids: string[], what: string, message: string) {

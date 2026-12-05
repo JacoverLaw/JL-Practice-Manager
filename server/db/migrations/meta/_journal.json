@@ -246,6 +246,13 @@
       "when": 1796428678010,
       "tag": "0034_expenses_paid_unpaid",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796487439587,
+      "tag": "0035_bank_pays_cost",
+      "breakpoints": true
     }
   ]
 }

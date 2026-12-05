@@ -1,0 +1,1 @@
+ALTER TABLE "bank_transactions" ADD COLUMN "paid_existing_expense" boolean DEFAULT false NOT NULL;

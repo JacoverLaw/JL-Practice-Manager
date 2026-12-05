@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type OpenInvoice, type ReconcileItem } from '#shared/bank'
-import { billSuggestions, type OpenBill } from '#shared/bills'
+import { billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
 import { pairSameDay } from '#shared/bankFeed'
 import { lockInvoice, recalcInvoice } from './billing'
 import { openBills, payBill, removeBillPayment } from './bills'
@@ -117,7 +117,7 @@ const mustBeNew = (row: BankTxn) => {
  * Enters a bank line in the books under one account, or split across several.
  * Money out debits the chosen accounts and credits the bank; money in does the reverse.
  */
-export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null, payeeId?: string | null, matterExpense?: { matterId: string, description?: string | null } | null }, userId: string | null) {
+export async function categorize(tx: Tx, id: string, input: { splits: { accountId: string, amountCents: number }[], note?: string | null, remember?: string | null, payeeId?: string | null, matterExpense?: { matterId: string, description?: string | null } | null, paysExpenseId?: string | null }, userId: string | null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
   // Every dollar in trust belongs to a client, so it is recorded on a matter's trust ledger and only matched here.
@@ -141,6 +141,24 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
   // A client cost: the same charge goes on the matter, to be billed on its next invoice.
   let expenseId: string | null = null
   let tag: { matterId?: string, clientId?: string } = {}
+  let costAccount: 'client_costs_advanced' | 'client_costs_paid' | null = null
+  if (input.matterExpense && input.paysExpenseId) throw ledgerFail(400, 'Either put the charge on a matter or say which cost it paid, not both.')
+  if (input.paysExpenseId) {
+    // A cost already on the matter (often brought over from Clio): this line is its payment, so no second cost is made.
+    if (!out) throw ledgerFail(400, 'Only money going out can pay a matter cost.')
+    if (input.splits.length !== 1) throw ledgerFail(400, 'A line that pays a matter cost goes to one account.')
+    const [cost] = await tx.select({ e: expenses, clientId: matters.clientId }).from(expenses).innerJoin(matters, eq(matters.id, expenses.matterId))
+      .where(eq(expenses.id, input.paysExpenseId)).for('update').limit(1)
+    if (!cost) throw ledgerFail(400, 'That cost is no longer on the matter.')
+    const open = await unpaidCosts(tx)
+    if (!open.some(c => c.id === cost.e.id)) throw ledgerFail(409, 'That cost is already tied to a payment.')
+    if (cost.e.amountCents !== total) throw ledgerFail(400, 'The cost and the bank line are for different amounts.')
+    if (!cost.e.vendorId && payeeId) await tx.update(expenses).set({ vendorId: payeeId }).where(eq(expenses.id, cost.e.id))
+    expenseId = cost.e.id
+    tag = { matterId: cost.e.matterId, clientId: cost.clientId }
+    // Billable: money advanced for the client, repaid with their invoice. Not billable: the firm's own cost.
+    costAccount = cost.e.billable ? 'client_costs_advanced' : 'client_costs_paid'
+  }
   if (input.matterExpense) {
     if (!out) throw ledgerFail(400, 'Only money going out can be put on a matter as a cost.')
     if (input.splits.length !== 1) throw ledgerFail(400, 'Enter the part for the matter as its own line; a split cannot be put on one matter.')
@@ -155,7 +173,7 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     tag = { matterId: matter.id, clientId: matter.clientId }
   }
   const bank = { account: { id: account.ledgerAccountId } }
-  const parts = input.splits.map(s => ({ account: { id: s.accountId }, ...tag, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
+  const parts = input.splits.map(s => ({ account: costAccount ?? { id: s.accountId }, ...tag, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
   const entryId = await postEntry(tx, {
     date: row.postedOn,
     memo: input.note ? `${row.description} (${input.note})` : row.description,
@@ -164,7 +182,7 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     lines: out ? [...parts, { ...bank, creditCents: total }] : [{ ...bank, debitCents: total }, ...parts]
   })
   const [after] = await tx.update(bankTransactions)
-    .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, payeeId: payeeId ?? null, expenseId, updatedAt: new Date() })
+    .set({ status: 'posted', journalEntryId: entryId, note: input.note ?? null, payeeId: payeeId ?? null, expenseId, paidExistingExpense: !!input.paysExpenseId, updatedAt: new Date() })
     .where(eq(bankTransactions.id, id)).returning()
   if (input.remember && input.splits.length === 1) {
     const [same] = await tx.select({ id: bankRules.id }).from(bankRules)
@@ -271,7 +289,7 @@ export async function ignoreTxn(tx: Tx, id: string, note?: string | null) {
 export async function undoTxn(tx: Tx, id: string, userId: string | null) {
   const { row } = await lockTxn(tx, id)
   if (row.status === 'new') throw ledgerFail(409, 'There is nothing to undo on this transaction.')
-  if (row.expenseId) {
+  if (row.expenseId && !row.paidExistingExpense) {
     const [expense] = await tx.select().from(expenses).where(eq(expenses.id, row.expenseId)).limit(1)
     if (expense?.invoiceId) throw ledgerFail(409, 'This charge is on an invoice for its matter. Take it off the invoice first.')
     if (expense) await tx.delete(expenses).where(eq(expenses.id, expense.id))
@@ -289,9 +307,29 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
     const billsPaid = await tx.select({ id: billPayments.id }).from(billPayments).where(eq(billPayments.bankTransactionId, id))
     for (const p of billsPaid) await removeBillPayment(tx, p.id, userId, row.postedOn)
   }
-  const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, paidExistingExpense: false, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   await applyRules(tx, row.bankAccountId)
   return after!
+}
+
+/**
+ * Hard costs on matters that nothing has paid yet: not entered from a bank
+ * line, not on a vendor expense, not a payment fee. Brought over from Clio or
+ * entered by hand, they wait here for the bank line that paid them.
+ */
+export async function unpaidCosts(db: Db | Tx): Promise<UnpaidCost[]> {
+  const rows = await db.execute<Record<string, string | number | boolean | null>>(sql`
+    select e.id, e.matter_id, m.title as matter, e.incurred_on::text as incurred_on, e.amount_cents, e.description, v.display_name as vendor, e.billable, (e.clio_id is not null) as from_clio
+    from expenses e join matters m on m.id = e.matter_id left join contacts v on v.id = e.vendor_id
+    where e.kind = 'hard' and e.bill_payment_id is null and not e.written_off
+      and not exists (select 1 from bank_transactions bt where bt.expense_id = e.id)
+      and not exists (select 1 from bill_lines bl where bl.expense_id = e.id)
+      and e.incurred_on >= (current_date - 400)
+    order by e.incurred_on desc limit 3000`)
+  return [...rows].map(r => ({
+    id: String(r.id), matterId: String(r.matter_id), matter: String(r.matter), incurredOn: String(r.incurred_on), amountCents: Number(r.amount_cents),
+    description: String(r.description ?? ''), vendor: r.vendor == null ? null : String(r.vendor), billable: !!r.billable, fromClio: !!r.from_clio
+  }))
 }
 
 /** Posts each chosen line to the account its rule suggests. Lines without a suggestion are left alone. */
@@ -319,8 +357,10 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
   if (filter.status === 'new') {
     const lines = await unmatchedBookLines(db, account.ledgerAccountId)
     const open = account.kind === 'checking' && rows.some(r => r.amountCents > 0) ? await openInvoices(db) : []
-    const owed = account.kind !== 'trust' && rows.some(r => r.amountCents < 0) ? await openBills(db) : []
-    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), postedTo: [] as string[] }))
+    const out = account.kind !== 'trust' && rows.some(r => r.amountCents < 0)
+    const owed = out ? await openBills(db) : []
+    const costs = out ? await unpaidCosts(db) : []
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), costs: costSuggestions(r, costs), postedTo: [] as string[] }))
   }
   const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
   const posted = entryIds.length
@@ -338,6 +378,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     candidates: [] as ReturnType<typeof candidatesFor>,
     invoices: [] as OpenInvoice[],
     bills: [] as OpenBill[],
+    costs: [] as UnpaidCost[],
     postedTo: r.status === 'matched'
       ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
       : posted.filter(p => p.entryId === r.journalEntryId).map(p => `${p.code} ${p.name}`)

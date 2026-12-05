@@ -592,6 +592,8 @@ export const bankTransactions = pgTable('bank_transactions', {
   payeeId: uuid('payee_id').references(() => contacts.id, { onDelete: 'set null' }),
   /** The client cost on a matter that entering this line created, so it reaches the client's next invoice. */
   expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+  /** The expense was already on the matter (from Clio or entered by hand) and this line paid it: undo unlinks it and keeps it. */
+  paidExistingExpense: boolean('paid_existing_expense').notNull().default(false),
   note: text('note'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
