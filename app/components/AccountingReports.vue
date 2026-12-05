@@ -1,16 +1,9 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
+import type { AccountingReport } from '#shared/accounting'
 
 /** Profit and loss, balance sheet, trial balance, receivables and payables for a chosen period, each downloadable. */
-const report = ref<'profit-and-loss' | 'balance-sheet' | 'trial-balance' | 'receivables' | 'payables' | 'payees'>('profit-and-loss')
-const REPORTS = [
-  { label: 'Profit and loss', value: 'profit-and-loss' },
-  { label: 'Balance sheet', value: 'balance-sheet' },
-  { label: 'Trial balance', value: 'trial-balance' },
-  { label: 'Receivables', value: 'receivables' },
-  { label: 'Payables', value: 'payables' },
-  { label: 'Payees (1099)', value: 'payees' }
-]
+const report = defineModel<AccountingReport>('report', { default: 'profit-and-loss' })
 const { period, customFrom, customTo, range, periods } = useReportPeriod('this_year')
 // A balance sheet or trial balance is as of a day; a future period end means "as of today".
 const asOf = computed(() => range.value.to > today() ? today() : range.value.to)
@@ -54,7 +47,6 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
 <template>
   <div class="space-y-4 max-w-5xl">
     <div class="flex flex-wrap items-end gap-3">
-      <UTabs v-model="report" :items="REPORTS" :content="false" size="xs" />
       <USelect v-model="period" :items="periods" class="w-36" />
       <template v-if="period === 'custom'">
         <UInput v-if="report === 'profit-and-loss'" v-model="customFrom" type="date" aria-label="From" />
