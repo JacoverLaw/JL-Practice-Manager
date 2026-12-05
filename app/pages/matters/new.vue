@@ -57,8 +57,13 @@ const parties = ref<{ contactId: string | undefined, role: Role }[]>([])
 // Adding a contact without leaving the flow. `target` says where the new contact goes.
 const adding = ref<{ target: 'client' | number, type: 'person' | 'company' } | null>(null)
 const addingOpen = computed({ get: () => !!adding.value, set: (v) => { if (!v) adding.value = null } })
+/** A contact added from a picker or the New contact button joins the list (and the conflict search). */
+function remember(id: string, displayName: string) {
+  if (contacts.value.some(c => c.id === id)) return
+  contacts.value = [...contacts.value, { id, displayName }].sort((a, b) => a.displayName.localeCompare(b.displayName))
+}
 function onContactSaved(c: ContactOption) {
-  contacts.value = [...contacts.value, { id: c.id, displayName: c.displayName }].sort((a, b) => a.displayName.localeCompare(b.displayName))
+  remember(c.id, c.displayName)
   const target = adding.value?.target
   if (target === 'client') clientId.value = c.id
   else if (typeof target === 'number' && parties.value[target]) parties.value[target].contactId = c.id
@@ -160,11 +165,13 @@ async function save() {
             </h2>
           </template>
           <div class="flex gap-2">
-            <USelectMenu
+            <PickOrAdd
               v-model="clientId"
+              kind="client"
               :items="contacts"
-              value-key="id"
               label-key="displayName"
+              virtualize
+              @created="c => remember(c.id, c.label)"
               placeholder="Search your contacts"
               icon="i-lucide-search"
               class="flex-1"
@@ -198,11 +205,13 @@ async function save() {
           </template>
           <div class="space-y-2">
             <div v-for="(p, i) in parties" :key="i" class="flex gap-2">
-              <USelectMenu
+              <PickOrAdd
                 v-model="p.contactId"
+                kind="contact"
                 :items="contacts.filter(c => c.id !== clientId)"
-                value-key="id"
                 label-key="displayName"
+                virtualize
+                @created="c => remember(c.id, c.label)"
                 placeholder="Search your contacts"
                 class="flex-1"
               />

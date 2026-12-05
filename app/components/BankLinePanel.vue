@@ -20,7 +20,7 @@ export interface BankLine {
 const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
   /** Other lines waiting for review that look like this one, offered to be entered the same way. */
   similar?: BankLine[] }>()
-const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [] }>()
+const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [], /** A contact, matter or account was added from a picker. */ added: [] }>()
 
 interface Part { accountId: string | undefined, amount: string }
 const mode = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
@@ -221,7 +221,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_7rem_2rem] gap-2 items-center">
-            <USelectMenu v-model="p.accountId" :items="accounts" value-key="id" placeholder="Choose an account" class="w-full" />
+            <PickOrAdd v-model="p.accountId" @created="emit('added')" kind="account" :account-type="line.amountCents > 0 ? 'income' : 'expense'" :items="accounts" placeholder="Choose an account" class="w-full" />
             <UInput v-model="p.amount" inputmode="decimal" :ui="{ base: 'text-right' }" :aria-label="`Amount, part ${i + 1}`" />
             <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="parts.length === 1" aria-label="Remove part" @click="parts.splice(i, 1)" />
           </div>
@@ -246,7 +246,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           </div>
           <div class="grid gap-3">
             <UFormField :label="line.amountCents < 0 ? 'Paid to' : 'Received from'" hint="Optional">
-              <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
+              <PickOrAdd v-model="payeeId" @created="emit('added')" :kind="line.amountCents < 0 ? 'vendor' : 'contact'" :items="payees" placeholder="Search your contacts" clear virtualize class="w-full" />
             </UFormField>
             <UFormField label="Note" hint="Optional">
               <UInput v-model="note" class="w-full" />
@@ -254,7 +254,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           </div>
           <div v-if="line.amountCents < 0 && parts.length === 1" class="space-y-2">
             <UCheckbox v-model="onMatter" label="This is a cost for a client's matter" description="It is added to the matter as a billable cost, so it goes on the next invoice. The note becomes its description." />
-            <USelectMenu v-if="onMatter" v-model="matterId" :items="matters" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" virtualize class="w-full" />
+            <PickOrAdd v-if="onMatter" v-model="matterId" @created="emit('added')" kind="matter" :items="matters" placeholder="Choose a matter" icon="i-lucide-briefcase" virtualize class="w-full" />
           </div>
           <div v-if="parts.length === 1" class="space-y-2">
             <UCheckbox v-model="remember" label="Remember this account for lines containing" />
@@ -329,7 +329,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
               </li>
             </ul>
             <UFormField v-if="costId" label="Paid to" hint="Optional">
-              <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
+              <PickOrAdd v-model="payeeId" @created="emit('added')" :kind="line.amountCents < 0 ? 'vendor' : 'contact'" :items="payees" placeholder="Search your contacts" clear virtualize class="w-full" />
             </UFormField>
           </template>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />

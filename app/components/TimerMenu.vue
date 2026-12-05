@@ -106,10 +106,12 @@ defineShortcuts({
     else add()
   }
 })
+// While a new matter is being added from the picker, the menu stays open behind it.
+const addingMatter = ref(false)
 </script>
 
 <template>
-  <UPopover v-model:open="open" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'w-[min(28rem,calc(100vw-2rem))]' }">
+  <UPopover v-model:open="open" :dismissible="!addingMatter" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'w-[min(28rem,calc(100vw-2rem))]' }">
     <!-- One element that stays put as the menu's anchor, whichever button shows inside it.
          Swapping the anchor itself (when the first timer starts) left the menu at the far left. -->
     <div class="flex">
@@ -235,11 +237,11 @@ defineShortcuts({
             <p v-if="editingClock === t.id" class="text-xs" :class="clockError ? 'text-error' : 'text-muted'">
               Enter a time like 1:15:00, 0:45, 45m or 1.5 (hours), up to 24 hours.
             </p>
-            <USelectMenu
+            <PickOrAdd
               :model-value="t.matterId ?? undefined"
+              kind="matter"
               :items="matterOptions"
               :filter-fields="MATTER_FILTER_FIELDS"
-              value-key="id"
               placeholder="Choose a matter"
               icon="i-lucide-briefcase"
               clear
@@ -248,6 +250,7 @@ defineShortcuts({
               :color="needsMatter === t.id ? 'error' : undefined"
               :highlight="needsMatter === t.id"
               @update:model-value="(v: string | null | undefined) => setMatter(t, v ?? undefined)"
+              @adding="(on: boolean) => addingMatter = on"
             />
             <p v-if="needsMatter === t.id" class="text-xs text-error">
               Choose a matter before logging this time.

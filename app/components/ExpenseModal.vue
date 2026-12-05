@@ -38,6 +38,13 @@ const matters = computed(() => lists.value?.matters ?? [])
 const sources = computed(() => lists.value?.sources ?? [])
 const now = computed(() => lists.value?.today ?? today())
 const CATEGORIES = EXPENSE_CATEGORIES as readonly string[] as string[]
+/** A matter, vendor or account added from a picker joins the lists, so the other parts of a split offer it too. */
+function addTo(key: 'matters' | 'payees' | 'accounts', item: Pick) {
+  const l = lists.value
+  if (!l || l[key].some(x => x.id === item.id)) return
+  if (key === 'accounts') l.accounts = [...l.accounts, { ...item, systemKey: null }]
+  else l[key] = [...l[key], item]
+}
 
 interface Loaded {
   id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, memo: string | null
@@ -408,7 +415,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <div v-if="!form.split" class="grid sm:grid-cols-2 gap-3">
           <UFormField :label="form.kind === 'client' ? 'Matter' : 'Matter'" :hint="form.kind === 'firm' ? 'Optional, not billed' : undefined" :required="form.kind === 'client'" class="sm:col-span-2">
-            <USelectMenu v-model="form.matterId" :items="matters" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" :clear="form.kind === 'firm'" virtualize class="w-full" />
+            <PickOrAdd v-model="form.matterId" kind="matter" :items="matters" @created="addTo('matters', $event)" placeholder="Choose a matter" icon="i-lucide-briefcase" :clear="form.kind === 'firm'" virtualize class="w-full" />
           </UFormField>
           <URadioGroup
             v-if="form.kind === 'client'"
@@ -420,7 +427,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <div class="grid sm:grid-cols-2 gap-3">
           <UFormField v-if="!soft" label="Paid to" required>
-            <USelectMenu v-model="form.vendorId" :items="vendors" value-key="id" placeholder="Search your contacts" virtualize class="w-full" />
+            <PickOrAdd v-model="form.vendorId" kind="vendor" :items="vendors" @created="addTo('payees', $event)" placeholder="Search your contacts" virtualize class="w-full" />
           </UFormField>
           <UFormField label="Date">
             <UInput v-model="form.date" type="date" class="w-full" />
@@ -436,7 +443,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <UInput v-model="form.number" class="w-full" />
           </UFormField>
           <UFormField v-if="!form.split && form.kind === 'firm'" label="Account in the books" required>
-            <USelectMenu v-model="form.accountId" :items="accounts" value-key="id" placeholder="Choose an account" virtualize class="w-full" @update:model-value="accountChosen = true" />
+            <PickOrAdd v-model="form.accountId" kind="account" :items="accounts" @created="addTo('accounts', $event)" placeholder="Choose an account" virtualize class="w-full" @update:model-value="accountChosen = true" />
           </UFormField>
           <UFormField v-if="!form.split && (form.kind === 'client' || form.matterId)" label="Category">
             <USelectMenu v-model="form.category" :items="CATEGORIES" placeholder="Choose" clear class="w-full" />
@@ -454,13 +461,13 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <div v-for="(l, i) in form.lines" :key="i" class="rounded-md border border-default p-2 space-y-2">
             <div class="grid grid-cols-[9rem_1fr_8rem_2rem] gap-2 items-center">
               <USelect v-model="l.client" :items="[{ label: 'Client cost', value: true }, { label: 'Firm expense', value: false }]" size="sm" :aria-label="`Kind, part ${i + 1}`" />
-              <USelectMenu v-model="l.matterId" :items="matters" value-key="id" :placeholder="l.client ? 'Choose the matter' : 'Matter (optional)'" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" :aria-label="`Matter, part ${i + 1}`" @update:model-value="lineMatter(l)" />
+              <PickOrAdd v-model="l.matterId" kind="matter" :items="matters" @created="addTo('matters', $event)" :placeholder="l.client ? 'Choose the matter' : 'Matter (optional)'" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" :aria-label="`Matter, part ${i + 1}`" @update:model-value="lineMatter(l)" />
               <UInput v-model="l.amount" inputmode="decimal" placeholder="0.00" size="sm" :ui="{ base: 'text-right' }" :aria-label="`Amount, part ${i + 1}`" />
               <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="form.lines.length === 1" aria-label="Remove part" @click="form.lines.splice(i, 1)" />
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
               <UInput v-model="l.description" placeholder="Description" size="sm" class="w-full" :aria-label="`Description, part ${i + 1}`" />
-              <USelectMenu v-if="!l.client" v-model="l.accountId" :items="accounts" value-key="id" placeholder="Account in the books" size="sm" virtualize class="w-full" :aria-label="`Account, part ${i + 1}`" />
+              <PickOrAdd v-if="!l.client" v-model="l.accountId" kind="account" :items="accounts" @created="addTo('accounts', $event)" placeholder="Account in the books" size="sm" virtualize class="w-full" :aria-label="`Account, part ${i + 1}`" />
               <USelectMenu v-else v-model="l.category" :items="CATEGORIES" placeholder="Category" size="sm" clear class="w-full" :aria-label="`Category, part ${i + 1}`" />
             </div>
           </div>

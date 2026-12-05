@@ -397,7 +397,7 @@ const cols = computed(() => selected.value
       <div class="w-full xl:flex-1 min-w-0 space-y-3">
         <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
           <span class="font-medium">{{ ticked.length }} ticked</span>
-          <USelectMenu v-model="bulkAccount" :items="choices" value-key="id" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
+          <PickOrAdd v-model="bulkAccount" kind="account" @created="refreshSetup()" :items="choices" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
           <UButton size="sm" :label="`Enter ${ticked.length}`" :disabled="!bulkAccount" :loading="busy === 'bulk'" @click="enterTicked" />
           <UButton size="sm" color="neutral" variant="outline" icon="i-lucide-eye-off" label="Leave out" :disabled="busy === 'bulk'" @click="leaveOutTicked" />
           <span class="flex-1" />
@@ -453,7 +453,7 @@ const cols = computed(() => selected.value
                       </div>
                     </template>
                     <span v-else-if="selected || isTrust" class="text-xs text-muted">{{ isTrust ? 'No trust entry for this amount yet' : 'Not recognised' }}</span>
-                    <USelectMenu v-else v-model="chosen[l.id]" :items="choices" value-key="id" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
+                    <PickOrAdd v-else v-model="chosen[l.id]" kind="account" @created="refreshSetup()" :account-type="l.amountCents > 0 ? 'income' : 'expense'" :items="choices" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
                   </div>
                   <div v-if="!selected" class="flex justify-end items-center gap-1" @click.stop>
                     <UButton v-if="kindOf(l) !== 'none'" size="xs" :color="kindOf(l) === 'rule' ? 'primary' : 'primary'" :variant="oneClick(l) ? 'solid' : 'outline'" :label="oneClick(l) ? KIND[kindOf(l) as 'match'].action : 'Choose'" :loading="busy === l.id" @click="accept(l)" />
@@ -508,7 +508,7 @@ const cols = computed(() => selected.value
         v-if="selected" ref="panel" class="w-full xl:w-[28rem] shrink-0 order-first xl:order-none xl:sticky xl:top-4"
         :line="selected" :similar="similar" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust"
         :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id"
-        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)"
+        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)" @added="refreshSetup()"
       />
     </div>
 
