@@ -81,6 +81,23 @@ export function billSuggestions(line: { amountCents: number, description: string
     .slice(0, 5)
 }
 
+/** A hard cost on a matter that no payment is tied to yet, such as one brought over from Clio. */
+export interface UnpaidCost { id: string, matterId: string, matter: string, incurredOn: string, amountCents: number, description: string, vendor: string | null, billable: boolean, fromClio: boolean }
+
+/**
+ * Matter costs a withdrawal or card charge could be paying: the same amount,
+ * the vendor named in the bank's description first, then the nearest date.
+ */
+export function costSuggestions(line: { amountCents: number, description: string, postedOn: string }, open: UnpaidCost[]): UnpaidCost[] {
+  if (line.amountCents >= 0) return []
+  const text = line.description.toLowerCase()
+  const named = (c: UnpaidCost) => (c.vendor ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !FILLER.includes(w)).some(w => text.includes(w)) ? 1 : 0
+  const gap = (c: UnpaidCost) => Math.abs(Date.parse(c.incurredOn) - Date.parse(line.postedOn))
+  return open.filter(c => c.amountCents === -line.amountCents)
+    .sort((a, b) => named(b) - named(a) || gap(a) - gap(b))
+    .slice(0, 5)
+}
+
 /** Days a cost marked paid can wait for its bank line before it is flagged. */
 export const WAITING_DAYS = 10
 
@@ -136,7 +153,7 @@ export interface ExpenseBillFacts {
  */
 export function expenseBillBlock(e: ExpenseBillFacts): string | null {
   if (e.billStatus) return 'This expense is already in accounts payable.'
-  if (e.fromClio) return 'Paid. This expense came from Clio and is kept as history; it never goes into the books.'
+  if (e.fromClio) return 'This expense came from Clio. If it is not paid yet, record the payment from the Bank tab when the charge shows up there: open the line and choose "Pays an expense".'
   if (e.fromBank) return 'Paid and in the books: it was entered from a bank or card charge.'
   if (e.fromBillPayment) return 'Paid: this fee went out with a vendor payment.'
   return null

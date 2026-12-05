@@ -164,6 +164,8 @@ export const BankCategorizeInput = z.object({
   payeeId: z.string().uuid().nullish(),
   /** Also put the charge on a matter as a client cost, so it is billed on the next invoice. Money out, one account only. */
   matterExpense: z.object({ matterId: z.string().uuid(), description: z.string().trim().max(300).nullish() }).nullish(),
+  /** Or: this line paid a hard cost already on a matter (such as one brought over from Clio). Links it; no second cost is made. */
+  paysExpenseId: z.string().uuid().nullish(),
   /** Also suggest this account whenever a description contains this text. */
   remember: z.string().trim().min(3, 'Use at least three characters').max(120).nullish()
 })
