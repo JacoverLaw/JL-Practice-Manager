@@ -91,11 +91,11 @@ const people = (i: CaptureItemView) => i.people.map(p => p.name || p.email).join
     <div class="p-4 space-y-3">
       <div class="flex flex-wrap items-start gap-3">
         <div class="flex-1 min-w-64 space-y-1">
-          <USelectMenu
+          <PickOrAdd
             v-model="matterId"
+            kind="matter"
             :items="matterOptions"
             :filter-fields="MATTER_FILTER_FIELDS"
-            value-key="id"
             placeholder="Choose a matter"
             icon="i-lucide-briefcase"
             class="w-full"

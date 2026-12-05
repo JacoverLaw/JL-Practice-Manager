@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { ACCOUNT_TYPES, type AccountType } from '#shared/accounting'
+import { parseAccountText } from '#shared/pickers'
 
 /** Add an account to the chart, or rename, renumber or archive one. */
 export interface AccountRow { id: string, code: string, name: string, type: AccountType, systemKey: string | null, archived: boolean }
-const props = defineProps<{ account?: AccountRow | null }>()
+const props = defineProps<{
+  account?: AccountRow | null
+  /** Text typed in a picker, such as "6810 Software", to start a new account with. */
+  defaultText?: string
+  /** The type a new account starts as. */
+  defaultType?: AccountType
+}>()
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ saved: [] }>()
+/** Hands back the account as saved (a new one's id included). */
+const emit = defineEmits<{ saved: [account: AccountRow] }>()
 
 const form = reactive({ code: '', name: '', type: 'expense' as AccountType })
 const busy = ref(false)
@@ -13,17 +21,20 @@ const error = ref('')
 watch(open, (on) => {
   if (!on) return
   error.value = ''
-  Object.assign(form, props.account ? { code: props.account.code, name: props.account.name, type: props.account.type } : { code: '', name: '', type: 'expense' })
-})
+  Object.assign(form, props.account
+    ? { code: props.account.code, name: props.account.name, type: props.account.type }
+    : { ...parseAccountText(props.defaultText ?? ''), type: props.defaultType ?? 'expense' })
+}, { immediate: true })
 
 async function send(body: Record<string, unknown>) {
   busy.value = true
   error.value = ''
   try {
-    if (props.account) await $fetch(`/api/accounting/accounts/${props.account.id}`, { method: 'PATCH', body })
-    else await $fetch('/api/accounting/accounts', { method: 'POST', body })
+    const row = props.account
+      ? await $fetch<AccountRow>(`/api/accounting/accounts/${props.account.id}`, { method: 'PATCH', body })
+      : await $fetch<AccountRow>('/api/accounting/accounts', { method: 'POST', body })
     open.value = false
-    emit('saved')
+    emit('saved', row)
   }
   catch (e: any) {
     error.value = e?.data?.data?.issues?.[0]?.message || e?.data?.statusMessage || 'Could not save the account'

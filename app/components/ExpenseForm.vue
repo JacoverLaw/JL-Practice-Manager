@@ -153,7 +153,7 @@ async function remove() {
   <form class="space-y-4" @submit.prevent="save">
     <ExpenseFiles v-model="files" v-model:error="error" :owner="expense ? { expenseId: expense.id } : null" :apply="applyScan" />
     <UFormField label="Matter">
-      <USelectMenu v-model="form.matterId" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" value-key="id" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
+      <PickOrAdd v-model="form.matterId" kind="matter" :items="matterOptions" :filter-fields="MATTER_FILTER_FIELDS" placeholder="Choose a matter" icon="i-lucide-briefcase" class="w-full" />
     </UFormField>
     <div class="grid grid-cols-2 gap-3">
       <UFormField label="Date">
@@ -172,7 +172,7 @@ async function remove() {
         <USelectMenu v-model="form.category" :items="(EXPENSE_CATEGORIES as readonly string[] as string[])" placeholder="Choose" clear class="w-full" />
       </UFormField>
       <UFormField label="Paid to" :hint="bill.on ? undefined : 'Optional'" :required="bill.on">
-        <USelectMenu v-model="form.vendorId" :items="vendors ?? []" value-key="id" label-key="displayName" placeholder="Search your contacts" clear class="w-full" />
+        <PickOrAdd v-model="form.vendorId" kind="vendor" :items="vendors ?? []" label-key="displayName" placeholder="Search your contacts" clear class="w-full" />
       </UFormField>
     </div>
     <UFormField label="Description">
@@ -194,7 +194,7 @@ async function remove() {
           </UFormField>
         </div>
         <UFormField label="Account in the books">
-          <USelectMenu v-model="bill.accountId" :items="billAccounts" value-key="id" placeholder="Choose an account" class="w-full" @update:model-value="chosen = true" />
+          <PickOrAdd v-model="bill.accountId" kind="account" :items="billAccounts" placeholder="Choose an account" class="w-full" @update:model-value="chosen = true" />
         </UFormField>
       </div>
     </div>
