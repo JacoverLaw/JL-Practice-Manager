@@ -135,9 +135,9 @@ export interface ExpenseBillFacts {
  * paid, so an expense whose money has already gone out must not get one.
  */
 export function expenseBillBlock(e: ExpenseBillFacts): string | null {
-  if (e.billStatus) return 'This expense is already on a bill.'
-  if (e.fromClio) return 'This expense came from Clio. It is kept as history and never goes into the books, so it cannot become a bill to pay.'
-  if (e.fromBank) return 'This expense was entered from a bank or card charge, so it is already paid. A bill would count the cost twice.'
-  if (e.fromBillPayment) return 'This fee was paid along with a vendor payment, so there is nothing left to pay.'
+  if (e.billStatus) return 'This expense is already in accounts payable.'
+  if (e.fromClio) return 'Paid. This expense came from Clio and is kept as history; it never goes into the books.'
+  if (e.fromBank) return 'Paid and in the books: it was entered from a bank or card charge.'
+  if (e.fromBillPayment) return 'Paid: this fee went out with a vendor payment.'
   return null
 }

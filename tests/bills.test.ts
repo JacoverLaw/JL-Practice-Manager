@@ -226,7 +226,7 @@ suite('bills', () => {
     expect(bill).toMatchObject({ vendorId: vendor, totalCents: 35000, billedOn: '2026-11-18', status: 'open' })
     const loaded = await loadBill(db, bill.id)
     expect(loaded!.lines).toMatchObject([{ code: '6750', amountCents: 35000, matterId: matter }])
-    await expect(db.transaction(tx => billForExpense(tx, exp!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/already on a bill/)
+    await expect(db.transaction(tx => billForExpense(tx, exp!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/accounts payable/)
 
     // Changing the expense changes the bill while it is unpaid.
     await db.update(expenses).set({ amountCents: 36000 }).where(eq(expenses.id, exp!.id))
@@ -249,12 +249,12 @@ suite('bills', () => {
 
   it('an existing expense already paid, or copied from Clio, cannot become a bill', async () => {
     const [clio] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 900, description: 'Old cost', kind: 'hard', vendorId: vendor, clioId: 987654321 }).returning()
-    await expect(db.transaction(tx => billForExpense(tx, clio!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/came from Clio/)
+    await expect(db.transaction(tx => billForExpense(tx, clio!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/Clio/)
     await db.delete(expenses).where(eq(expenses.id, clio!.id))
 
     const [paid] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 800, description: 'Courier', kind: 'hard', vendorId: vendor }).returning()
     const [line] = await db.insert(bankTransactions).values({ bankAccountId: checking, postedOn: '2026-11-18', description: 'COURIER', amountCents: -800, fingerprint: `exp-bill-${paid!.id}`, status: 'posted', expenseId: paid!.id }).returning()
-    await expect(db.transaction(tx => billForExpense(tx, paid!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/already paid/)
+    await expect(db.transaction(tx => billForExpense(tx, paid!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/bank or card/)
     await db.delete(bankTransactions).where(eq(bankTransactions.id, line!.id))
     await db.delete(expenses).where(eq(expenses.id, paid!.id))
   })

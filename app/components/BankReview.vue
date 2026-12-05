@@ -51,7 +51,7 @@ function kindOf(l: BankLine): Kind {
 const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 'success' | 'info' | 'neutral', action: string }> = {
   match: { label: 'Already in the books', color: 'primary', action: 'Match' },
   invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
-  bill: { label: 'Pays a bill', color: 'info', action: 'Record payment' },
+  bill: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
   rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
 }
 function hintText(l: BankLine) {
