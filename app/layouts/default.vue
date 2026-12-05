@@ -6,8 +6,16 @@ const nav = useNav()
 const { user, clear } = useUserSession()
 const searchOpen = ref(false)
 
-const main = computed(() => nav.value.filter(e => !e.to.startsWith('/settings')))
-const settings = computed(() => nav.value.filter(e => e.to.startsWith('/settings')))
+const route = useRoute()
+const main = computed(() => nav.value.filter(e => !e.section))
+// All settings pages sit behind one Settings button, which stays highlighted
+// on any of them.
+const settings = computed(() => [{
+  label: 'Settings',
+  icon: 'i-lucide-settings',
+  to: '/settings',
+  active: route.path === '/settings' || route.path.startsWith('/settings/')
+}])
 
 const term = ref('')
 const found = ref<{ matters: { id: string, number: string, title: string, clientName: string }[], contacts: { id: string, displayName: string, type: string, email: string | null }[] }>({ matters: [], contacts: [] })
@@ -53,7 +61,7 @@ const groups = computed(() => [
   {
     id: 'go',
     label: 'Go to',
-    items: nav.value.map(e => ({ label: e.label, icon: e.icon, to: e.to }))
+    items: [...nav.value, { label: 'Settings', icon: 'i-lucide-settings', to: '/settings' }].map(e => ({ label: e.label, icon: e.icon, to: e.to }))
   }
 ])
 
@@ -84,8 +92,8 @@ const userMenu = computed(() => [[
 
       <template #default="{ collapsed }">
         <UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" />
-        <UNavigationMenu :collapsed="collapsed" :items="main" orientation="vertical" />
-        <UNavigationMenu :collapsed="collapsed" :items="settings" orientation="vertical" class="mt-auto" />
+        <UNavigationMenu :collapsed="collapsed" tooltip :items="main" orientation="vertical" />
+        <UNavigationMenu :collapsed="collapsed" tooltip :items="settings" orientation="vertical" class="mt-auto" />
       </template>
 
       <template #footer="{ collapsed }">

@@ -7,27 +7,34 @@ export interface NavEntry {
   area: Area
   /** Build phase that delivers this module; shown on the placeholder page. */
   phase?: number
+  /** Settings pages: listed on the Settings page, under this heading, not in the sidebar. */
+  section?: SettingsSection
+  /** One line shown under the label on the Settings page. */
+  description?: string
 }
+
+export const SETTINGS_SECTIONS = ['Firm and billing', 'Connections', 'Your account', 'Records', 'Moving off Clio'] as const
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
 const ALL: NavEntry[] = [
   { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: '/', area: 'practice' },
   { label: 'Matters', icon: 'i-lucide-briefcase', to: '/matters', area: 'practice' },
   { label: 'Contacts', icon: 'i-lucide-users', to: '/contacts', area: 'practice' },
   { label: 'Time and expenses', icon: 'i-lucide-clock', to: '/time', area: 'practice' },
-  { label: 'Billing', icon: 'i-lucide-file-text', to: '/billing', area: 'billing' },
+  { label: 'Invoices and Billing', icon: 'i-lucide-file-text', to: '/billing', area: 'billing' },
   { label: 'Trust', icon: 'i-lucide-shield', to: '/trust', area: 'trust' },
   { label: 'Accounting', icon: 'i-lucide-landmark', to: '/accounting', area: 'accounting' },
   { label: 'Documents', icon: 'i-lucide-folder', to: '/documents', area: 'practice', phase: 5 },
   { label: 'Reports', icon: 'i-lucide-bar-chart-3', to: '/reports', area: 'reports', phase: 5 },
-  { label: 'Packages', icon: 'i-lucide-package', to: '/settings/packages', area: 'practice' },
-  { label: 'Invoice settings', icon: 'i-lucide-file-cog', to: '/settings/invoices', area: 'settings' },
-  { label: 'Email', icon: 'i-lucide-mail', to: '/settings/email', area: 'settings' },
-  { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings' },
-  { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings' },
-  { label: 'Check against Clio', icon: 'i-lucide-scale', to: '/settings/clio-check', area: 'settings' },
-  { label: 'Switch off Clio', icon: 'i-lucide-flag-triangle-right', to: '/settings/switch-off-clio', area: 'settings' },
-  { label: 'Start fresh', icon: 'i-lucide-eraser', to: '/settings/start-fresh', area: 'settings' },
-  { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice' }
+  { label: 'Packages', icon: 'i-lucide-package', to: '/settings/packages', area: 'practice', section: 'Firm and billing', description: 'Flat-fee packages you can add to a matter in one step.' },
+  { label: 'Invoice settings', icon: 'i-lucide-file-cog', to: '/settings/invoices', area: 'settings', section: 'Firm and billing', description: 'Firm details, logo, invoice numbers, layout and wording.' },
+  { label: 'Email', icon: 'i-lucide-mail', to: '/settings/email', area: 'settings', section: 'Firm and billing', description: 'The mailbox invoices and reminders go out from, and the message templates.' },
+  { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings', section: 'Connections', description: 'Bank feed, Confido, BILL, Google, Notion and Clio.' },
+  { label: 'Audit log', icon: 'i-lucide-scroll-text', to: '/settings/audit', area: 'settings', section: 'Records', description: 'Every change made in the app, who made it and when.' },
+  { label: 'Check against Clio', icon: 'i-lucide-scale', to: '/settings/clio-check', area: 'settings', section: 'Moving off Clio', description: 'Compare totals here with Clio before switching over.' },
+  { label: 'Switch off Clio', icon: 'i-lucide-flag-triangle-right', to: '/settings/switch-off-clio', area: 'settings', section: 'Moving off Clio', description: 'The final steps to stop using Clio.' },
+  { label: 'Start fresh', icon: 'i-lucide-eraser', to: '/settings/start-fresh', area: 'settings', section: 'Moving off Clio', description: 'Clear test data and keep your users, settings and templates.' },
+  { label: 'Security', icon: 'i-lucide-key-round', to: '/settings/security', area: 'practice', section: 'Your account', description: 'Password and two-step sign-in.' }
 ]
 
 /** Navigation entries the signed-in user is allowed to open. */
@@ -39,6 +46,14 @@ export function useNav() {
     // Everyone manages their own sign-in security, whatever their role.
     return ALL.filter(e => e.to === '/settings/security' || canAccess(role, e.area))
   })
+}
+
+/** The settings pages the signed-in user may open, grouped under their headings. */
+export function useSettingsNav() {
+  const nav = useNav()
+  return computed(() => SETTINGS_SECTIONS
+    .map(section => ({ section, items: nav.value.filter(e => e.section === section) }))
+    .filter(g => g.items.length))
 }
 
 export function findNavEntry(path: string) {

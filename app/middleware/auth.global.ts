@@ -1,7 +1,7 @@
 import { canAccess, type Area } from '#shared/roles'
 
 /** Pages every signed-in user may open, whatever their role. */
-const OPEN_TO_ALL = ['/settings/security']
+const OPEN_TO_ALL = ['/settings', '/settings/security']
 
 /** Sends signed-out visitors to sign-in, and keeps each role inside its areas. */
 export default defineNuxtRouteMiddleware((to) => {
