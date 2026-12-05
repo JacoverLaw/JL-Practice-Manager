@@ -414,7 +414,7 @@ export async function reconcileBank(db: Db | Tx, bankAccountId: string, input: {
   const lines = [...await db.execute<{ date: string, memo: string, amount: string, reverses: string | null, reversed_on: string | null, opening: boolean, cleared_on: string | null }>(sql`
     select e.date::text as date, e.memo, (l.debit_cents - l.credit_cents)::text as amount, e.reverses_id::text as reverses,
       (select r.date::text from journal_entries r where r.reverses_id = e.id limit 1) as reversed_on,
-      exists (select 1 from journal_lines o join ledger_accounts oa on oa.id = o.account_id where o.entry_id = e.id and oa.system_key = 'opening_balances') as opening,
+      exists (select 1 from journal_lines o join ledger_accounts oa on oa.id = o.account_id where o.entry_id = e.id and oa.system_key in ('opening_balances', 'retained_earnings')) as opening,
       coalesce(
         (select bt.posted_on::text from bank_matches m join bank_transactions bt on bt.id = m.bank_transaction_id where m.journal_line_id = l.id limit 1),
         (select bt.posted_on::text from bank_transactions bt where bt.journal_entry_id = e.id and bt.bank_account_id = ${account.id} limit 1)

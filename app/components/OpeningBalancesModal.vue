@@ -10,7 +10,8 @@ const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ saved: [] }>()
 
 const SKIP = ['trust_bank', 'client_trust_funds', 'opening_balances']
-const rows = computed(() => props.accounts.filter(a => !a.archived && ['asset', 'liability'].includes(a.type) && !SKIP.includes(a.systemKey ?? '')))
+const rows = computed(() => props.accounts.filter(a => !a.archived && ['asset', 'liability', 'equity'].includes(a.type) && !SKIP.includes(a.systemKey ?? '')))
+const SECTIONS = [{ type: 'asset', title: 'What the firm had' }, { type: 'liability', title: 'What the firm owed' }, { type: 'equity', title: 'Equity' }] as const
 const date = ref('')
 const amounts = reactive<Record<string, string>>({})
 const busy = ref(false)
@@ -25,7 +26,9 @@ watch(open, (on) => {
 const cents = (id: string) => parseDollars(amounts[id] ?? '') ?? 0
 const assets = computed(() => rows.value.filter(a => a.type === 'asset').reduce((n, a) => n + cents(a.id), 0))
 const owed = computed(() => rows.value.filter(a => a.type === 'liability').reduce((n, a) => n + cents(a.id), 0))
-const net = computed(() => assets.value - owed.value)
+const equity = computed(() => rows.value.filter(a => a.type === 'equity').reduce((n, a) => n + cents(a.id), 0))
+/** What is left over once the equity typed in is counted. Zero when the figures come from a balance sheet that balances. */
+const net = computed(() => assets.value - owed.value - equity.value)
 
 async function save() {
   const opening = props.accounts.find(a => a.systemKey === 'opening_balances')
@@ -61,14 +64,17 @@ async function save() {
         <UFormField label="Books begin on">
           <UInput v-model="date" type="date" :max="today()" class="w-48" />
         </UFormField>
-        <div class="space-y-2">
-          <div v-for="a in rows" :key="a.id" class="grid grid-cols-[1fr_9rem] gap-3 items-center text-sm">
+        <div v-for="section in SECTIONS" :key="section.type" class="space-y-2">
+          <p class="text-xs font-medium uppercase tracking-wide text-muted">
+            {{ section.title }}
+          </p>
+          <div v-for="a in rows.filter(r => r.type === section.type)" :key="a.id" class="grid grid-cols-[1fr_9rem] gap-3 items-center text-sm">
             <span><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}<span v-if="a.type === 'liability'" class="text-muted"> (amount owed)</span></span>
             <UInput v-model="amounts[a.id]" inputmode="decimal" placeholder="0.00" :ui="{ base: 'text-right' }" :aria-label="`Opening balance, ${a.name}`" />
           </div>
         </div>
         <p class="text-sm text-muted">
-          Net of {{ formatCents(Math.abs(net)) }}{{ net < 0 ? ' owed' : '' }} goes to Opening balances, which your accountant can later move to the right equity accounts. Trust money is not entered here; it comes in through the Trust screens. A check written before this date that clears afterwards is entered against Opening balances when it shows up at the bank.
+          Take equity from the balance sheet for the day before the start date: Capital stock as it stands, and everything else the firm has kept (earlier years' profit, less distributions) in Retained earnings. Anything left over, now {{ formatCents(Math.abs(net)) }}{{ net < 0 ? ' short' : '' }}, goes to Opening balances for your accountant to sort out; it should be zero. Trust money is not entered here; it comes in through the Trust screens. A check written before this date that clears afterwards is entered against Opening balances when it shows up at the bank.
         </p>
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />
         <div class="flex justify-end gap-2">

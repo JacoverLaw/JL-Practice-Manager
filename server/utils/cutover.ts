@@ -4,7 +4,7 @@
  * The other steps use what the app already has: the copy from Clio, the check
  * against Clio, opening balances and closing the books.
  */
-import { desc, eq, sql } from 'drizzle-orm'
+import { desc, eq, inArray, sql } from 'drizzle-orm'
 import { clioImports, invoices, journalEntries, journalLines, ledgerAccounts, trustTransactions } from '../db/schema'
 import { peekNextInvoiceNumber, setNextInvoiceNumber } from './billing'
 import { firmToday, ledgerFail, lockedThrough } from './ledger'
@@ -47,7 +47,7 @@ export async function cutoverStatus(db: Db | Tx) {
     .from(journalLines)
     .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
     .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, journalLines.accountId))
-    .where(eq(ledgerAccounts.systemKey, 'opening_balances'))
+    .where(inArray(ledgerAccounts.systemKey, ['opening_balances', 'retained_earnings']))
     .orderBy(journalEntries.date).limit(1)
   const [early] = await db.select({ n: sql<number>`count(*)::int` }).from(journalEntries).where(sql`${journalEntries.date} < ${CUTOVER_DAY}`)
   const [trust] = await db.select({
