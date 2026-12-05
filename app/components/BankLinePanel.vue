@@ -17,13 +17,13 @@ export interface BankLine {
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean, together?: string[] | null }[]
 }
-const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill' | 'cost', trust?: boolean
+const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
   /** Other lines waiting for review that look like this one, offered to be entered the same way. */
   similar?: BankLine[] }>()
 const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [] }>()
 
 interface Part { accountId: string | undefined, amount: string }
-const mode = ref<'split' | 'match' | 'invoice' | 'bill' | 'cost'>('split')
+const mode = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
 const parts = ref<Part[]>([])
 const note = ref('')
 const payeeId = ref<string | undefined>()
@@ -98,7 +98,12 @@ function payBills() {
 }
 // Paying a cost already on a matter, such as one brought over from Clio.
 const costId = ref<string | undefined>()
-const showCosts = computed(() => !props.trust && !!props.line?.costs?.length)
+/** One cost pays the whole line, so picking it clears any expenses ticked above, and ticking one clears it. */
+function pickCost(id: string) {
+  costId.value = costId.value === id ? undefined : id
+  if (costId.value) for (const k of Object.keys(billAmounts)) delete billAmounts[k]
+}
+watch(() => Object.keys(billAmounts).length, (n) => { if (n) costId.value = undefined })
 function payCost() {
   const cost = props.line?.costs?.find(c => c.id === costId.value)
   if (!cost) return void (error.value = 'Choose the cost this paid')
@@ -108,7 +113,7 @@ function payCost() {
     // The server posts it to client costs advanced (billable) or client costs paid (not billable).
     splits: [{ accountId: props.advanceAccountId, amountCents: total.value }],
     note: note.value || null
-  }, 'Payment recorded on the matter cost')
+  }, 'Payment recorded')
 }
 // Every field starts afresh when another line is opened.
 watch(() => [props.line?.id, props.start], () => {
@@ -120,11 +125,11 @@ watch(() => [props.line?.id, props.start], () => {
   for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
   const first = props.line.invoices[0]
   if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
-  costId.value = props.line.costs?.[0]?.id
   billSearch.value = ''
   for (const k of Object.keys(billAmounts)) delete billAmounts[k]
   const owed = props.line.bills[0]
   if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
+  costId.value = owed ? undefined : props.line.costs?.[0]?.id
   method.value = guessPaymentMethod(props.line.description, props.line.bankType)
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
@@ -183,8 +188,7 @@ const matchPicked = () => run('match', { lineIds: picked.value }, 'Matched')
 function submit() {
   if (mode.value === 'split') post()
   else if (mode.value === 'invoice') { if (invoiceLeft.value === 0 && Object.keys(invoiceAmounts).length) payInvoices() }
-  else if (mode.value === 'bill') { if (billLeft.value === 0 && Object.keys(billAmounts).length) payBills() }
-  else if (mode.value === 'cost') { if (costId.value) payCost() }
+  else if (mode.value === 'bill') { if (costId.value) payCost(); else if (billLeft.value === 0 && Object.keys(billAmounts).length) payBills() }
   else if (pickedTotal.value === total.value && picked.value.length) matchPicked()
 }
 defineExpose({ submit, leaveOut })
@@ -213,7 +217,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
     </header>
     <div class="p-5">
       <div class="space-y-4">
-        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays an expense', value: 'bill' }] : []), ...(showCosts ? [{ label: `Pays a matter cost (${line.costs!.length})`, value: 'cost' }] : [])]" :content="false" size="xs" />
+        <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays an expense', value: 'bill' }] : [])]" :content="false" size="xs" />
 
         <form v-if="mode === 'split'" class="space-y-3" @submit.prevent="post">
           <div v-for="(p, i) in parts" :key="i" class="grid grid-cols-[1fr_7rem_2rem] gap-2 items-center">
@@ -294,28 +298,6 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           </div>
         </div>
 
-        <div v-else-if="mode === 'cost'" class="space-y-3">
-          <p class="text-sm text-muted">
-            Costs already on a matter for this amount that no payment is tied to yet, such as ones brought over from Clio. Choosing one records this line as its payment. No second cost is added to the matter.
-          </p>
-          <URadioGroup
-            v-model="costId"
-            :items="(line.costs ?? []).map(c => ({ value: c.id, label: `${c.matter} · ${formatCents(c.amountCents)}`, description: [date(c.incurredOn), c.description, c.vendor, c.fromClio ? 'from Clio' : null, c.billable ? null : 'not billable'].filter(Boolean).join(' · ') }))"
-            variant="card" :ui="{ fieldset: 'gap-2', item: 'w-full' }"
-          />
-          <UFormField label="Paid to" hint="Optional">
-            <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
-          </UFormField>
-          <p class="text-xs text-muted">
-            It goes in the books under client costs advanced, or client costs paid if the cost is not billable. Undo takes the payment back off and leaves the cost on the matter.
-          </p>
-          <UAlert v-if="error" color="error" variant="subtle" :title="error" />
-          <div class="flex items-center justify-end gap-2">
-            <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
-            <UButton label="Record payment" :loading="busy" :disabled="!costId" @click="payCost" />
-          </div>
-        </div>
-
         <div v-else-if="mode === 'bill'" class="space-y-3">
           <p class="text-sm text-muted">
             Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first.
@@ -329,15 +311,35 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
               <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the expense from ${b.vendor}`" />
             </li>
           </ul>
-          <p v-else class="text-sm">
+          <p v-else-if="!line.costs?.length" class="text-sm">
             No unpaid expenses match. Add it under Accounting, Accounts payable, or use "Enter in the books".
           </p>
+          <template v-if="line.costs?.length">
+            <div class="text-xs font-medium text-muted uppercase tracking-wide pt-1">
+              Other expenses on a matter for {{ formatCents(total) }}
+            </div>
+            <ul class="divide-y divide-default rounded-md border border-default text-sm">
+              <li v-for="c in line.costs" :key="c.id" class="flex items-center gap-3 px-3 py-2">
+                <UCheckbox :model-value="costId === c.id" :aria-label="`Expense on ${c.matter}`" @update:model-value="pickCost(c.id)" />
+                <span class="flex-1 min-w-0">
+                  <span class="block truncate">{{ c.matter }}<span class="text-muted"> · {{ c.description || 'Cost' }}</span></span>
+                  <span class="block text-xs text-muted truncate">{{ [date(c.incurredOn), c.vendor, c.fromClio ? 'from Clio' : null, c.billable ? null : 'not billable'].filter(Boolean).join(' · ') }}</span>
+                </span>
+                <span class="tabular-nums text-muted whitespace-nowrap">{{ formatCents(c.amountCents) }}</span>
+              </li>
+            </ul>
+            <UFormField v-if="costId" label="Paid to" hint="Optional">
+              <USelectMenu v-model="payeeId" :items="payees" value-key="id" placeholder="Search your contacts" clear virtualize class="w-full" />
+            </UFormField>
+          </template>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
           <div class="flex items-center gap-2 text-sm">
-            <span :class="billLeft === 0 ? 'text-success' : 'text-muted'">{{ billLeft === 0 ? 'Adds up to the transaction' : billLeft > 0 ? `${formatCents(billLeft)} left to assign` : `${formatCents(-billLeft)} more than the transaction` }}</span>
+            <span v-if="!costId" :class="billLeft === 0 ? 'text-success' : 'text-muted'">{{ billLeft === 0 ? 'Adds up to the transaction' : billLeft > 0 ? `${formatCents(billLeft)} left to assign` : `${formatCents(-billLeft)} more than the transaction` }}</span>
+            <span v-else class="text-success">Adds up to the transaction</span>
             <span class="flex-1" />
             <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
-            <UButton label="Record payment" :loading="busy" :disabled="billLeft !== 0 || !Object.keys(billAmounts).length" @click="payBills" />
+            <UButton v-if="costId" label="Record payment" :loading="busy" @click="payCost" />
+            <UButton v-else label="Record payment" :loading="busy" :disabled="billLeft !== 0 || !Object.keys(billAmounts).length" @click="payBills" />
           </div>
         </div>
 

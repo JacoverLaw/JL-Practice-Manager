@@ -53,7 +53,7 @@ const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 's
   match: { label: 'Already in the books', color: 'primary', action: 'Match' },
   invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
   bill: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
-  cost: { label: 'Pays a matter cost', color: 'info', action: 'Record payment' },
+  cost: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
   rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
 }
 function hintText(l: BankLine) {
@@ -70,7 +70,7 @@ const oneClick = (l: BankLine) => {
   const k = kindOf(l)
   return k === 'match' || k === 'rule' || (k === 'invoice' && l.invoices.length === 1) || (k === 'bill' && l.bills.length === 1)
 }
-const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', cost: 'cost', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
+const startFor = (l: BankLine) => ({ match: 'match', invoice: 'invoice', bill: 'bill', cost: 'bill', rule: 'split', none: isTrust.value ? 'match' : 'split' } as const)[kindOf(l)]
 
 // Filters over the list.
 const direction = ref<'all' | 'in' | 'out'>('all')
@@ -96,8 +96,8 @@ const sections = computed(() => view.value === 'new'
 // The line open in the panel.
 const selectedId = ref<string | null>(null)
 const selected = computed(() => view.value === 'new' ? ordered.value.find(l => l.id === selectedId.value) ?? null : null)
-const start = ref<'split' | 'match' | 'invoice' | 'bill' | 'cost'>('split')
-function select(l: BankLine | null, at?: 'split' | 'match' | 'invoice' | 'bill' | 'cost') {
+const start = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
+function select(l: BankLine | null, at?: 'split' | 'match' | 'invoice' | 'bill') {
   selectedId.value = l?.id ?? null
   if (l) start.value = at ?? startFor(l)
 }

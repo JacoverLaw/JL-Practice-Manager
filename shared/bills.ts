@@ -153,7 +153,7 @@ export interface ExpenseBillFacts {
  */
 export function expenseBillBlock(e: ExpenseBillFacts): string | null {
   if (e.billStatus) return 'This expense is already in accounts payable.'
-  if (e.fromClio) return 'This expense came from Clio. If it is not paid yet, record the payment from the Bank tab when the charge shows up there: open the line and choose "Pays a matter cost".'
+  if (e.fromClio) return 'This expense came from Clio. If it is not paid yet, record the payment from the Bank tab when the charge shows up there: open the line and choose "Pays an expense".'
   if (e.fromBank) return 'Paid and in the books: it was entered from a bank or card charge.'
   if (e.fromBillPayment) return 'Paid: this fee went out with a vendor payment.'
   return null
