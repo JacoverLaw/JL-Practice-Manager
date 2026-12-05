@@ -2,6 +2,7 @@
 import { formatCents, parseDollars } from '#shared/practice'
 import { bankDisplayName, guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
 import type { OpenBill, UnpaidCost } from '#shared/bills'
+import type { BankRuleDraft } from '~/components/BankRuleModal.vue'
 
 /**
  * Everything that can be done with one bank line, in a panel beside the list:
@@ -20,7 +21,22 @@ export interface BankLine {
 const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
   /** Other lines waiting for review that look like this one, offered to be entered the same way. */
   similar?: BankLine[] }>()
-const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [], /** A contact, matter or account was added from a picker. */ added: [] }>()
+const emit = defineEmits<{ done: [message: string, ids: string[]], skip: [], close: [], /** A contact, matter or account was added from a picker. */ added: []
+  /** Open the rule editor, filled in from this line. */
+  rule: [draft: Partial<BankRuleDraft>] }>()
+
+/** The invoice, expense, cost or books entry being looked at in a window. */
+const preview = ref<{ kind: 'invoice' | 'bill' | 'cost' | 'entry', id: string } | null>(null)
+function makeRule() {
+  if (!props.line) return
+  emit('rule', {
+    contains: rememberText.value.trim() || ruleTextFrom(props.line.description),
+    textMatch: 'contains',
+    direction: props.line.amountCents < 0 ? 'out' : 'in',
+    accountId: parts.value.length === 1 ? parts.value[0]!.accountId ?? null : null,
+    payeeId: payeeId.value ?? null
+  })
+}
 
 interface Part { accountId: string | undefined, amount: string }
 const mode = ref<'split' | 'match' | 'invoice' | 'bill'>('split')
@@ -257,7 +273,10 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <PickOrAdd v-if="onMatter" v-model="matterId" @created="emit('added')" kind="matter" :items="matters" placeholder="Choose a matter" icon="i-lucide-briefcase" virtualize class="w-full" />
           </div>
           <div v-if="parts.length === 1" class="space-y-2">
-            <UCheckbox v-model="remember" label="Remember this account for lines containing" />
+            <div class="flex items-center gap-2">
+              <UCheckbox v-model="remember" label="Remember this account for lines containing" class="flex-1" />
+              <UButton color="neutral" variant="link" size="xs" icon="i-lucide-list-filter" label="Rule with more conditions" title="Make a rule with an amount range, money in or out, and more" @click="makeRule" />
+            </div>
             <UInput v-if="remember" v-model="rememberText" size="sm" class="w-full" aria-label="Text to remember" />
           </div>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
@@ -281,6 +300,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
               <span class="flex-1 min-w-0 truncate">{{ i.client }} <span class="text-muted">· {{ i.matter }}</span></span>
               <span class="tabular-nums text-muted whitespace-nowrap">owes {{ formatCents(i.balanceCents) }}</span>
               <UInput v-if="i.id in invoiceAmounts" v-model="invoiceAmounts[i.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for invoice ${i.number}`" />
+              <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="xs" :aria-label="`See invoice ${i.number}`" title="See the invoice" @click="preview = { kind: 'invoice', id: i.id }" />
             </li>
           </ul>
           <p v-else class="text-sm">
@@ -309,6 +329,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
               <span class="flex-1 min-w-0 truncate">{{ b.vendor }} <span v-if="b.number" class="text-muted">· No. {{ b.number }}</span><span v-if="b.markedPaidOn" class="text-muted"> · marked paid {{ date(b.markedPaidOn) }}</span><span v-else-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span></span>
               <span class="tabular-nums text-muted whitespace-nowrap">owed {{ formatCents(b.balanceCents) }}</span>
               <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the expense from ${b.vendor}`" />
+              <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="xs" :aria-label="`See the expense from ${b.vendor}`" title="See the expense" @click="preview = { kind: 'bill', id: b.id }" />
             </li>
           </ul>
           <p v-else-if="!line.costs?.length" class="text-sm">
@@ -326,6 +347,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
                   <span class="block text-xs text-muted truncate">{{ [date(c.incurredOn), c.vendor, c.fromClio ? 'from Clio' : null, c.billable ? null : 'not billable'].filter(Boolean).join(' · ') }}</span>
                 </span>
                 <span class="tabular-nums text-muted whitespace-nowrap">{{ formatCents(c.amountCents) }}</span>
+                <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="xs" :aria-label="`See the cost on ${c.matter}`" title="See the cost" @click="preview = { kind: 'cost', id: c.id }" />
               </li>
             </ul>
             <UFormField v-if="costId" label="Paid to" hint="Optional">
@@ -357,6 +379,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
               <span class="flex-1 truncate">{{ c.memo }}</span>
               <UBadge color="neutral" variant="outline" size="sm" :label="SOURCE[c.source] ?? c.source" />
               <span class="tabular-nums">{{ formatCents(c.amountCents) }}</span>
+              <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="xs" :aria-label="`See ${c.memo}`" title="See the entry" @click="preview = { kind: 'entry', id: c.entryId }" />
             </li>
           </ul>
           <p v-else class="text-sm">
@@ -373,5 +396,6 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
         </div>
       </div>
     </div>
+    <BankItemPreview v-model:target="preview" />
   </aside>
 </template>

@@ -609,16 +609,37 @@ export const bankMatches = pgTable('bank_matches', {
   journalLineId: uuid('journal_line_id').notNull().references(() => journalLines.id).unique()
 }, t => [primaryKey({ columns: [t.bankTransactionId, t.journalLineId] })])
 
-/** "When the description contains this text, suggest this account." */
+/**
+ * "When a bank line fits these conditions, suggest this account (and payee)."
+ * Every condition set must hold. An empty text matches any description, so a
+ * rule can go by amount alone.
+ */
 export const bankRules = pgTable('bank_rules', {
   id: uuid('id').primaryKey().defaultRandom(),
+  /** The text to look for in the bank's description, compared without regard to case. */
   contains: text('contains').notNull(),
+  /** How `contains` is compared: anywhere in the description, at its start, or the whole of it. */
+  textMatch: text('text_match').notNull().default('contains'),
+  /** any | in (money in) | out (money out) */
+  direction: text('direction').notNull().default('any'),
+  /** Amount range, in cents, ignoring the sign. Either end may be left open. */
+  minCents: integer('min_cents'),
+  maxCents: integer('max_cents'),
   /** Limits the rule to one bank account; null applies it to all. */
   bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id, { onDelete: 'cascade' }),
   accountId: uuid('account_id').notNull().references(() => ledgerAccounts.id),
   payeeId: uuid('payee_id').references(() => contacts.id, { onDelete: 'set null' }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
-})
+  /** A rule can be switched off without forgetting it. */
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  check('bank_rules_text_match', sql`${t.textMatch} in ('contains', 'starts', 'exact')`),
+  check('bank_rules_direction', sql`${t.direction} in ('any', 'in', 'out')`),
+  check('bank_rules_amounts', sql`(${t.minCents} is null or ${t.minCents} >= 0) and (${t.maxCents} is null or ${t.maxCents} >= 0) and (${t.minCents} is null or ${t.maxCents} is null or ${t.minCents} <= ${t.maxCents})`),
+  // A rule with no text and no amounts would fit every line.
+  check('bank_rules_some_condition', sql`btrim(${t.contains}) <> '' or ${t.minCents} is not null or ${t.maxCents} is not null`)
+])
 
 /**
  * One bank sign-in connected through Plaid (one Chase login covers operating,

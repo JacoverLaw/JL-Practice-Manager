@@ -260,6 +260,13 @@
       "when": 1796492000000,
       "tag": "0036_s_corp_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796502863735,
+      "tag": "0037_bank_rule_conditions",
+      "breakpoints": true
     }
   ]
 }

@@ -228,7 +228,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
     <template #header>
       <AppNavbar :title="inv.number ? `Invoice ${inv.number}` : 'Draft invoice'">
         <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/billing" aria-label="Back to billing" />
+          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/billing" aria-label="Back to invoices and billing" />
         </template>
         <template #trailing>
           <UBadge :color="state.color" variant="subtle" :label="state.label" />

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
 import type { BankLine } from '~/components/BankLinePanel.vue'
+import { useLocalStorage } from '@vueuse/core'
 import { bankDisplayName, bankGroupKey, guessPaymentMethod } from '#shared/bank'
+import type { BankRuleDraft } from '~/components/BankRuleModal.vue'
 
 /**
  * The bank and card: bring in transactions, then work down the list. Lines the
@@ -255,11 +257,40 @@ onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 watch(selectedId, id => id && nextTick(() => document.getElementById(`bank-line-${id}`)?.scrollIntoView({ block: 'nearest' })))
 
-async function removeRule(id: string) {
-  await $fetch(`/api/bank/rules/${id}`, { method: 'DELETE' })
-  await reload()
+// A rule started from the panel, with the line's text, direction and account filled in.
+const ruleDraft = ref<Partial<BankRuleDraft> | null>(null)
+const ruleOpen = ref(false)
+function openRule(draft: Partial<BankRuleDraft>) {
+  ruleDraft.value = { ...draft, bankAccountId: account.value?.id ?? null }
+  ruleOpen.value = true
 }
-const rulesOpen = ref(false)
+
+// The panel beside the list: dragged wider or narrower by its left edge, and remembered.
+const PANEL_DEFAULT = 448
+const panelWidth = useLocalStorage('jlpm-bank-panel-width', PANEL_DEFAULT)
+const columns = ref<HTMLElement | null>(null)
+const resizing = ref(false)
+function startResize(e: PointerEvent) {
+  const startX = e.clientX
+  const startW = panelWidth.value
+  const max = Math.max(420, Math.min(1100, (columns.value?.clientWidth ?? 1400) - 420))
+  resizing.value = true
+  const move = (ev: PointerEvent) => { panelWidth.value = Math.round(Math.min(max, Math.max(360, startW + startX - ev.clientX))) }
+  const up = () => {
+    resizing.value = false
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  e.preventDefault()
+}
+function resizeKey(e: KeyboardEvent) {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  e.preventDefault()
+  e.stopPropagation()
+  panelWidth.value = Math.min(1100, Math.max(360, panelWidth.value + (e.key === 'ArrowLeft' ? 32 : -32)))
+}
 
 const importOpen = ref(false)
 async function imported(added: number) {
@@ -369,7 +400,7 @@ const cols = computed(() => selected.value
         <span>{{ reviewed }} of {{ total }} reviewed</span>
         <UProgress :model-value="reviewed" :max="total" size="xs" color="success" class="w-16 hidden 2xl:block" aria-hidden="true" />
       </div>
-      <UButton v-if="setup?.rules.length && !isTrust" color="neutral" variant="ghost" size="sm" icon="i-lucide-bookmark" :label="`Remembered (${setup.rules.length})`" title="Remembered choices" @click="rulesOpen = true" />
+      <UButton v-if="!isTrust" color="neutral" variant="ghost" size="sm" icon="i-lucide-list-filter" :label="setup?.rules.length ? `Rules (${setup.rules.length})` : 'Rules'" title="See and edit the rules that suggest accounts" to="/accounting/rules" />
       <UButton v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
       <UButton v-else color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
       <UButton v-if="anyFeed" color="neutral" variant="subtle" icon="i-lucide-refresh-cw" label="Check the bank" :loading="syncing" @click="syncFeed" />
@@ -393,7 +424,7 @@ const cols = computed(() => selected.value
 
     <UAlert v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-shield" title="Trust lines are matched, never entered here" description="Record each deposit and payment on its matter in Trust. Then match the bank's line to it here, so every dollar stays tied to a client." />
 
-    <div class="flex flex-col xl:flex-row gap-5 items-start">
+    <div ref="columns" class="flex flex-col xl:flex-row gap-5 xl:gap-0 items-start" :class="resizing ? 'select-none cursor-col-resize' : ''">
       <div class="w-full xl:flex-1 min-w-0 space-y-3">
         <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
           <span class="font-medium">{{ ticked.length }} ticked</span>
@@ -504,28 +535,75 @@ const cols = computed(() => selected.value
         </p>
       </div>
 
-      <BankLinePanel
-        v-if="selected" ref="panel" class="w-full xl:w-[28rem] shrink-0 order-first xl:order-none xl:sticky xl:top-4"
-        :line="selected" :similar="similar" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust"
-        :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id"
-        :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)" @added="refreshSetup()"
-      />
+      <Transition name="bank-panel">
+        <div
+          v-if="selected"
+          class="bank-panel relative w-full shrink-0 order-first xl:order-none xl:sticky xl:top-4 xl:ml-5"
+          :style="{ '--panel-w': `${panelWidth}px` }"
+        >
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            :aria-valuenow="panelWidth"
+            aria-label="Panel width. Drag, or use the left and right arrow keys."
+            tabindex="0"
+            title="Drag to make the panel wider or narrower. Double-click to reset."
+            class="hidden xl:flex absolute -left-4 top-0 bottom-0 w-3 cursor-col-resize items-center justify-center group z-10 focus:outline-none"
+            @pointerdown="startResize"
+            @dblclick="panelWidth = PANEL_DEFAULT"
+            @keydown="resizeKey"
+          >
+            <span class="h-12 w-1 rounded-full bg-default transition-colors group-hover:bg-primary group-focus-visible:bg-primary" :class="resizing ? 'bg-primary' : 'bg-accented'" />
+          </div>
+          <BankLinePanel
+            ref="panel" class="w-full xl:w-(--panel-w)"
+            :line="selected" :similar="similar" :accounts="choices" :payees="setup?.payees ?? []" :matters="setup?.matters ?? []" :start="start" :trust="isTrust"
+            :open-invoices="setup?.openInvoices ?? []" :open-bills="setup?.openBills ?? []" :advance-account-id="setup?.ledger.find(a => a.systemKey === 'client_costs_advanced')?.id"
+            :can-pay-invoices="account?.kind === 'checking'" @done="panelDone" @skip="step(1)" @close="select(null)" @added="refreshSetup()" @rule="openRule"
+          />
+        </div>
+      </Transition>
     </div>
 
-    <UModal v-model:open="rulesOpen" title="Remembered choices" description="When a line's description contains this text, the app suggests the account. Forget one to stop the suggestion." :ui="{ content: 'sm:max-w-2xl' }">
-      <template #body>
-        <ul class="divide-y divide-default text-sm">
-          <li v-for="r in setup?.rules ?? []" :key="r.id" class="flex items-center gap-3 py-2">
-            <span class="flex-1 min-w-0 truncate">Contains <span class="font-medium">"{{ r.contains }}"</span><span v-if="r.bankAccount" class="text-muted"> on {{ r.bankAccount }}</span></span>
-            <span v-if="r.payee" class="text-muted truncate">{{ r.payee }}</span>
-            <span class="text-muted whitespace-nowrap">{{ r.accountCode }} {{ r.accountName }}</span>
-            <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="`Forget ${r.contains}`" @click="removeRule(r.id)" />
-          </li>
-        </ul>
-      </template>
-    </UModal>
+    <BankRuleModal v-model:open="ruleOpen" :rule="ruleDraft" :accounts="choices" :payees="setup?.payees ?? []" :bank-accounts="setup?.accounts ?? []" @saved="reload()" @added="refreshSetup()" />
 
     <BankImportModal v-model:open="importOpen" :account="account" @saved="imported" />
     <BankReconcileModal v-model:open="reconcileOpen" :account="account" @saved="reconciled" />
   </div>
 </template>
+
+<style scoped>
+/* The panel slides in from the right. On wide screens it also grows from no width, so the list makes room smoothly. */
+.bank-panel-enter-active,
+.bank-panel-leave-active {
+  transition: opacity 160ms ease-out, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.bank-panel-enter-from,
+.bank-panel-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+@media (min-width: 1280px) {
+  .bank-panel {
+    width: var(--panel-w);
+  }
+  .bank-panel-enter-active,
+  .bank-panel-leave-active {
+    overflow: hidden;
+    transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1), margin-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease-out, transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .bank-panel-enter-from,
+  .bank-panel-leave-to {
+    width: 0;
+    margin-left: 0;
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bank-panel-enter-active,
+  .bank-panel-leave-active {
+    transition: none;
+  }
+}
+</style>
