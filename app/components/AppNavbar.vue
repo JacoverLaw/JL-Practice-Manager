@@ -2,8 +2,9 @@
 import { canAccess } from '#shared/roles'
 
 /**
- * The top bar on every page: UDashboardNavbar plus the timers, which always
- * sit at the far right so they are in the same place on every screen.
+ * The top bar on every page: UDashboardNavbar plus the New button and the
+ * timers, which always sit at the far right so they are in the same place on
+ * every screen.
  * Takes the same props and slots as UDashboardNavbar.
  */
 defineOptions({ inheritAttrs: false })
@@ -33,6 +34,7 @@ const showTimers = computed(() => !!user.value && canAccess(user.value.role, 'pr
     </template>
     <template #right>
       <slot name="right" />
+      <NewMenu />
       <TimerMenu v-if="showTimers" />
     </template>
   </UDashboardNavbar>

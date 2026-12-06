@@ -43,8 +43,9 @@ export function useNav() {
   return computed(() => {
     const role = user.value?.role
     if (!role) return []
-    // Everyone manages their own sign-in security, whatever their role.
-    return ALL.filter(e => e.to === '/settings/security' || canAccess(role, e.area))
+    // Everyone has a dashboard (showing only the widgets their role may see)
+    // and manages their own sign-in security, whatever their role.
+    return ALL.filter(e => e.to === '/' || e.to === '/settings/security' || canAccess(role, e.area))
   })
 }
 
