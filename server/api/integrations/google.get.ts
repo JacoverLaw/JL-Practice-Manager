@@ -5,6 +5,7 @@ export default defineEventHandler(async (event) => {
   return {
     configured: !!secrets?.clientId,
     connected: !!secrets?.refreshToken,
+    hasDrive: googleHasDrive(secrets),
     accountLabel: row?.accountLabel ?? null,
     connectedAt: row?.connectedAt ?? null,
     redirectUri: googleSettings().redirectUri,

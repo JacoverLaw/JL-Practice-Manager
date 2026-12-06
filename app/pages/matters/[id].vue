@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { driveFolderUrl } from '#shared/drive'
 import { MATTER_ROLES, formatCents, parseDollars } from '#shared/practice'
 import type { MatterForm } from '~/components/MatterFields.vue'
 
@@ -195,6 +196,7 @@ const showConflict = ref(false)
           </UDropdownMenu>
         </template>
         <template #right>
+          <UButton v-if="matter.driveFolderId" color="neutral" variant="outline" icon="i-lucide-folder-open" label="Drive" trailing-icon="i-lucide-external-link" :to="driveFolderUrl(matter.driveFolderId)" target="_blank" class="hidden md:inline-flex" title="Open this matter's folder in Google Drive" />
           <UButton color="neutral" variant="outline" icon="i-lucide-timer" label="Start timer" class="hidden md:inline-flex" @click="startTimer" />
           <UDropdownMenu
             :items="[[

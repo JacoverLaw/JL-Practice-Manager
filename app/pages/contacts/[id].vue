@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { driveFolderUrl } from '#shared/drive'
 import { matterLabel } from '#shared/practice'
 import { canAccess } from '#shared/roles'
 definePageMeta({ area: 'practice' })
@@ -47,6 +48,7 @@ async function setArchived(archived: boolean) {
           <UBadge v-if="contact.archived" color="neutral" variant="subtle" label="Archived" />
         </template>
         <template #right>
+          <UButton v-if="contact.driveFolderId" color="neutral" variant="outline" icon="i-lucide-folder-open" label="Drive" trailing-icon="i-lucide-external-link" :to="driveFolderUrl(contact.driveFolderId)" target="_blank" title="Open this client's folder in Google Drive" />
           <UButton
             color="neutral"
             variant="ghost"

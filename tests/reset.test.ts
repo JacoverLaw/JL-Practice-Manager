@@ -65,8 +65,8 @@ suite('starting fresh', () => {
     const [status] = await db.select().from(schema.matterStatuses).limit(1)
     await db.insert(matters).values({ number: '3', title: 'Made here', clientId: halcyon!.id, statusId: status!.id, openedOn: '2026-12-01', billingMode: 'hourly', notionPageId: 'page-local' })
     await db.insert(schema.matterCounters).values({ year: 0, last: 3 }).onConflictDoUpdate({ target: schema.matterCounters.year, set: { last: 3 } })
-    await db.update(matters).set({ notionName: 'Halcyon mark', notionPageId: 'page-502', notionTag: 'HALCYON' }).where(eq(matters.id, mark!.id))
-    await db.update(contacts).set({ confidoClientId: 'cf_1' }).where(eq(contacts.id, halcyon!.id))
+    await db.update(matters).set({ notionName: 'Halcyon mark', notionPageId: 'page-502', notionTag: 'HALCYON', driveFolderId: 'drive-502' }).where(eq(matters.id, mark!.id))
+    await db.update(contacts).set({ confidoClientId: 'cf_1', driveFolderId: 'drive-halcyon' }).where(eq(contacts.id, halcyon!.id))
     await db.update(contacts).set({ isVendor: true, vendor1099: true, billVendorId: 'bill_9' }).where(eq(contacts.id, corsearch!.id))
     await db.transaction(tx => recordTrust(tx, { matterId: mark!.id, kind: 'deposit', date: '2026-11-02', amountCents: 50000, party: 'Halcyon', method: 'check', memo: 'Advance' }, userId))
     const [expense] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.type, 'expense')).limit(1)
@@ -121,10 +121,11 @@ suite('starting fresh', () => {
 
   it('gives matters back their numbers and Notion pages on the next copy from Clio', async () => {
     const ms = await db.select().from(matters).orderBy(matters.number)
-    expect(ms.map(m => [m.number, m.clioId, m.notionPageId, m.notionTag])).toEqual([['1', 501, null, null], ['2', 502, 'page-502', 'HALCYON']])
+    expect(ms.map(m => [m.number, m.clioId, m.notionPageId, m.notionTag, m.driveFolderId])).toEqual([['1', 501, null, null, null], ['2', 502, 'page-502', 'HALCYON', 'drive-502']])
     const [halcyon] = await db.select().from(contacts).where(eq(contacts.clioId, 101))
     const [corsearch] = await db.select().from(contacts).where(eq(contacts.clioId, 102))
     expect(halcyon!.confidoClientId).toBe('cf_1')
+    expect(halcyon!.driveFolderId).toBe('drive-halcyon')
     expect(corsearch).toMatchObject({ isVendor: true, vendor1099: true, billVendorId: 'bill_9' })
     expect((await db.select().from(bankRules))[0]!.payeeId).toBe(corsearch!.id)
     expect((await db.select().from(captureRules))[0]).toMatchObject({ email: 'gc@halcyon.example', matterId: ms[1]!.id })

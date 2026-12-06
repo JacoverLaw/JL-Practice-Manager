@@ -16,10 +16,18 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
  */
 
 /** Read sent mail headers and snippets, and calendar events. Neither can change anything. */
-export const GOOGLE_SCOPES = [
+export const REQUIRED_SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/calendar.events.readonly'
 ]
+/**
+ * Google Drive, for the client and matter folders. Full Drive access is asked
+ * for because the narrower "files this app made" access cannot see the
+ * folders Clio made. The app only reads Drive for now. Unticking it on
+ * Google's screen leaves time capture working.
+ */
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive'
+export const GOOGLE_SCOPES = [...REQUIRED_SCOPES, DRIVE_SCOPE]
 
 export interface GoogleSecrets {
   clientId: string
@@ -28,7 +36,12 @@ export interface GoogleSecrets {
   refreshToken?: string
   /** Epoch ms after which the access token must be refreshed. */
   expiresAt?: number
+  /** What Google allowed at the last Connect. Missing on connections made before Drive was added. */
+  scopes?: string[]
 }
+
+/** Whether the connection may read Drive. */
+export const googleHasDrive = (secrets: GoogleSecrets | null | undefined) => !!secrets?.refreshToken && !!secrets.scopes?.includes(DRIVE_SCOPE)
 
 export function googleSettings() {
   const { google } = useRuntimeConfig()
@@ -36,14 +49,15 @@ export function googleSettings() {
 }
 
 /** JLPM_GOOGLE_URL points every Google address at a stand-in, for tests. Never set on the Mini. */
-function base(kind: 'auth' | 'token' | 'gmail' | 'calendar') {
+function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive') {
   const fake = process.env.JLPM_GOOGLE_URL
   if (fake) return fake
   return {
     auth: 'https://accounts.google.com/o/oauth2/v2/auth',
     token: 'https://oauth2.googleapis.com',
     gmail: 'https://gmail.googleapis.com',
-    calendar: 'https://www.googleapis.com'
+    calendar: 'https://www.googleapis.com',
+    drive: 'https://www.googleapis.com'
   }[kind]
 }
 
@@ -123,19 +137,20 @@ export type GoogleApi = <T = any>(path: string, query?: Record<string, string | 
 
 /**
  * The real API as the connected account, refreshing the access token when it
- * has run out. `path` starts with /gmail/ or /calendar/.
+ * has run out. `path` starts with /gmail/, /calendar/ or /drive/.
  */
 export function googleApi(db: Db): GoogleApi {
   let secrets: GoogleSecrets | null = null
   return async (path, query = {}) => {
     if (!secrets) secrets = (await loadGoogle(db)).secrets
-    if (!secrets?.accessToken) throw fail(409, 'Gmail and Calendar are not connected. Connect them in Settings, Integrations.')
+    if (!secrets?.accessToken) throw fail(409, 'Google is not connected. Connect it in Settings, Integrations, Gmail and Calendar.')
     if (secrets.expiresAt && Date.now() >= secrets.expiresAt) {
       if (!secrets.refreshToken) throw fail(409, 'The Google connection has expired. Connect again in Settings, Integrations.')
       secrets = await googleToken(secrets, { refreshToken: secrets.refreshToken })
       await saveGoogle(db, secrets)
     }
-    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : 'calendar')}${path}`)
+    const drive = path.startsWith('/drive/')
+    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : drive ? 'drive' : 'calendar')}${path}`)
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined) continue
       for (const one of Array.isArray(v) ? v : [v]) url.searchParams.append(k, String(one))
@@ -153,7 +168,9 @@ export function googleApi(db: Db): GoogleApi {
         continue
       }
       if (res.status === 401) throw fail(409, 'Google no longer accepts this connection. Connect again in Settings, Integrations.')
+      if (res.status === 403 && drive) throw fail(409, 'Google refused access to Drive. Check that the Google Drive API is turned on for the Google Cloud project, then connect again.')
       if (res.status === 403) throw fail(409, 'Google refused access. Check that the Gmail API and Google Calendar API are turned on for the Google Cloud project, then connect again.')
+      if (res.status === 404 && drive) throw fail(404, 'Drive says that folder is not there any more, or the connected account cannot see it.')
       if (!res.ok) throw fail(502, `Google returned an error (status ${res.status})`)
       return await res.json()
     }

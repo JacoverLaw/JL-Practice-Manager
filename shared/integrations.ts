@@ -1,6 +1,6 @@
 /** One line per integration on the Integrations overview. */
 export interface IntegrationStatus {
-  key: 'plaid' | 'confido' | 'bill' | 'google' | 'notion' | 'anthropic' | 'clio'
+  key: 'plaid' | 'confido' | 'bill' | 'google' | 'drive' | 'notion' | 'anthropic' | 'clio'
   /** ok: working · test: working in Sandbox · attention: set up but something needs doing · off: not set up */
   state: 'ok' | 'test' | 'attention' | 'off'
   /** A few words for the badge. */

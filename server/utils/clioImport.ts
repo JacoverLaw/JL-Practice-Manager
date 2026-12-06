@@ -967,7 +967,7 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
   // After "Start fresh": put back what ties a new copy of a contact to Confido, BILL and the bank rules.
   const madeContacts = plan.contacts.filter(s => s.action === 'create').map(s => s.clioId)
   for (const [clioId, c] of await takeCarried<CarriedContact>(tx, 'contact', madeContacts)) {
-    await tx.update(contacts).set({ isVendor: c.isVendor, vendor1099: c.vendor1099, confidoClientId: c.confidoClientId, billVendorId: c.billVendorId })
+    await tx.update(contacts).set({ isVendor: c.isVendor, vendor1099: c.vendor1099, confidoClientId: c.confidoClientId, billVendorId: c.billVendorId, driveFolderId: c.driveFolderId ?? null })
       .where(eq(contacts.id, contactId.get(clioId)!))
   }
   for (const [clioId, r] of await takeCarried<{ ruleIds: string[] }>(tx, 'bank_rule_payee', madeContacts)) {
@@ -1037,7 +1037,7 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
         return {
           ...row(s), number: c?.number ?? numberFor.get(s.clioId)!, billingMode: s.billingMode, clioId: s.clioId,
           hourlyRateCents: s.hourlyRateCents, flatFeeCents: s.flatFeeCents,
-          notionName: c?.notionName ?? null, notionPageId: c?.notionPageId ?? null, notionTag: c?.notionTag ?? null
+          notionName: c?.notionName ?? null, notionPageId: c?.notionPageId ?? null, notionTag: c?.notionTag ?? null, driveFolderId: c?.driveFolderId ?? null
         }
       }))
       .returning({ id: matters.id, clioId: matters.clioId })

@@ -17,20 +17,20 @@ export default defineEventHandler(async (event) => {
   const sameState = expected.length > 0 && state.length === expected.length && timingSafeEqual(Buffer.from(state), Buffer.from(expected))
   if (!sameState || !code) return done(event, 'mismatch')
 
-  // Both permissions are needed; Google lets the person untick either one.
+  // Gmail and Calendar are both needed; Google lets the person untick either one. Drive is optional.
   const granted = String(query.scope ?? '').split(' ')
-  if (!GOOGLE_SCOPES.every(s => granted.includes(s))) return done(event, 'partial')
+  if (!REQUIRED_SCOPES.every(s => granted.includes(s))) return done(event, 'partial')
 
   const { secrets } = await loadGoogle(db)
   if (!secrets?.clientId) return done(event, 'mismatch')
   try {
-    const connected = await googleToken(secrets, { code, redirectUri: googleSettings().redirectUri })
+    const connected = { ...await googleToken(secrets, { code, redirectUri: googleSettings().redirectUri }), scopes: granted.filter(Boolean) }
     if (!connected.refreshToken) return done(event, 'no-refresh')
     await saveGoogle(db, connected)
     const profile = await googleApi(db)<{ emailAddress?: string }>('/gmail/v1/users/me/profile')
     await saveGoogle(db, connected, { accountLabel: profile.emailAddress ?? 'Connected', connectedAt: new Date() })
     await audit(event, { action: 'integration.connected', entity: 'integration', entityId: 'google', after: { account: profile.emailAddress ?? null } })
-    return done(event, 'connected')
+    return done(event, granted.includes(DRIVE_SCOPE) ? 'connected' : 'no-drive')
   }
   catch {
     await saveGoogle(db, { clientId: secrets.clientId, clientSecret: secrets.clientSecret }, { accountLabel: null, connectedAt: null })
