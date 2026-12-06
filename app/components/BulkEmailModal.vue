@@ -9,7 +9,7 @@ const emit = defineEmits<{ done: [] }>()
 const { data: templates } = await useFetch('/api/email-templates', { key: 'email-templates' })
 const options = computed(() => (templates.value ?? []).filter(t => t.kind === props.kind).map(t => ({ label: t.name, value: t.id })))
 
-type Plan = { ready: boolean, from: string, rows: { invoiceId: string, number: string | null, clientName: string, matterTitle: string, to: string, subject: string, body: string, problem: string | null }[] }
+type Plan = { ready: boolean, from: string, rows: { invoiceId: string, number: string | null, clientName: string, matterTitle: string, to: string, cc: string, subject: string, body: string, problem: string | null }[] }
 type Outcome = { sent: number, failed: number, skipped: number, results: { invoiceId: string, number: string | null, clientName: string, to: string, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] }
 
 const templateId = ref<string>()
@@ -120,7 +120,7 @@ const STATUS = { sent: { color: 'success', label: 'Sent' }, failed: { color: 'er
                 <span class="font-mono w-14 shrink-0">{{ r.number }}</span>
                 <span class="flex-1 min-w-0">
                   <span class="block truncate">{{ r.clientName }}</span>
-                  <span class="block text-xs truncate" :class="r.problem ? 'text-warning' : 'text-muted'">{{ r.problem ? `Will be skipped: ${r.problem}` : r.to }}</span>
+                  <span class="block text-xs truncate" :class="r.problem ? 'text-warning' : 'text-muted'">{{ r.problem ? `Will be skipped: ${r.problem}` : r.cc ? `${r.to} · Cc ${r.cc}` : r.to }}</span>
                 </span>
                 <UIcon v-if="!r.problem" name="i-lucide-eye" class="size-4 text-muted" />
               </button>

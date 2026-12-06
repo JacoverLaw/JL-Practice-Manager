@@ -11,7 +11,7 @@ const { data: templates } = await useFetch('/api/email-templates', { key: 'email
 const options = computed(() => (templates.value ?? []).filter(t => t.kind === props.kind).map(t => ({ label: t.name, value: t.id })))
 
 const form = reactive({ templateId: undefined as string | undefined, to: '', cc: '', subject: '', body: '', attachPdf: true })
-const info = ref<{ ready: boolean, from: string, blocker: string | null, attachment: string, payLinkNote: string | null } | null>(null)
+const info = ref<{ ready: boolean, from: string, blocker: string | null, attachment: string, payLinkNote: string | null, recipientSource: string, clientId: string, matterId: string } | null>(null)
 const loading = ref(false)
 const sending = ref(false)
 const error = ref('')
@@ -21,9 +21,9 @@ async function load(templateId?: string) {
   error.value = ''
   try {
     const d = await $fetch(`/api/invoice-email/${props.invoiceId}`, { query: { kind: props.kind, templateId, today: today() } })
-    info.value = { ready: d.ready, from: d.from, blocker: d.blocker, attachment: d.attachment, payLinkNote: d.payLinkNote ?? null }
+    info.value = { ready: d.ready, from: d.from, blocker: d.blocker, attachment: d.attachment, payLinkNote: d.payLinkNote ?? null, recipientSource: d.recipientSource, clientId: d.clientId, matterId: d.matterId }
     // Keep an address the user already typed when only the template changes.
-    Object.assign(form, { templateId: d.templateId ?? undefined, subject: d.subject, body: d.body, ...(templateId ? {} : { to: d.to, cc: '' }) })
+    Object.assign(form, { templateId: d.templateId ?? undefined, subject: d.subject, body: d.body, ...(templateId ? {} : { to: d.to, cc: d.cc }) })
   }
   catch (e: any) {
     error.value = e?.data?.statusMessage || 'Could not prepare the email'
@@ -53,6 +53,14 @@ async function send() {
     sending.value = false
   }
 }
+// Says where the addresses came from, and where to change them for next time.
+const recipientNote = computed(() => {
+  const i = info.value
+  if (!i) return null
+  if (i.recipientSource === 'matter') return { text: "From this matter's invoice recipients.", label: "Change this matter's recipients", to: `/matters/${i.matterId}?tab=invoices` }
+  if (i.recipientSource === 'client') return { text: "From the client's invoice recipients.", label: "Change the client's recipients", to: `/contacts/${i.clientId}` }
+  return { text: "From the client's email address.", label: 'Choose several recipients for this client', to: `/contacts/${i.clientId}` }
+})
 const title = computed(() => ({ invoice: 'Email this invoice', reminder: 'Send a reminder', receipt: 'Email a payment receipt' })[props.kind])
 const kindHint = computed(() => EMAIL_KINDS.find(k => k.value === props.kind)?.hint)
 </script>
@@ -80,12 +88,16 @@ const kindHint = computed(() => EMAIL_KINDS.find(k => k.value === props.kind)?.h
             <UInput :model-value="info?.from" disabled class="w-full" />
           </UFormField>
         </div>
-        <UFormField label="To" :hint="form.to ? 'Separate several with commas' : undefined" :error="!loading && !form.to ? 'This client has no email address on file. Type one here.' : undefined">
+        <UFormField label="To" :hint="form.to ? 'Separate several with commas' : undefined" :help="recipientNote?.text" :error="!loading && !form.to ? 'This client has no email address on file. Type one here.' : undefined">
           <UInput v-model="form.to" class="w-full" />
         </UFormField>
         <UFormField label="Cc" hint="Optional">
           <UInput v-model="form.cc" class="w-full" />
         </UFormField>
+        <p v-if="recipientNote" class="-mt-2 text-xs text-muted">
+          Changes here are for this email only.
+          <ULink :to="recipientNote.to" class="text-primary" @click="open = false">{{ recipientNote.label }}</ULink>
+        </p>
         <UFormField label="Subject">
           <UInput v-model="form.subject" class="w-full" />
         </UFormField>

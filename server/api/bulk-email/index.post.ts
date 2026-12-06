@@ -25,7 +25,7 @@ export default defineEventHandler(async (event) => {
       }
       const { pdf, filename } = await invoicePdf(p.invoiceId)
       const row = await sendAndLog(db, send, {
-        invoiceId: p.invoiceId, kind: body.kind, templateName: template.name, to: parseAddresses(p.to) ?? [], cc: [],
+        invoiceId: p.invoiceId, kind: body.kind, templateName: template.name, to: parseAddresses(p.to) ?? [], cc: parseAddresses(p.cc) ?? [],
         subject: p.subject, body: p.body, attachment: { filename, content: pdf }, userId: user.id
       })
       results.push({ ...base, status: row.status === 'sent' ? 'sent' : 'failed', detail: row.error })

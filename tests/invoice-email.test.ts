@@ -14,6 +14,7 @@ import { mailError, textToHtml, type OutgoingMail } from '../server/utils/mailer
 import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, EmailSettings, InvoiceSettings, fillTemplate, parseAddresses, unknownFields } from '../shared/invoiceSettings'
 import { invoiceState } from '../shared/billing'
 import { buildCombinedReminders, outstandingByClient } from '../server/utils/combinedReminders'
+import { loadRecipientList, recipientCandidates, saveRecipientList, splitRecipients } from '../server/utils/invoiceRecipients'
 
 const fonts = (f: 'sans' | 'serif') => ({ regular: fs.readFileSync(`server/assets/fonts/${f}-400.woff`), bold: fs.readFileSync(`server/assets/fonts/${f}-600.woff`) })
 const pages = (pdf: Buffer) => (pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length
@@ -168,9 +169,9 @@ suite('invoice settings and email against the database', () => {
   it('sends to the client, or to the billing contact on the matter when the client has no address', async () => {
     const [person] = await db.insert(contacts).values({ type: 'person', firstName: 'Dana', lastName: 'Okafor', displayName: 'Dana Okafor', email: 'Dana@Halcyon.example' }).returning()
     await db.insert(matterContacts).values({ matterId, contactId: person!.id, role: 'Billing contact' })
-    expect(await recipientsFor(db, await loadInvoice(db, invoiceId))).toEqual(['dana@halcyon.example'])
+    expect((await recipientsFor(db, await loadInvoice(db, invoiceId))).to).toEqual(['dana@halcyon.example'])
     await db.update(contacts).set({ email: 'ap@halcyon.example' }).where(eq(contacts.id, companyId))
-    expect(await recipientsFor(db, await loadInvoice(db, invoiceId))).toEqual(['ap@halcyon.example'])
+    expect((await recipientsFor(db, await loadInvoice(db, invoiceId))).to).toEqual(['ap@halcyon.example'])
   })
 
   it('counts days overdue and reports the latest payment', async () => {
@@ -254,5 +255,55 @@ suite('invoice settings and email against the database', () => {
     expect(outbox[0]!.attachments!.map(a => a.filename)).toEqual(['Invoice-5200.pdf', `Invoice-${other.number}.pdf`])
     const after = await outstandingByClient(db)
     expect(after[0]!.invoices.map(i => i.reminders)).toEqual([1, 1])
+  })
+
+  it('sends to the client\'s chosen people, and a matter can have its own', async () => {
+    const [cfo] = await db.insert(contacts).values({ type: 'person', firstName: 'Riya', lastName: 'Shah', displayName: 'Riya Shah', email: 'Riya@Halcyon.example', companyId, jobTitle: 'CFO' }).returning()
+    const [gc] = await db.insert(contacts).values({ type: 'person', firstName: 'Lee', lastName: 'Park', displayName: 'Lee Park', email: 'lee@halcyon.example', companyId }).returning()
+    const [noEmail] = await db.insert(contacts).values({ type: 'person', firstName: 'No', lastName: 'Mail', displayName: 'No Mail', companyId }).returning()
+
+    // People at the company are offered, with the client first.
+    const offered = await recipientCandidates(db, companyId)
+    expect(offered[0]).toMatchObject({ contactId: companyId, note: 'Client', email: 'ap@halcyon.example' })
+    expect(offered.map(c => c.name)).toContain('Riya Shah')
+    expect(offered.map(c => c.name)).not.toContain('No Mail')
+
+    // The client's list replaces the client's own address; duplicates collapse.
+    await saveRecipientList(db, { clientId: companyId }, [
+      { contactId: cfo!.id, cc: false },
+      { email: 'AP@halcyon.example', cc: false },
+      { contactId: gc!.id, cc: true },
+      { contactId: noEmail!.id, cc: true },
+      { contactId: cfo!.id, cc: true }
+    ])
+    expect((await loadRecipientList(db, { clientId: companyId })).map(r => `${r.cc ? 'cc' : 'to'}:${r.email}`))
+      .toEqual(['to:riya@halcyon.example', 'to:ap@halcyon.example', 'cc:lee@halcyon.example', 'cc:null'])
+    const first = await draftEmail(db, invoiceId, 'reminder', null, await loadInvoiceSettings(db), '2027-01-05')
+    expect(first).toMatchObject({ to: ['riya@halcyon.example', 'ap@halcyon.example'], cc: ['lee@halcyon.example'], recipientSource: 'client' })
+
+    // Only Cc people: they are addressed instead.
+    expect(splitRecipients([{ contactId: null, name: null, email: 'a@x.com', cc: true }])).toEqual({ to: ['a@x.com'], cc: [] })
+
+    // The logo matter is billed to someone else: its own list, and its own reminder.
+    const [logo] = await db.select().from(matters).where(eq(matters.number, '2026-0002'))
+    await saveRecipientList(db, { matterId: logo!.id }, [{ email: 'marketing@halcyon.example', cc: false }, { contactId: cfo!.id, cc: true }])
+    const owed = await outstandingByClient(db)
+    const halcyonOwed = owed.find(c => c.clientId === companyId)!
+    expect(halcyonOwed).toMatchObject({ email: 'riya@halcyon.example, ap@halcyon.example', cc: 'lee@halcyon.example' })
+    const ids = halcyonOwed.invoices.map(i => i.id)
+    const plans = await buildCombinedReminders(db, ids, STATEMENT_TEMPLATE, await loadInvoiceSettings(db), '2027-01-05')
+    expect(plans.map(p => `${p.to} | ${p.cc} | ${p.invoices.map(i => i.matterTitle).join(',')}`)).toEqual([
+      'riya@halcyon.example, ap@halcyon.example | lee@halcyon.example | HALCYON word mark',
+      'marketing@halcyon.example | riya@halcyon.example | HALCYON logo'
+    ])
+    expect(new Set(plans.map(p => p.key)).size).toBe(2)
+
+    // Clearing the matter's list puts it back on the client's, and one reminder again.
+    await saveRecipientList(db, { matterId: logo!.id }, [])
+    expect(await buildCombinedReminders(db, ids, STATEMENT_TEMPLATE, await loadInvoiceSettings(db), '2027-01-05')).toHaveLength(1)
+
+    // Deleting a contact takes them off the list.
+    await db.delete(contacts).where(eq(contacts.id, noEmail!.id))
+    expect(await loadRecipientList(db, { clientId: companyId })).toHaveLength(3)
   })
 })

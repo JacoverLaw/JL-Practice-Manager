@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, ilike, isNotNull } from 'drizzle-orm'
-import { appSettings, contacts, emailLog, emailTemplates, matterContacts } from '../db/schema'
-import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, fillTemplate, parseAddresses, type EmailKind, type InvoiceSettings, type MergeValues, type TemplateKind } from '#shared/invoiceSettings'
+import { and, asc, desc, eq } from 'drizzle-orm'
+import { appSettings, emailLog, emailTemplates } from '../db/schema'
+import { DEFAULT_TEMPLATES, STATEMENT_TEMPLATE, fillTemplate, type EmailKind, type InvoiceSettings, type MergeValues, type TemplateKind } from '#shared/invoiceSettings'
 import { formatCents, matterRef } from '#shared/practice'
 import { payLinkLine } from '#shared/onlinePayments'
 import { loadInvoice } from './billing'
 import type { PdfInvoice } from './invoicePdf'
 import type { SendFn } from './mailer'
 import { mailError } from './mailer'
+import { recipientsForMatter, type Recipients } from './invoiceRecipients'
 
 type Db = ReturnType<typeof import('./db').createDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -109,17 +110,9 @@ export function fillBody(body: string, values: MergeValues, kind: EmailKind) {
   return `${fillTemplate(body, values)}\n\n${payLinkLine(values.pay_link)}`
 }
 
-/**
- * Who an invoice email goes to: the client's own address, or failing that the
- * people on the matter whose role mentions billing.
- */
-export async function recipientsFor(db: Db, d: Loaded): Promise<string[]> {
-  const own = d.clientEmail ? parseAddresses(d.clientEmail) : null
-  if (own?.length) return own
-  const billing = await db.select({ email: contacts.email }).from(matterContacts)
-    .innerJoin(contacts, eq(contacts.id, matterContacts.contactId))
-    .where(and(eq(matterContacts.matterId, d.invoice.matterId), ilike(matterContacts.role, '%bill%'), isNotNull(contacts.email)))
-  return [...new Set(billing.flatMap(b => parseAddresses(b.email ?? '') ?? []))]
+/** Who an invoice email goes to (see recipientsForMatter). */
+export async function recipientsFor(db: Db, d: Loaded): Promise<Recipients> {
+  return await recipientsForMatter(db, { matterId: d.invoice.matterId, clientId: d.invoice.clientId, clientEmail: d.clientEmail })
 }
 
 /** Why an invoice cannot get this kind of email, or null when it can. */
@@ -138,10 +131,13 @@ export async function draftEmail(db: Db, invoiceId: string, kind: EmailKind, tem
   const templates = await listTemplates(db, kind)
   const template = templates.find(t => t.id === templateId) ?? templates[0] ?? null
   const values = mergeValues(d, settings, today)
+  const recipients = await recipientsFor(db, d)
   return {
     data: d,
     template,
-    to: await recipientsFor(db, d),
+    to: recipients.to,
+    cc: recipients.cc,
+    recipientSource: recipients.source,
     subject: template ? fillTemplate(template.subject, values).replace(/\s*\n\s*/g, ' ') : '',
     body: template ? fillBody(template.body, values, kind) : '',
     blocker: emailBlocker(d, kind)

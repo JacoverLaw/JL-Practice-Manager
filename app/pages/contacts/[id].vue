@@ -12,6 +12,8 @@ const contact = computed(() => data.value!.contact)
 const editing = ref(false)
 const { user } = useUserSession()
 const canBills = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
+const canBilling = computed(() => !!user.value?.role && canAccess(user.value.role, 'billing'))
+const isClient = computed(() => data.value!.matters.some(m => m.role === 'Client'))
 
 
 // Tasks and notes for this client's matters, read from Notion once the page is up.
@@ -116,6 +118,8 @@ async function setArchived(archived: boolean) {
         </UCard>
 
         <div class="lg:col-span-2 space-y-6">
+          <InvoiceRecipients v-if="canBilling && isClient" :client-id="contact.id" />
+
           <VendorBills v-if="canBills" :vendor-id="contact.id" :is-vendor="contact.isVendor" />
 
           <UCard :ui="{ body: 'p-0 sm:p-0' }">

@@ -9,7 +9,7 @@ import { formatCents } from '#shared/practice'
 const emit = defineEmits<{ sent: [] }>()
 
 interface Inv { id: string, number: string | null, matterId: string, matterTitle: string, issuedOn: string | null, dueOn: string | null, totalCents: number, balanceCents: number, sentAt: string | null, remindedAt: string | null, reminders: number }
-interface Client { clientId: string, clientName: string, email: string | null, balanceCents: number, invoices: Inv[] }
+interface Client { clientId: string, clientName: string, email: string | null, cc: string | null, balanceCents: number, invoices: Inv[] }
 const { data, refresh, status } = await useFetch<{ clients: Client[], totals: { invoices: number, balanceCents: number } }>('/api/reminders')
 
 const now = today()
@@ -124,7 +124,7 @@ const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric
         <header class="flex items-center gap-3 px-4 py-2.5 bg-elevated/40">
           <UCheckbox :model-value="clientState(c)" :aria-label="`Select all invoices for ${c.clientName}`" @update:model-value="v => setPicked(c.invoices.map(i => i.id), v === true)" />
           <NuxtLink :to="`/contacts/${c.clientId}`" class="font-medium text-highlighted hover:underline truncate">{{ c.clientName }}</NuxtLink>
-          <span v-if="c.email" class="text-sm text-muted truncate">{{ c.email }}</span>
+          <span v-if="c.email" class="text-sm text-muted truncate" :title="c.cc ? `Cc ${c.cc}` : undefined">{{ c.email }}<template v-if="c.cc"> · Cc {{ c.cc }}</template></span>
           <UBadge v-else color="warning" variant="subtle" size="sm" icon="i-lucide-mail-warning" label="No email on the client" />
           <span class="flex-1" />
           <span class="text-sm text-muted whitespace-nowrap">{{ c.invoices.length }} {{ c.invoices.length === 1 ? 'invoice' : 'invoices' }}</span>

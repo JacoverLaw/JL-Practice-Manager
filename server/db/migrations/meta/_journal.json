@@ -267,6 +267,13 @@
       "when": 1796502863735,
       "tag": "0037_bank_rule_conditions",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796534941887,
+      "tag": "0038_invoice_recipients",
+      "breakpoints": true
     }
   ]
 }
