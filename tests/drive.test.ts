@@ -1,6 +1,6 @@
 /** Google Drive folders: proposing ties, and reading the folder tree through a stand-in API. */
 import { describe, it, expect } from 'vitest'
-import { DriveLinksSave, driveFolderUrl, guessRoot, suggestDriveLinks, type DriveClient, type DriveFolder, type DriveMatter } from '../shared/drive'
+import { DriveLinksSave, driveFolderName, driveFolderUrl, guessRoot, suggestDriveLinks, type DriveClient, type DriveFolder, type DriveMatter } from '../shared/drive'
 import { clearDriveCache, driveTree, foldersIn, topFolders } from '../server/utils/drive'
 import type { GoogleApi } from '../server/utils/google'
 
@@ -78,6 +78,25 @@ describe('proposing folders', () => {
       matter('1', 'a', 'DRW Labs (fmr Ergonia)', 'General IP', { driveFolderId: 'elsewhere' })
     ], clientFolders, matterFolders)
     expect(out).toEqual([])
+  })
+
+  it('matches a person on "Last, First", as Clio names their folders', () => {
+    const folders = [folder('p1', 'McCluskey, Kari', 'clio', 'McCluskey, Kari')]
+    const inner = [folder('pm1', 'MCCLUSKEY, KARI-General IP', 'p1')]
+    const name = driveFolderName({ type: 'person', firstName: 'Kari', lastName: 'McCluskey', displayName: 'Kari McCluskey' })
+    expect(name).toBe('McCluskey, Kari')
+    const out = suggestDriveLinks([{ id: 'k', name: 'Kari McCluskey', folderName: name, driveFolderId: null }], [
+      matter('1', 'k', 'Kari McCluskey', 'General IP')
+    ], folders, inner)
+    expect(out).toEqual([
+      { kind: 'client', id: 'k', folderId: 'p1', reason: 'Same name' },
+      { kind: 'matter', id: '1', folderId: 'pm1', reason: 'Same client and matter name' }
+    ])
+  })
+
+  it('names folders "Last, First" only for a person with both names', () => {
+    expect(driveFolderName({ type: 'company', firstName: null, lastName: null, displayName: 'Halcyon Robotics, Inc.' })).toBe('Halcyon Robotics, Inc.')
+    expect(driveFolderName({ type: 'person', firstName: 'Cher', lastName: null, displayName: 'Cher' })).toBe('Cher')
   })
 
   it('guesses the folder holding the client folders', () => {
