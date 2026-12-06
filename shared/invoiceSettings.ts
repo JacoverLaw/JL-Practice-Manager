@@ -266,3 +266,17 @@ export const CombinedReminderInput = z.object({
   invoiceIds: z.array(z.string().uuid()).min(1).max(200),
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 })
+
+/** One person on a client's or matter's list of invoice recipients: a contact, or a typed address. */
+export const RecipientInput = z.object({
+  contactId: z.string().uuid().optional(),
+  email: EMAIL.optional(),
+  cc: z.boolean().default(false)
+}).refine(r => !!r.contactId !== !!r.email, 'Choose a contact or type an address')
+export type RecipientInput = z.infer<typeof RecipientInput>
+
+export const RecipientListInput = z.object({
+  clientId: z.string().uuid().optional(),
+  matterId: z.string().uuid().optional(),
+  recipients: z.array(RecipientInput).max(20, 'Twenty people at most')
+}).refine(r => !!r.clientId !== !!r.matterId, 'Say whose list this is')

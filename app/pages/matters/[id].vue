@@ -473,6 +473,7 @@ const showConflict = ref(false)
           <UButton v-else icon="i-lucide-file-plus" label="Start invoice" :disabled="!money.unbilled.totalCents" :loading="startingInvoice" @click="startInvoice" />
         </div>
         <MatterInvoices :matter-id="matter.id" />
+        <InvoiceRecipients :matter-id="matter.id" class="max-w-3xl" />
       </div>
 
       <TrustLedger v-else-if="tab === 'trust'" :matter-id="matter.id" @changed="changed" />

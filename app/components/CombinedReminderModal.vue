@@ -9,8 +9,8 @@ const emit = defineEmits<{ done: [] }>()
 const { data: templates } = await useFetch('/api/email-templates', { key: 'email-templates' })
 const options = computed(() => (templates.value ?? []).filter(t => t.kind === 'statement').map(t => ({ label: t.name, value: t.id })))
 
-type Plan = { ready: boolean, from: string, plans: { clientId: string, clientName: string, to: string, subject: string, body: string, invoices: { id: string, number: string | null, matterTitle: string, balanceCents: number }[], totalCents: number, problem: string | null }[] }
-type Outcome = { sent: number, failed: number, skipped: number, results: { clientId: string, clientName: string, to: string, invoices: number, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] }
+type Plan = { ready: boolean, from: string, plans: { key: string, clientId: string, clientName: string, to: string, cc: string, subject: string, body: string, invoices: { id: string, number: string | null, matterTitle: string, balanceCents: number }[], totalCents: number, problem: string | null }[] }
+type Outcome = { sent: number, failed: number, skipped: number, results: { key: string, clientId: string, clientName: string, to: string, invoices: number, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] }
 
 const templateId = ref<string>()
 const plan = ref<Plan | null>(null)
@@ -30,7 +30,7 @@ async function load() {
   error.value = ''
   try {
     plan.value = await $fetch<Plan>('/api/reminders/preview', { method: 'POST', body: { templateId: templateId.value, invoiceIds: props.invoiceIds, today: today() } })
-    if (!plan.value.plans.some(p => p.clientId === showing.value && !p.problem)) showing.value = plan.value.plans.find(p => !p.problem)?.clientId ?? null
+    if (!plan.value.plans.some(p => p.key === showing.value && !p.problem)) showing.value = plan.value.plans.find(p => !p.problem)?.key ?? null
   }
   catch (e: any) {
     error.value = e?.data?.statusMessage || 'Could not prepare the reminders'
@@ -48,8 +48,15 @@ watch(open, (isOpen) => {
   load()
 }, { immediate: true })
 
+/** A client split into several emails (a matter with its own recipients) shows which matters each covers. */
+const split = computed(() => {
+  const seen = new Map<string, number>()
+  for (const p of plan.value?.plans ?? []) seen.set(p.clientId, (seen.get(p.clientId) ?? 0) + 1)
+  return new Set([...seen].filter(([, n]) => n > 1).map(([id]) => id))
+})
+const matters = (p: { invoices: { matterTitle: string }[] }) => [...new Set(p.invoices.map(i => i.matterTitle))].join(', ')
 const sendable = computed(() => plan.value?.plans.filter(p => !p.problem) ?? [])
-const sample = computed(() => plan.value?.plans.find(p => p.clientId === showing.value) ?? null)
+const sample = computed(() => plan.value?.plans.find(p => p.key === showing.value) ?? null)
 
 async function send() {
   sending.value = true
@@ -70,14 +77,14 @@ const STATUS = { sent: { color: 'success', label: 'Sent' }, failed: { color: 'er
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Send combined reminders" description="Each client gets one email listing their unpaid invoices, with every invoice attached." :dismissible="!sending" :ui="{ content: 'sm:max-w-3xl' }">
+  <UModal v-model:open="open" title="Send combined reminders" description="Each client gets one email listing their unpaid invoices, with every invoice attached. A matter with its own recipients gets its own email." :dismissible="!sending" :ui="{ content: 'sm:max-w-3xl' }">
     <template #body>
       <div v-if="outcome" class="space-y-4">
         <p class="font-medium">
           {{ outcome.sent }} sent<span v-if="outcome.failed">, {{ outcome.failed }} failed</span><span v-if="outcome.skipped">, {{ outcome.skipped }} skipped</span>.
         </p>
         <ul class="divide-y divide-default rounded-lg border border-default text-sm max-h-96 overflow-y-auto">
-          <li v-for="r in outcome.results" :key="r.clientId" class="flex items-center gap-3 px-3 py-2">
+          <li v-for="r in outcome.results" :key="r.key" class="flex items-center gap-3 px-3 py-2">
             <span class="flex-1 min-w-0">
               <span class="block truncate">{{ r.clientName }} <span class="text-muted">· {{ count(r.invoices) }}</span></span>
               <span class="block text-xs text-muted truncate">{{ r.detail || r.to }}</span>
@@ -108,17 +115,17 @@ const STATUS = { sent: { color: 'success', label: 'Sent' }, failed: { color: 'er
 
         <template v-if="plan">
           <ul class="divide-y divide-default rounded-lg border border-default text-sm max-h-56 overflow-y-auto">
-            <li v-for="p in plan.plans" :key="p.clientId">
+            <li v-for="p in plan.plans" :key="p.key">
               <button
                 type="button"
                 class="w-full text-left flex items-center gap-3 px-3 py-2"
-                :class="[p.problem ? 'opacity-60 cursor-default' : 'hover:bg-elevated/50', showing === p.clientId ? 'bg-elevated/60' : '']"
+                :class="[p.problem ? 'opacity-60 cursor-default' : 'hover:bg-elevated/50', showing === p.key ? 'bg-elevated/60' : '']"
                 :disabled="!!p.problem"
-                @click="showing = p.clientId"
+                @click="showing = p.key"
               >
                 <span class="flex-1 min-w-0">
-                  <span class="block truncate">{{ p.clientName }}</span>
-                  <span class="block text-xs truncate" :class="p.problem ? 'text-warning' : 'text-muted'">{{ p.problem ? `Will be skipped: ${p.problem}` : p.to }}</span>
+                  <span class="block truncate">{{ p.clientName }}<span v-if="split.has(p.clientId)" class="text-muted"> · {{ matters(p) }}</span></span>
+                  <span class="block text-xs truncate" :class="p.problem ? 'text-warning' : 'text-muted'">{{ p.problem ? `Will be skipped: ${p.problem}` : p.cc ? `${p.to} · Cc ${p.cc}` : p.to }}</span>
                 </span>
                 <span v-if="!p.problem" class="text-xs text-muted whitespace-nowrap">{{ count(p.invoices.length) }}</span>
                 <span v-if="!p.problem" class="tabular-nums whitespace-nowrap">{{ formatCents(p.totalCents) }}</span>

@@ -28,6 +28,7 @@ export const WIPED: [label: string, table: PgTable][] = [
   ['Conflict checks', s.conflictChecks],
   ['Old matter notes', s.matterNotes],
   ['Matter tags', s.matterTags],
+  ['Invoice recipients', s.invoiceRecipients],
   ['Matter parties', s.matterContacts],
   ['Vendor payment orders', s.vendorPaymentOrders],
   ['Payment links', s.paymentLinks],

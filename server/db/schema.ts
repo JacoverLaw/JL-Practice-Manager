@@ -170,6 +170,28 @@ export const matterContacts = pgTable('matter_contacts', {
   index('matter_contacts_contact_idx').on(t.contactId)
 ])
 
+/**
+ * Who invoices, reminders and receipts are emailed to. A list belongs either to
+ * a client (every matter of theirs) or to one matter, which then uses its own
+ * list instead of the client's. Each row is a contact, whose current address is
+ * used at send time, or a typed address such as a shared accounts mailbox.
+ */
+export const invoiceRecipients = pgTable('invoice_recipients', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clientId: uuid('client_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  email: text('email'),
+  /** Copied (Cc) rather than addressed (To). */
+  cc: boolean('cc').notNull().default(false),
+  sort: integer('sort').notNull().default(0)
+}, t => [
+  index('invoice_recipients_client_idx').on(t.clientId),
+  index('invoice_recipients_matter_idx').on(t.matterId),
+  check('invoice_recipients_one_owner', sql`(${t.clientId} is null) <> (${t.matterId} is null)`),
+  check('invoice_recipients_who', sql`(${t.contactId} is null) <> (${t.email} is null)`)
+])
+
 /** The conflict search run when a matter was opened, kept as a permanent record. */
 /**
  * Notes once kept in the app. Notes now live in Notion (see notion.ts); this

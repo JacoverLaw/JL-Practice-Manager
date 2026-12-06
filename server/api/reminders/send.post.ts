@@ -12,9 +12,9 @@ export default defineEventHandler(async (event) => {
     const db = useDb()
     const send = await mailSender(db)
     const { template, plans } = await planCombinedReminders(body.invoiceIds, body.templateId, body.today)
-    const results: { clientId: string, clientName: string, to: string, invoices: number, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] = []
+    const results: { key: string, clientId: string, clientName: string, to: string, invoices: number, status: 'sent' | 'failed' | 'skipped', detail: string | null }[] = []
     for (const p of plans) {
-      const base = { clientId: p.clientId, clientName: p.clientName, to: p.to, invoices: p.invoices.length }
+      const base = { key: p.key, clientId: p.clientId, clientName: p.clientName, to: p.to, invoices: p.invoices.length }
       if (p.problem) {
         results.push({ ...base, status: 'skipped', detail: p.problem })
         continue
@@ -27,7 +27,7 @@ export default defineEventHandler(async (event) => {
       const [firstInvoice, ...rest] = p.invoices
       const row = await sendAndLog(db, send, {
         invoiceId: firstInvoice!.id, moreInvoiceIds: rest.map(i => i.id), kind: 'reminder', templateName: template.name,
-        to: validAddresses(p.to), cc: [], subject: p.subject, body: p.body,
+        to: validAddresses(p.to), cc: validAddresses(p.cc), subject: p.subject, body: p.body,
         attachment: files[0] ?? null, moreAttachments: files.slice(1), userId: user.id
       })
       results.push({ ...base, status: row.status === 'sent' ? 'sent' : 'failed', detail: row.error })

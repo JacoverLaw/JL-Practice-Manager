@@ -6,6 +6,7 @@ export interface BulkRow {
   clientName: string
   matterTitle: string
   to: string
+  cc: string
   subject: string
   body: string
   /** Why this one will not be sent, when it will not. */
@@ -26,6 +27,7 @@ export async function planBulkEmail(ids: string[], kind: EmailKind, templateId: 
       clientName: d.data.clientName,
       matterTitle: d.data.matterTitle,
       to: d.to.join(', '),
+      cc: d.cc.join(', '),
       subject: d.subject,
       body: d.body,
       problem: d.blocker ?? (d.to.length ? null : 'No email address for this client.')
