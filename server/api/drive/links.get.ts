@@ -1,6 +1,6 @@
 import { asc, eq, inArray } from 'drizzle-orm'
 import { contacts, matterStatuses, matters } from '../../db/schema'
-import { guessRoot, suggestDriveLinks, type DriveFolder } from '#shared/drive'
+import { driveFolderName, guessRoot, suggestDriveLinks, type DriveFolder } from '#shared/drive'
 
 /**
  * Everything the Drive matching screen needs: the clients and matters with
@@ -18,10 +18,10 @@ export default defineEventHandler(async (event) => {
   }).from(matters).innerJoin(contacts, eq(contacts.id, matters.clientId)).innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId))
     .orderBy(asc(contacts.displayName), asc(matters.openedOn), asc(matters.number))
   const clientIds = [...new Set(matterRows.map(m => m.clientId))]
-  const clientRows = clientIds.length
-    ? await db.select({ id: contacts.id, name: contacts.displayName, driveFolderId: contacts.driveFolderId }).from(contacts)
+  const clientRows = (clientIds.length
+    ? await db.select({ id: contacts.id, name: contacts.displayName, type: contacts.type, firstName: contacts.firstName, lastName: contacts.lastName, driveFolderId: contacts.driveFolderId }).from(contacts)
       .where(inArray(contacts.id, clientIds)).orderBy(asc(contacts.displayName))
-    : []
+    : []).map(({ type, firstName, lastName, ...c }) => ({ ...c, folderName: driveFolderName({ type, firstName, lastName, displayName: c.name }) }))
 
   const { secrets } = await loadGoogle(db)
   const settings = await loadDriveSettings(db)

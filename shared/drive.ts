@@ -41,7 +41,17 @@ export interface DriveFolder {
 export interface DriveClient {
   id: string
   name: string
+  /** The name its folder goes by: "Last, First" for a person, as Clio names them; the company name otherwise. */
+  folderName?: string | null
   driveFolderId: string | null
+}
+
+/** A client's folder name: "Last, First" for a person, as Clio names person folders; the display name otherwise. */
+export function driveFolderName(c: { type: 'person' | 'company', firstName?: string | null, lastName?: string | null, displayName: string }): string {
+  const first = (c.firstName ?? '').trim()
+  const last = (c.lastName ?? '').trim()
+  if (c.type === 'person' && first && last) return `${last}, ${first}`
+  return c.displayName.trim()
 }
 
 export interface DriveMatter {
@@ -109,10 +119,11 @@ export function suggestDriveLinks(clients: DriveClient[], matters: DriveMatter[]
       folderOfClient.set(c.id, c.driveFolderId)
       continue
     }
+    const names = [...new Set([c.folderName, c.name].filter(Boolean) as string[])]
     const tries: [DriveFolder | null | undefined, string][] = [
-      [byName.get(notionKey(c.name)), 'Same name'],
-      [byClio.get(notionKey(c.name)), 'Same name as Clio gave it'],
-      [byLoose.get(looseKey(c.name)), 'Same name, endings aside']
+      ...names.map((n): [DriveFolder | null | undefined, string] => [byName.get(notionKey(n)), 'Same name']),
+      ...names.map((n): [DriveFolder | null | undefined, string] => [byClio.get(notionKey(n)), 'Same name as Clio gave it']),
+      ...names.map((n): [DriveFolder | null | undefined, string] => [byLoose.get(looseKey(n)), 'Same name, endings aside'])
     ]
     const hit = tries.find(([f]) => free(f))
     if (!hit) continue
@@ -122,6 +133,7 @@ export function suggestDriveLinks(clients: DriveClient[], matters: DriveMatter[]
     out.push({ kind: 'client', id: c.id, folderId: f.id, reason: hit[1] })
   }
 
+  const folderNameOf = new Map(clients.map(c => [c.id, c.folderName ?? null]))
   const inside = new Map<string, DriveFolder[]>()
   for (const f of matterFolders) if (f.parentId) inside.set(f.parentId, [...(inside.get(f.parentId) ?? []), f])
   for (const m of matters) {
@@ -133,6 +145,7 @@ export function suggestDriveLinks(clients: DriveClient[], matters: DriveMatter[]
     const part = indexBy(here, f => [...tails(f.name), ...tails(f.description), f.name].map(notionKey))
     const tries: [DriveFolder | null | undefined, string][] = [
       [whole.get(notionKey(`${m.clientName} ${m.title}`)), 'Same client and matter name'],
+      [folderNameOf.get(m.clientId) ? whole.get(notionKey(`${folderNameOf.get(m.clientId)} ${m.title}`)) : null, 'Same client and matter name'],
       [part.get(notionKey(m.title)), 'Same matter name'],
       [m.notionName ? whole.get(notionKey(m.notionName)) ?? part.get(notionKey(m.notionName)) : null, 'Same as the Notion name']
     ]
