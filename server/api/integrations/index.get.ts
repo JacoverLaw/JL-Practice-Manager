@@ -1,5 +1,5 @@
 import { desc, isNotNull, or } from 'drizzle-orm'
-import { clioImports, matters, plaidAccounts } from '../../db/schema'
+import { clioImports, contacts, matters, plaidAccounts } from '../../db/schema'
 import type { IntegrationStatus } from '#shared/integrations'
 
 /** How each integration stands, for the overview list. Never returns keys or tokens. */
@@ -58,6 +58,21 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'google', state: 'attention', label: 'Not connected', detail: 'Client ID saved; connect from the Mini' }
         : { key: 'google', state: 'ok', label: 'Connected', detail: `${google.row?.accountLabel ?? 'Connected'} · read only when you capture time` }
 
+  // Client folders
+  const drive = await loadDriveSettings(db)
+  const driveTied = googleHasDrive(google.secrets) && drive.rootId
+    ? { clients: await db.$count(contacts, isNotNull(contacts.driveFolderId)), matters: await db.$count(matters, isNotNull(matters.driveFolderId)) }
+    : null
+  const driveStatus: IntegrationStatus = !google.secrets?.refreshToken
+    ? { key: 'drive', state: 'off', label: 'Not set up', detail: 'Tie each client and matter to its Drive folder; connect Google first' }
+    : !googleHasDrive(google.secrets)
+        ? { key: 'drive', state: 'attention', label: 'Allow Drive', detail: 'Connect Google again on the Mini and leave Drive ticked' }
+        : !drive.rootId
+            ? { key: 'drive', state: 'attention', label: 'Choose folder', detail: 'Choose the Drive folder that holds the client folders' }
+            : !driveTied!.clients && !driveTied!.matters
+                ? { key: 'drive', state: 'attention', label: 'Match folders', detail: `${drive.rootName ?? 'Folder chosen'}; no client or matter tied yet` }
+                : { key: 'drive', state: 'ok', label: 'Connected', detail: `${drive.rootName ?? 'Drive'} · ${driveTied!.clients} client${driveTied!.clients === 1 ? '' : 's'}, ${driveTied!.matters} matter${driveTied!.matters === 1 ? '' : 's'} tied · read only` }
+
   // Notes and tasks
   const notion = await loadNotion(db)
   const linked = notion.token ? await db.$count(matters, or(isNotNull(matters.notionPageId), isNotNull(matters.notionTag), isNotNull(matters.notionName))) : 0
@@ -85,5 +100,5 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
     ? { key: 'anthropic', state: 'off', label: 'Not set up', detail: 'Fill in an expense from its receipt or invoice' }
     : { key: 'anthropic', state: 'ok', label: 'Ready', detail: 'Reads a document only when you press Scan' }
 
-  return [plaidStatus, confidoStatus, billStatus, googleStatus, notionStatus, scannerStatus, clioStatus]
+  return [plaidStatus, confidoStatus, billStatus, googleStatus, driveStatus, notionStatus, scannerStatus, clioStatus]
 })

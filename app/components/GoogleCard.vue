@@ -10,9 +10,10 @@ const busy = ref(false)
 const error = ref('')
 
 const RESULTS: Record<string, { title: string, description?: string, color: 'success' | 'warning' | 'error' }> = {
-  'connected': { title: 'Connected to Gmail and Calendar', color: 'success' },
+  'connected': { title: 'Connected to Gmail, Calendar and Drive', color: 'success' },
   'declined': { title: 'Google access was declined, so nothing was connected', color: 'warning' },
-  'partial': { title: 'Both boxes are needed', description: 'Google lets you untick Gmail or Calendar. Connect again and leave both ticked.', color: 'warning' },
+  'partial': { title: 'Gmail and Calendar are both needed', description: 'Google lets you untick them. Connect again and leave them ticked.', color: 'warning' },
+  'no-drive': { title: 'Connected to Gmail and Calendar, without Drive', description: 'Client folders need Drive. Connect again and leave Drive ticked to use them.', color: 'warning' },
   'mismatch': { title: 'The connection attempt could not be verified. Please try again.', color: 'error' },
   'no-refresh': { title: 'Google did not give a lasting connection', description: 'Remove the app at myaccount.google.com/permissions, then connect again.', color: 'error' },
   'failed': { title: 'Google did not accept the client ID and secret. Check them and try again.', color: 'error' }
@@ -127,7 +128,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
               At <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener" class="text-primary hover:underline">console.cloud.google.com</a>,
               signed in as the firm's Google Workspace account, create a project (any name).
             </li>
-            <li>Under APIs and services, Library, turn on the <span class="text-default">Gmail API</span> and the <span class="text-default">Google Calendar API</span>.</li>
+            <li>Under APIs and services, Library, turn on the <span class="text-default">Gmail API</span>, the <span class="text-default">Google Calendar API</span> and the <span class="text-default">Google Drive API</span>.</li>
             <li>
               Under Google Auth Platform, get started: app name "JL Practice Manager", audience <span class="text-default">Internal</span>.
               Internal keeps the connection from lapsing every 7 days, and needs no review by Google.
@@ -168,7 +169,16 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             Reading <span class="font-medium">{{ data!.accountLabel }}</span>
             <span v-if="data!.connectedAt" class="text-muted"> since {{ when.format(new Date(data!.connectedAt)) }}</span>.
           </p>
-          <div class="flex gap-2">
+          <UAlert
+            v-if="!data!.hasDrive"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-folder-tree"
+            title="Drive is not allowed yet"
+            :description="onRightAddress ? 'Client and matter folders need Drive. Connect again and leave Drive ticked; time capture keeps working either way. If Google says the Drive API is off, turn it on in the Google Cloud project first.' : `Client and matter folders need Drive. On the Mini, open ${redirectOrigin}/settings/integrations?i=google and press Connect again there.`"
+          />
+          <div class="flex flex-wrap gap-2">
+            <UButton v-if="!data!.hasDrive" icon="i-lucide-plug" label="Connect again" to="/api/google/connect" external :disabled="!onRightAddress" />
             <UButton color="neutral" variant="outline" icon="i-lucide-clock" label="Capture time" to="/time/capture" />
             <UButton v-if="!confirmRemove" color="error" variant="ghost" label="Disconnect" @click="confirmRemove = true" />
             <UButton v-else color="error" variant="soft" label="Yes, disconnect and forget the keys" :loading="busy" @click="disconnect" />
@@ -184,7 +194,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
             :description="`Google only sends you back to ${redirectOrigin}. On the Mini, open ${redirectOrigin}/settings/integrations?i=google, sign in, and press Connect there.`"
           />
           <p v-else class="text-sm text-muted">
-            You will be sent to Google to allow reading Gmail and Calendar, then brought back here. Leave both boxes ticked.
+            You will be sent to Google to allow reading Gmail and Calendar, and Drive for the client folders, then brought back here. Leave every box ticked.
           </p>
           <UButton icon="i-lucide-plug" label="Connect to Google" to="/api/google/connect" external :disabled="!onRightAddress" />
         </div>

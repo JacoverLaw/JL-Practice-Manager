@@ -5,7 +5,7 @@
  *
  * What ties a record to something outside the app is set aside by Clio id in
  * reset_carryover, and the next import puts it back: a matter's number and
- * Notion page, a contact's ids at Confido and BILL, the payee on a bank rule,
+ * Notion page and Drive folder, a contact's ids at Confido and BILL and its Drive folder, the payee on a bank rule,
  * and the addresses time capture has learned.
  */
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
@@ -111,11 +111,11 @@ export async function startFresh(tx: Tx, opts: ResetOptions) {
   // Set aside what the next import puts back.
   const carry: { kind: string, clioId: number, data: unknown }[] = []
   for (const m of await tx.select().from(s.matters).where(isNotNull(s.matters.clioId))) {
-    carry.push({ kind: 'matter', clioId: m.clioId!, data: { number: m.number, notionName: m.notionName, notionPageId: m.notionPageId, notionTag: m.notionTag } })
+    carry.push({ kind: 'matter', clioId: m.clioId!, data: { number: m.number, notionName: m.notionName, notionPageId: m.notionPageId, notionTag: m.notionTag, driveFolderId: m.driveFolderId } })
   }
   for (const c of await tx.select().from(s.contacts).where(isNotNull(s.contacts.clioId))) {
-    if (!c.isVendor && !c.vendor1099 && !c.confidoClientId && !c.billVendorId) continue
-    carry.push({ kind: 'contact', clioId: c.clioId!, data: { isVendor: c.isVendor, vendor1099: c.vendor1099, confidoClientId: c.confidoClientId, billVendorId: c.billVendorId } })
+    if (!c.isVendor && !c.vendor1099 && !c.confidoClientId && !c.billVendorId && !c.driveFolderId) continue
+    carry.push({ kind: 'contact', clioId: c.clioId!, data: { isVendor: c.isVendor, vendor1099: c.vendor1099, confidoClientId: c.confidoClientId, billVendorId: c.billVendorId, driveFolderId: c.driveFolderId } })
   }
   const rulePayees = new Map<number, string[]>()
   for (const r of await tx.select({ id: s.bankRules.id, clioId: s.contacts.clioId }).from(s.bankRules).innerJoin(s.contacts, eq(s.contacts.id, s.bankRules.payeeId)).where(isNotNull(s.contacts.clioId))) {
@@ -165,5 +165,5 @@ export async function takeCarried<T>(tx: Tx, kind: string, clioIds: number[]): P
   return out
 }
 
-export interface CarriedMatter { number: string, notionName: string | null, notionPageId: string | null, notionTag: string | null }
-export interface CarriedContact { isVendor: boolean, vendor1099: boolean, confidoClientId: string | null, billVendorId: string | null }
+export interface CarriedMatter { number: string, notionName: string | null, notionPageId: string | null, notionTag: string | null, driveFolderId?: string | null }
+export interface CarriedContact { isVendor: boolean, vendor1099: boolean, confidoClientId: string | null, billVendorId: string | null, driveFolderId?: string | null }

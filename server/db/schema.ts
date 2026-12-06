@@ -72,6 +72,8 @@ export const contacts = pgTable('contacts', {
   confidoClientId: text('confido_client_id'),
   /** The same vendor at BILL, made the first time one of their bills is paid through BILL. */
   billVendorId: text('bill_vendor_id'),
+  /** The client's folder in Google Drive, holding one folder per matter. Followed by id, so a rename in Drive keeps the tie. */
+  driveFolderId: text('drive_folder_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -142,6 +144,8 @@ export const matters = pgTable('matters', {
   notionPageId: text('notion_page_id'),
   /** The tag on this matter's tasks today, when it differs from the name. */
   notionTag: text('notion_tag'),
+  /** The matter's folder in Google Drive, inside its client's folder. */
+  driveFolderId: text('drive_folder_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
