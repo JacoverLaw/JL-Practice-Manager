@@ -4,6 +4,7 @@ import { EXPENSE_CATEGORIES } from '#shared/time'
 import { billState } from '#shared/bills'
 import { BILL_STATUS_WORDS, PAY_METHOD_LABELS, PAY_METHODS, feeFor, type PaymentFees, type PayMethod } from '#shared/vendorPayments'
 import type { ExpenseFileMeta, ExpenseScan } from '#shared/expenseFiles'
+import { COUNTRY_ITEMS, VendorAddress, guessAddress } from '#shared/vendorAddress'
 
 /**
  * One expense, wherever it is entered: a cost for a client's matter (hard or
@@ -166,7 +167,7 @@ interface BillPayInfo {
   options?: { available: boolean, reason: string | null, processDate: string | null, deliveryDate: string | null, feeCents: number | null } | null
 }
 const bp = reactive({ show: false, loading: false, info: null as BillPayInfo | null, amount: '', processOn: '', search: '', found: [] as BillVendor[], creating: false,
-  vendor: { name: '', email: '', line1: '', line2: '', city: '', state: '', zip: '', country: 'US' } })
+  vendor: { name: '', email: '', line1: '', line2: '', city: '', state: '', zip: '', country: '' }, badField: '' })
 const billConnected = ref(false)
 async function loadBillPay() {
   if (!bill.value) return
@@ -187,10 +188,9 @@ async function startBillPay() {
   if (!bill.value) return
   Object.assign(bp, { show: true, amount: (unsent.value / 100).toFixed(2), processOn: now.value, search: bill.value.vendor, found: [], creating: false })
   const c = bp.info?.contact
-  Object.assign(bp.vendor, { name: bill.value.vendor, email: c?.email?.split(/[,;\s]+/)[0] ?? '', line1: '', line2: '', city: '', state: '', zip: '', country: 'US' })
-  // A US-style address on the contact fills in the form: "Street, City, ST 60601".
-  const m = c?.address?.replace(/\n/g, ', ').match(/^(.+?),\s*([^,]+?),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\s*$/)
-  if (m) Object.assign(bp.vendor, { line1: m[1], city: m[2], state: m[3], zip: m[4] })
+  // The contact's address fills in what it can, in the US or abroad; the rest is left blank to fill in.
+  Object.assign(bp.vendor, { name: bill.value.vendor, email: c?.email?.split(/[,;\s]+/)[0] ?? '' }, guessAddress(c?.address))
+  bp.badField = ''
   await loadBillPay()
   if (bp.info && !bp.info.vendor) await searchVendors()
 }
@@ -217,7 +217,19 @@ async function linkVendor(body: Record<string, unknown>) {
     busy.value = false
   }
 }
-const createVendor = () => linkVendor({ create: { ...bp.vendor, email: bp.vendor.email || null, line2: bp.vendor.line2 || null, state: bp.vendor.state || null } })
+/** Wording for state and postal code follows the country. */
+const regionLabel = computed(() => bp.vendor.country === 'US' ? 'State (IL)' : bp.vendor.country === 'CA' ? 'Province (ON)' : 'State or region (optional)')
+const zipLabel = computed(() => bp.vendor.country === 'US' ? 'ZIP' : bp.vendor.country === 'CA' ? 'Postal code' : 'Postal code (optional)')
+function createVendor() {
+  // Checked here first, so the field at fault is named and outlined.
+  const check = VendorAddress.safeParse(bp.vendor)
+  if (!check.success) {
+    bp.badField = String(check.error.issues[0]?.path.at(-1) ?? '')
+    return void (error.value = check.error.issues[0]?.message ?? 'Check the address')
+  }
+  bp.badField = ''
+  return linkVendor({ create: check.data })
+}
 async function sendToBill() {
   const method = bp.info?.vendor?.payBy?.toUpperCase().includes('CHECK') ? 'check' : bp.info?.vendor?.country && bp.info.vendor.country !== 'US' ? 'intl_wire' : 'ach'
   if (await run(() => $fetch(`/api/bills/${bill.value!.id}/bill-pay`, { method: 'POST', body: { amountCents: cents(bp.amount), processOn: bp.processOn, method } }), 'Payment sent to BILL')) bp.show = false
@@ -688,14 +700,14 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             </ul>
             <UButton v-if="!bp.creating" color="neutral" variant="ghost" size="xs" icon="i-lucide-plus" label="Add them to BILL" @click="bp.creating = true" />
             <form v-else class="grid sm:grid-cols-6 gap-2" @submit.prevent="createVendor">
-              <UInput v-model="bp.vendor.name" placeholder="Name" class="sm:col-span-3" aria-label="Name" />
-              <UInput v-model="bp.vendor.email" placeholder="Email (optional)" class="sm:col-span-3" aria-label="Email" />
-              <UInput v-model="bp.vendor.line1" placeholder="Street address" class="sm:col-span-4" aria-label="Street address" />
-              <UInput v-model="bp.vendor.line2" placeholder="Suite (optional)" class="sm:col-span-2" aria-label="Suite" />
-              <UInput v-model="bp.vendor.city" placeholder="City" class="sm:col-span-2" aria-label="City" />
-              <UInput v-model="bp.vendor.state" placeholder="State (IL)" class="sm:col-span-1" aria-label="State" />
-              <UInput v-model="bp.vendor.zip" placeholder="ZIP" class="sm:col-span-2" aria-label="ZIP or postal code" />
-              <UInput v-model="bp.vendor.country" placeholder="US" maxlength="2" class="sm:col-span-1" aria-label="Country code" />
+              <UInput v-model="bp.vendor.name" placeholder="Name" class="sm:col-span-3" aria-label="Name" :color="bp.badField === 'name' ? 'error' : undefined" :highlight="bp.badField === 'name'" />
+              <UInput v-model="bp.vendor.email" placeholder="Email (optional)" class="sm:col-span-3" aria-label="Email" :color="bp.badField === 'email' ? 'error' : undefined" :highlight="bp.badField === 'email'" />
+              <USelectMenu v-model="bp.vendor.country" :items="COUNTRY_ITEMS" value-key="value" placeholder="Country" class="sm:col-span-6 w-full" aria-label="Country" :color="bp.badField === 'country' ? 'error' : undefined" :highlight="bp.badField === 'country'" />
+              <UInput v-model="bp.vendor.line1" placeholder="Street address" class="sm:col-span-4" aria-label="Street address" :color="bp.badField === 'line1' ? 'error' : undefined" :highlight="bp.badField === 'line1'" />
+              <UInput v-model="bp.vendor.line2" placeholder="Suite or floor (optional)" class="sm:col-span-2" aria-label="Suite" />
+              <UInput v-model="bp.vendor.city" placeholder="City" class="sm:col-span-2" aria-label="City" :color="bp.badField === 'city' ? 'error' : undefined" :highlight="bp.badField === 'city'" />
+              <UInput v-model="bp.vendor.state" :placeholder="regionLabel" class="sm:col-span-2" :aria-label="regionLabel" :color="bp.badField === 'state' ? 'error' : undefined" :highlight="bp.badField === 'state'" />
+              <UInput v-model="bp.vendor.zip" :placeholder="zipLabel" class="sm:col-span-2" :aria-label="zipLabel" :color="bp.badField === 'zip' ? 'error' : undefined" :highlight="bp.badField === 'zip'" />
               <div class="sm:col-span-6 flex justify-end gap-2">
                 <UButton color="neutral" variant="ghost" label="Cancel" @click="bp.creating = false" />
                 <UButton type="submit" label="Add to BILL" :loading="busy" />

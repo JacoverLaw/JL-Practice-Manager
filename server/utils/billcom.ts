@@ -194,7 +194,7 @@ export async function getBillVendor(api: BillApi, id: string) {
   return toVendor(await api('GET', `/v3/vendors/${encodeURIComponent(id)}`))
 }
 
-export interface NewBillVendor { name: string, email: string | null, line1: string, line2: string | null, city: string, state: string | null, zip: string, country: string }
+export interface NewBillVendor { name: string, email: string | null, line1: string, line2: string | null, city: string, state: string | null, zip: string | null, country: string }
 
 /** Adds the vendor at BILL and links our contact to it. Bank details are added at BILL, never here. */
 export async function createBillVendor(db: Db | Tx, api: BillApi, contactId: string, v: NewBillVendor) {
@@ -202,7 +202,7 @@ export async function createBillVendor(db: Db | Tx, api: BillApi, contactId: str
     name: v.name.slice(0, 100),
     accountType: 'BUSINESS',
     email: v.email || undefined,
-    address: { line1: v.line1, line2: v.line2 || undefined, city: v.city, stateOrProvince: v.state || undefined, zipOrPostalCode: v.zip, country: v.country },
+    address: { line1: v.line1, line2: v.line2 || undefined, city: v.city, stateOrProvince: v.state || undefined, zipOrPostalCode: v.zip || undefined, country: v.country },
     paymentInformation: { payeeName: v.name.slice(0, 100) }
   })
   await db.update(contacts).set({ billVendorId: String(made.id), updatedAt: new Date() }).where(eq(contacts.id, contactId))
