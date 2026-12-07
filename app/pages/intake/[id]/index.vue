@@ -107,7 +107,6 @@ const saveFee = () => patch('fee', {
   hourlyRateCents: fee.billingMode === 'flat_fee' ? null : parseDollars(fee.hourlyRate),
   flatFeeCents: fee.billingMode === 'hourly' ? null : parseDollars(fee.flatFee)
 })
-const setLetter = (body: { letterSent?: boolean, letterSigned?: boolean }) => patch('letter', body, body.letterSigned ? 'Marked signed. Ready to open as a client.' : 'Saved')
 
 // ── Conflict check ──────────────────────────────────────────────────────
 const extraTerms = ref<string[]>([])
@@ -410,24 +409,10 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                   </div>
                 </form>
 
-                <div class="border-t border-default pt-3 space-y-2">
-                  <div class="flex items-center justify-between gap-2 text-sm">
-                    <span>Engagement letter sent</span>
-                    <span v-if="intake.letterSentAt" class="text-muted">{{ when(intake.letterSentAt) }}</span>
-                    <UButton v-else-if="open" size="sm" color="neutral" variant="outline" label="Mark sent" :disabled="!intake.conflictClearedAt" @click="setLetter({ letterSent: true })" />
-                  </div>
-                  <div class="flex items-center justify-between gap-2 text-sm">
-                    <span>Signed by the client</span>
-                    <span v-if="intake.letterSignedAt" class="text-success font-medium">{{ when(intake.letterSignedAt) }}</span>
-                    <UButton v-else-if="open" size="sm" color="neutral" variant="outline" label="Mark signed" :disabled="!intake.conflictClearedAt" @click="setLetter({ letterSigned: true })" />
-                  </div>
-                  <p class="text-xs text-muted">
-                    Send the letter as you do today for now. Making it from your Google Docs template, and spotting the signed copy, come in the next update.
-                  </p>
-                  <p v-if="intake.flatFeeCents || intake.hourlyRateCents" class="text-xs text-muted">
-                    Quoted: {{ intake.flatFeeCents ? `${formatCents(intake.flatFeeCents)} flat` : '' }}{{ intake.flatFeeCents && intake.hourlyRateCents ? ' plus ' : '' }}{{ intake.hourlyRateCents ? `${formatCents(intake.hourlyRateCents)} per hour` : '' }}
-                  </p>
-                </div>
+                <p v-if="intake.flatFeeCents || intake.hourlyRateCents" class="text-xs text-muted">
+                  Quoted: {{ intake.flatFeeCents ? `${formatCents(intake.flatFeeCents)} flat` : '' }}{{ intake.flatFeeCents && intake.hourlyRateCents ? ' plus ' : '' }}{{ intake.hourlyRateCents ? `${formatCents(intake.hourlyRateCents)} per hour` : '' }}
+                </p>
+                <IntakeLetter :key="intake.id" :intake="intake" :open="open" @changed="refresh" />
               </div>
             </UCard>
           </div>

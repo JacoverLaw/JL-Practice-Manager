@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatCents } from '#shared/practice'
 import { MATTER_ROLES, parseDollars } from '#shared/practice'
 import type { MatterForm } from '~/components/MatterFields.vue'
 
@@ -94,6 +95,14 @@ async function save() {
         <p class="text-sm text-muted">
           Nothing changes until you press Open. The reviewed conflict check is filed with the new matter.
         </p>
+        <UAlert
+          v-if="data?.intake.retainerPaidCents && !data.intake.retainerTrustId"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-landmark"
+          :title="`The ${formatCents(data.intake.retainerPaidCents)} retainer paid through Confido is recorded in trust on the new matter`"
+          :description="data.intake.retainerPaidOn ? `Dated ${data.intake.retainerPaidOn}, when it was paid.` : undefined"
+        />
         <UAlert v-if="unsigned" color="warning" variant="subtle" icon="i-lucide-file-signature" title="The engagement letter is not marked signed" description="You can still open the client, for example for a small job without a letter." />
 
         <UCard>

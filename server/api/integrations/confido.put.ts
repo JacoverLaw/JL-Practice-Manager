@@ -20,6 +20,11 @@ export default defineEventHandler(async (event) => {
     if (!chosen) throw createError({ statusCode: 400, statusMessage: 'That bank account is not linked at Confido. Choose it again.' })
     if (chosen.category.toLowerCase().includes('trust')) throw createError({ statusCode: 400, statusMessage: 'Invoice payments are earned fees, so they go into the operating account, never trust.' })
   }
+  if (settings.trustBankAccountId) {
+    const chosen = account.bankAccounts.find(b => b.id === settings.trustBankAccountId)
+    if (!chosen) throw createError({ statusCode: 400, statusMessage: 'That trust account is not linked at Confido. Choose it again.' })
+    if (!chosen.category.toLowerCase().includes('trust')) throw createError({ statusCode: 400, statusMessage: 'Retainers are client money, so they go into the trust account only.' })
+  }
   await saveConfido(db, settings, apiKey || undefined, account.firmName)
   // The audit entry records what changed, never the key.
   await audit(event, { action: 'integration.saved', entity: 'integration', entityId: 'confido', before: before.settings, after: { ...settings, newKey: !!apiKey } })

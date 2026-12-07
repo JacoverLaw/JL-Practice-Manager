@@ -75,8 +75,24 @@ export default defineEventHandler(async (event) => {
     await tx.update(conflictChecks).set({ matterId: matter.id })
       .where(and(eq(conflictChecks.id, check!.id), eq(conflictChecks.intakeId, id)))
 
+    // A retainer already paid through Confido goes onto the new matter's trust ledger, dated when it was paid.
+    let retainerTrustId: string | null = intake.retainerTrustId
+    if (intake.retainerPaidCents > 0 && !retainerTrustId) {
+      const row = await recordTrust(tx, {
+        matterId: matter.id,
+        kind: 'deposit',
+        date: intake.retainerPaidOn ?? firmToday(),
+        amountCents: intake.retainerPaidCents,
+        party: contact.displayName,
+        method: 'Confido',
+        reference: intake.retainerLinkId ? `Confido link ${intake.retainerLinkId}` : null,
+        memo: 'Retainer'
+      }, user.id)
+      retainerTrustId = row.id
+    }
+
     const now = new Date()
-    const [after] = await tx.update(intakes).set({ stage: 'converted', matterId: matter.id, closedAt: now, updatedAt: now })
+    const [after] = await tx.update(intakes).set({ stage: 'converted', matterId: matter.id, closedAt: now, updatedAt: now, retainerTrustId })
       .where(eq(intakes.id, id)).returning()
     if (contact.archived) await tx.update(contacts).set({ archived: false, updatedAt: now }).where(eq(contacts.id, contact.id))
 
