@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
 import type { DataColumn } from '~/utils/table'
+import { CLIENT_STATUSES, type ClientStatus } from '#shared/intake'
 
 definePageMeta({ area: 'practice' })
 
@@ -12,12 +13,15 @@ interface Row {
   phone: string | null
   jobTitle: string | null
   matterCount: number
+  clientStatus: ClientStatus | null
 }
 
 const q = ref('')
 const type = ref<'all' | 'person' | 'company'>('all')
 const archived = ref(false)
+const clientStatus = ref<ClientStatus | 'all'>('all')
 const query = computed(() => ({
+  status: clientStatus.value === 'all' ? undefined : clientStatus.value,
   q: q.value || undefined,
   type: type.value === 'all' ? undefined : type.value,
   archived: String(archived.value)
@@ -32,6 +36,7 @@ const columns: DataColumn<Row>[] = [
   { id: 'jobTitle', accessorFn: r => r.jobTitle ?? '', header: 'Job title', hidden: true },
   { id: 'email', accessorFn: r => r.email ?? '', header: 'Email' },
   { id: 'phone', accessorFn: r => r.phone ?? '', header: 'Phone' },
+  { id: 'clientStatus', accessorFn: r => r.clientStatus ? CLIENT_STATUSES[r.clientStatus].label : '', header: 'Status' },
   { accessorKey: 'matterCount', header: 'Matters as client', meta: { class: { th: 'text-right', td: 'text-right tabular-nums' } } }
 ]
 
@@ -56,6 +61,11 @@ async function onSaved(c: { id: string }) {
           :items="[{ label: 'People and companies', value: 'all' }, { label: 'People', value: 'person' }, { label: 'Companies', value: 'company' }]"
           class="w-52"
         />
+        <USelect
+          v-model="clientStatus"
+          :items="[{ label: 'Any status', value: 'all' }, ...Object.entries(CLIENT_STATUSES).map(([value, s]) => ({ label: s.label, value }))]"
+          class="w-48"
+        />
         <USwitch v-model="archived" label="Archived" />
         <span class="ml-auto text-sm text-muted">{{ data?.rows.length ?? 0 }} shown</span>
       </UDashboardToolbar>
@@ -75,6 +85,9 @@ async function onSaved(c: { id: string }) {
             <span class="font-medium text-highlighted">{{ row.original.displayName }}</span>
             <span v-if="row.original.jobTitle" class="text-muted">{{ row.original.jobTitle }}</span>
           </div>
+        </template>
+        <template #clientStatus-cell="{ row }">
+          <UBadge v-if="row.original.clientStatus" :color="CLIENT_STATUSES[row.original.clientStatus].color" variant="subtle" :label="CLIENT_STATUSES[row.original.clientStatus].label" />
         </template>
         <template #empty>
           <div class="py-10 text-center text-muted">

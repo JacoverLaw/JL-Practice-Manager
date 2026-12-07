@@ -3,7 +3,11 @@ import { matterLabel } from '#shared/practice'
 
 /** Shows what a conflict search found, grouped by the name that was searched. */
 interface Involvement { matterId: string, number: string, title: string, clientName: string, role: string }
-interface Match { kind: 'contact' | 'matter', id: string, name: string, score: number, involvements: Involvement[] }
+interface IntakeHit { intakeId: string, title: string, clientName: string, role: string, stage: string }
+interface Match { kind: 'contact' | 'matter' | 'intake', id: string, name: string, score: number, involvements: Involvement[], intakes?: IntakeHit[] }
+
+const STAGE_NOTE: Record<string, string> = { not_hired: 'did not hire you', declined: 'you declined', converted: 'became a client' }
+const intakeLine = (i: IntakeHit) => `${i.role}${i.role.startsWith('Prospective') || i.role.startsWith('Contact for') ? '' : ' named by prospect'} · ${i.clientName}, ${i.title}${STAGE_NOTE[i.stage] ? ` (${STAGE_NOTE[i.stage]})` : ''}`
 
 defineProps<{ results: { term: string, matches: Match[] }[] }>()
 </script>
@@ -23,11 +27,11 @@ defineProps<{ results: { term: string, matches: Match[] }[] }>()
       <ul v-if="r.matches.length" class="divide-y divide-default">
         <li v-for="m in r.matches" :key="m.kind + m.id" class="px-3 py-2 text-sm">
           <div class="flex items-center gap-2">
-            <UIcon :name="m.kind === 'matter' ? 'i-lucide-briefcase' : 'i-lucide-user'" class="size-4 text-muted" />
-            <NuxtLink :to="m.kind === 'matter' ? `/matters/${m.id}` : `/contacts/${m.id}`" target="_blank" class="font-medium text-highlighted hover:underline">
+            <UIcon :name="m.kind === 'matter' ? 'i-lucide-briefcase' : m.kind === 'intake' ? 'i-lucide-inbox' : 'i-lucide-user'" class="size-4 text-muted" />
+            <NuxtLink :to="m.kind === 'matter' ? `/matters/${m.id}` : m.kind === 'intake' ? `/intake/${m.id}` : `/contacts/${m.id}`" target="_blank" class="font-medium text-highlighted hover:underline">
               {{ m.name }}
             </NuxtLink>
-            <span class="text-muted">{{ m.kind === 'matter' ? 'Matter title' : 'Contact' }}</span>
+            <span class="text-muted">{{ m.kind === 'matter' ? 'Matter title' : m.kind === 'intake' ? 'Named on an intake' : 'Contact' }}</span>
           </div>
           <ul v-if="m.involvements.length" class="mt-1 ml-6 space-y-0.5 text-muted">
             <li v-for="i in m.involvements" :key="i.matterId + i.role">
@@ -35,7 +39,12 @@ defineProps<{ results: { term: string, matches: Match[] }[] }>()
               <NuxtLink :to="`/matters/${i.matterId}`" target="_blank" class="hover:underline">{{ matterLabel(i) }}</NuxtLink>
             </li>
           </ul>
-          <p v-else-if="m.kind === 'contact'" class="mt-1 ml-6 text-muted">
+          <ul v-if="m.intakes?.length" class="mt-1 ml-6 space-y-0.5 text-muted">
+            <li v-for="i in m.intakes" :key="i.intakeId + i.role">
+              <NuxtLink :to="`/intake/${i.intakeId}`" target="_blank" class="hover:underline">{{ intakeLine(i) }}</NuxtLink>
+            </li>
+          </ul>
+          <p v-if="m.kind === 'contact' && !m.involvements.length && !m.intakes?.length" class="mt-1 ml-6 text-muted">
             In your contacts, not tied to any matter.
           </p>
         </li>
