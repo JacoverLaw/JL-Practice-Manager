@@ -49,7 +49,7 @@ export function googleSettings() {
 }
 
 /** JLPM_GOOGLE_URL points every Google address at a stand-in, for tests. Never set on the Mini. */
-function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive') {
+function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive' | 'forms') {
   const fake = process.env.JLPM_GOOGLE_URL
   if (fake) return fake
   return {
@@ -57,7 +57,8 @@ function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive') {
     token: 'https://oauth2.googleapis.com',
     gmail: 'https://gmail.googleapis.com',
     calendar: 'https://www.googleapis.com',
-    drive: 'https://www.googleapis.com'
+    drive: 'https://www.googleapis.com',
+    forms: 'https://forms.googleapis.com'
   }[kind]
 }
 
@@ -137,7 +138,8 @@ export type GoogleApi = <T = any>(path: string, query?: Record<string, string | 
 
 /**
  * The real API as the connected account, refreshing the access token when it
- * has run out. `path` starts with /gmail/, /calendar/ or /drive/.
+ * has run out. `path` starts with /gmail/, /calendar/, /drive/ or /forms/
+ * (Google Forms, read with the Drive permission).
  */
 export function googleApi(db: Db): GoogleApi {
   let secrets: GoogleSecrets | null = null
@@ -150,7 +152,9 @@ export function googleApi(db: Db): GoogleApi {
       await saveGoogle(db, secrets)
     }
     const drive = path.startsWith('/drive/')
-    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : drive ? 'drive' : 'calendar')}${path}`)
+    const forms = path.startsWith('/forms/')
+    if (forms) path = path.slice('/forms'.length)
+    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : drive ? 'drive' : forms ? 'forms' : 'calendar')}${path}`)
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined) continue
       for (const one of Array.isArray(v) ? v : [v]) url.searchParams.append(k, String(one))
@@ -168,6 +172,8 @@ export function googleApi(db: Db): GoogleApi {
         continue
       }
       if (res.status === 401) throw fail(409, 'Google no longer accepts this connection. Connect again in Settings, Integrations.')
+      if (res.status === 403 && forms) throw fail(409, 'Google refused access to the form. Check that the Google Forms API is turned on for the Google Cloud project, that Drive was ticked when Google was connected, and that the connected account can open the form.')
+      if (res.status === 404 && forms) throw fail(404, 'Google cannot find that form, or the connected account cannot open it.')
       if (res.status === 403 && drive) throw fail(409, 'Google refused access to Drive. Check that the Google Drive API is turned on for the Google Cloud project, then connect again.')
       if (res.status === 403) throw fail(409, 'Google refused access. Check that the Gmail API and Google Calendar API are turned on for the Google Cloud project, then connect again.')
       if (res.status === 404 && drive) throw fail(404, 'Drive says that folder is not there any more, or the connected account cannot see it.')

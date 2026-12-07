@@ -27,6 +27,21 @@ const { data, status, refresh } = await useFetch<{ rows: Row[] }>('/api/intakes'
 const { data: closedData } = await useFetch<{ rows: Row[] }>('/api/intakes', { query: { closed: 'true' } })
 
 const adding = ref(route.query.new === '1')
+const fromResponse = ref<string | null>(null)
+
+// The intake form, read once when the page opens.
+const { data: formState, refresh: refreshForm } = useLazyFetch('/api/intake-sources/form', { server: false })
+const formOpen = ref(false)
+const newResponses = computed(() => formState.value?.responses.length ?? 0)
+function useResponse(id: string) {
+  fromResponse.value = id
+  formOpen.value = false
+  adding.value = true
+}
+function newProspect() {
+  fromResponse.value = null
+  adding.value = true
+}
 watch(() => route.query.new, (v) => { if (v === '1') adding.value = true })
 const columns = computed(() => INTAKE_OPEN_STAGES.map(stage => ({
   stage,
@@ -66,7 +81,14 @@ async function onSaved(i: { id: string }) {
     <template #header>
       <AppNavbar title="Intake">
         <template #right>
-          <UButton icon="i-lucide-plus" label="New prospect" @click="adding = true" />
+          <UButton
+            :color="newResponses ? 'primary' : 'neutral'"
+            :variant="newResponses ? 'soft' : 'outline'"
+            icon="i-lucide-clipboard-list"
+            :label="formState?.form ? (newResponses ? `${newResponses} new form ${newResponses === 1 ? 'response' : 'responses'}` : 'Intake form') : 'Connect intake form'"
+            @click="formOpen = true"
+          />
+          <UButton icon="i-lucide-plus" label="New prospect" @click="newProspect" />
         </template>
       </AppNavbar>
       <UDashboardToolbar>
@@ -137,7 +159,8 @@ async function onSaved(i: { id: string }) {
         </DataTable>
       </div>
 
-      <IntakeNewModal v-model:open="adding" @saved="onSaved" />
+      <IntakeNewModal v-model:open="adding" :form-response-id="fromResponse" @saved="onSaved" />
+      <IntakeFormPanel v-model:open="formOpen" :state="formState ?? null" @use="useResponse" @changed="refreshForm" />
     </template>
   </UDashboardPanel>
 </template>

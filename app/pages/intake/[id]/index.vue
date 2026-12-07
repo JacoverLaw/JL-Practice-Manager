@@ -66,6 +66,32 @@ const saveDetails = () => patch('details', {
   otherParties: details.otherParties.filter(p => p.name.trim()),
   personId: details.personId ?? null
 }, d.value.intake.conflictClearedAt ? 'Saved. Run the conflict check again if you changed names.' : 'Saved')
+// ── Consult from the Calendar, and the meeting notes ────────────────────
+interface CalendarHit { id: string, summary: string, start: string, end: string | null, attendees: string[], url: string | null }
+const calOpen = ref(false)
+const calBusy = ref(false)
+const calError = ref('')
+const events = ref<CalendarHit[]>([])
+async function findOnCalendar() {
+  calOpen.value = true
+  calBusy.value = true
+  calError.value = ''
+  try {
+    events.value = (await $fetch<{ events: CalendarHit[] }>(`/api/intakes/${intake.value.id}/calendar`)).events
+  }
+  catch (e: any) {
+    calError.value = errMsg(e, 'The Calendar could not be read')
+  }
+  finally {
+    calBusy.value = false
+  }
+}
+async function useEvent(e: CalendarHit) {
+  calOpen.value = false
+  await patch('consult', { consultAt: e.start, consultEventId: e.id }, 'Consult time taken from the Calendar')
+}
+const notesOpen = ref(false)
+
 const saveConsult = () => patch('consult', { consultAt: consult.at ? new Date(consult.at).toISOString() : null, consultNotes: consult.notes })
 const templates = computed(() => (options.value?.templates ?? []).map(t => ({ ...t, label: t.name, description: undefined })))
 watch(() => fee.templateId, (id) => {
@@ -277,14 +303,18 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
               </template>
               <form class="space-y-3" @submit.prevent="saveConsult">
                 <fieldset :disabled="!open" class="space-y-3">
-                  <UFormField label="When">
-                    <UInput v-model="consult.at" type="datetime-local" class="w-64" />
+                  <UFormField label="When" :hint="intake.consultEventId ? 'From your Calendar' : undefined">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <UInput v-model="consult.at" type="datetime-local" class="w-64" />
+                      <UButton v-if="open" color="neutral" variant="outline" icon="i-lucide-calendar-search" label="Find on Calendar" @click="findOnCalendar" />
+                    </div>
                   </UFormField>
                   <UFormField label="Notes from the consult and later meetings">
                     <UTextarea v-model="consult.notes" :rows="5" autoresize class="w-full" placeholder="What you learned, what you quoted, what to ask next" />
                   </UFormField>
                 </fieldset>
-                <div v-if="open" class="flex justify-end">
+                <div v-if="open" class="flex justify-end gap-2">
+                  <UButton color="neutral" variant="outline" icon="i-lucide-sparkles" label="Pull in meeting notes" @click="notesOpen = true" />
                   <UButton type="submit" label="Save consult" :loading="saving === 'consult'" />
                 </div>
               </form>
@@ -403,6 +433,31 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
           </div>
         </div>
       </div>
+
+      <UModal v-model:open="calOpen" title="Find the consult on your Calendar" description="Events from six weeks ago to three months ahead with this prospect as a guest or in the title.">
+        <template #body>
+          <div v-if="calBusy" class="py-8 text-center text-sm text-muted">
+            Looking at your Calendar…
+          </div>
+          <UAlert v-else-if="calError" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="calError" />
+          <div v-else class="divide-y divide-default rounded-lg border border-default">
+            <button v-for="e in events" :key="e.id" type="button" class="w-full text-left p-3 hover:bg-elevated/60" @click="useEvent(e)">
+              <div class="flex items-baseline justify-between gap-3">
+                <span class="text-sm font-medium truncate">{{ e.summary }}</span>
+                <span class="text-xs text-muted shrink-0">{{ when(e.start) }}</span>
+              </div>
+              <div v-if="e.attendees.length" class="text-xs text-muted truncate">
+                With {{ e.attendees.join(', ') }}
+              </div>
+            </button>
+            <p v-if="!events.length" class="p-4 text-sm text-muted">
+              Nothing found. Type the time in instead.
+            </p>
+          </div>
+        </template>
+      </UModal>
+
+      <IntakeNotesModal v-model:open="notesOpen" :intake="intake" @saved="refresh" />
 
       <UModal v-model:open="closing" title="Close this prospect" description="They stay in your contacts and in conflict checks. You can reopen them later.">
         <template #body>

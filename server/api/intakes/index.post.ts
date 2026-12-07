@@ -13,6 +13,11 @@ export default defineEventHandler(async (event) => {
   const input = await readValidatedBody(event, IntakeCreateInput.parse)
   const db = useDb()
 
+  if (input.formResponseId) {
+    const [used] = await db.select({ id: intakes.id }).from(intakes).where(eq(intakes.formResponseId, input.formResponseId)).limit(1)
+    if (used) throw createError({ statusCode: 409, statusMessage: 'That form response is already a prospect.' })
+  }
+
   return await db.transaction(async (tx) => {
     let contactId = input.contactId
     let personId: string | null = null
@@ -53,6 +58,12 @@ export default defineEventHandler(async (event) => {
       source: input.source,
       referredBy: input.referredBy,
       description: input.description,
+      marks: input.marks,
+      goodsServices: input.goodsServices,
+      deadline: input.deadline,
+      otherParties: input.otherParties.filter(p => p.name.trim()),
+      gmailMessageId: input.gmailMessageId,
+      formResponseId: input.formResponseId,
       createdBy: user.id
     }).returning()
     await audit(event, { action: 'intake.created', entity: 'intake', entityId: intake!.id, after: intake }, tx)

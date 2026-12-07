@@ -262,6 +262,12 @@ export const intakes = pgTable('intakes', {
   otherParties: jsonb('other_parties').$type<{ name: string, role: string }[]>().notNull().default([]),
   consultAt: timestamp('consult_at', { withTimezone: true }),
   consultNotes: text('consult_notes'),
+  /** Where the details came from: the Gmail message or the Google Form response read to start the prospect. */
+  gmailMessageId: text('gmail_message_id'),
+  formResponseId: text('form_response_id'),
+  /** The Calendar event of the consult, and the Notion AI meeting note last read from it. */
+  consultEventId: text('consult_event_id'),
+  meetingNoteId: text('meeting_note_id'),
   /** The fee quoted: a package, or the billing fields below. */
   templateId: uuid('template_id').references(() => matterTemplates.id, { onDelete: 'set null' }),
   billingMode: billingMode('billing_mode'),
@@ -282,7 +288,8 @@ export const intakes = pgTable('intakes', {
 }, t => [
   index('intakes_contact_idx').on(t.contactId),
   index('intakes_person_idx').on(t.personId),
-  index('intakes_stage_idx').on(t.stage)
+  index('intakes_stage_idx').on(t.stage),
+  uniqueIndex('intakes_form_response_idx').on(t.formResponseId)
 ])
 
 /**

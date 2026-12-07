@@ -78,7 +78,14 @@ export const IntakeCreateInput = z.object({
   title: IntakeFields.title,
   source: IntakeFields.source,
   referredBy: IntakeFields.referredBy,
-  description: IntakeFields.description
+  description: IntakeFields.description,
+  marks: IntakeFields.marks,
+  goodsServices: IntakeFields.goodsServices,
+  deadline: IntakeFields.deadline,
+  otherParties: IntakeFields.otherParties.default([]),
+  /** Where the details came from, when they were read from an email or the intake form. */
+  gmailMessageId: text(100),
+  formResponseId: text(200)
 }).superRefine((c, ctx) => {
   if (c.contactId) return
   if (c.type === 'person' && !c.firstName && !c.lastName) ctx.addIssue({ code: 'custom', path: ['lastName'], message: 'Enter their name' })
@@ -92,7 +99,10 @@ export const IntakeUpdateInput = z.object({
   stage: z.enum(INTAKE_OPEN_STAGES),
   personId: z.string().uuid().optional().nullable().transform(v => v || null),
   letterSent: z.boolean(),
-  letterSigned: z.boolean()
+  letterSigned: z.boolean(),
+  /** The Calendar event the consult was found on, and the meeting note read from it. */
+  consultEventId: text(1024),
+  meetingNoteId: text(100)
 }).partial()
 export type IntakeUpdateInput = z.infer<typeof IntakeUpdateInput>
 
