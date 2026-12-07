@@ -49,7 +49,7 @@ export function googleSettings() {
 }
 
 /** JLPM_GOOGLE_URL points every Google address at a stand-in, for tests. Never set on the Mini. */
-function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive' | 'forms') {
+function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive' | 'forms' | 'docs') {
   const fake = process.env.JLPM_GOOGLE_URL
   if (fake) return fake
   return {
@@ -58,7 +58,8 @@ function base(kind: 'auth' | 'token' | 'gmail' | 'calendar' | 'drive' | 'forms')
     gmail: 'https://gmail.googleapis.com',
     calendar: 'https://www.googleapis.com',
     drive: 'https://www.googleapis.com',
-    forms: 'https://forms.googleapis.com'
+    forms: 'https://forms.googleapis.com',
+    docs: 'https://docs.googleapis.com'
   }[kind]
 }
 
@@ -134,7 +135,9 @@ export async function googleToken(secrets: GoogleSecrets, grant: { code: string,
 }
 
 /** Calls one Google read endpoint and returns its JSON. Tests pass a stand-in. */
-export type GoogleApi = <T = any>(path: string, query?: Record<string, string | number | boolean | string[] | undefined>) => Promise<T>
+export type GoogleApi = <T = any>(path: string, query?: Record<string, string | number | boolean | string[] | undefined>, init?: GoogleWrite) => Promise<T>
+/** A write (Drive copies and folders, Docs text replacement), or a read whose answer is plain text rather than JSON. */
+export interface GoogleWrite { method?: 'POST' | 'PATCH', body?: unknown, text?: boolean }
 
 /**
  * The real API as the connected account, refreshing the access token when it
@@ -143,7 +146,7 @@ export type GoogleApi = <T = any>(path: string, query?: Record<string, string | 
  */
 export function googleApi(db: Db): GoogleApi {
   let secrets: GoogleSecrets | null = null
-  return async (path, query = {}) => {
+  return async (path, query = {}, init = {}) => {
     if (!secrets) secrets = (await loadGoogle(db)).secrets
     if (!secrets?.accessToken) throw fail(409, 'Google is not connected. Connect it in Settings, Integrations, Gmail and Calendar.')
     if (secrets.expiresAt && Date.now() >= secrets.expiresAt) {
@@ -153,8 +156,10 @@ export function googleApi(db: Db): GoogleApi {
     }
     const drive = path.startsWith('/drive/')
     const forms = path.startsWith('/forms/')
+    const docs = path.startsWith('/docs/')
     if (forms) path = path.slice('/forms'.length)
-    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : drive ? 'drive' : forms ? 'forms' : 'calendar')}${path}`)
+    if (docs) path = path.slice('/docs'.length)
+    const url = new URL(`${base(path.startsWith('/gmail/') ? 'gmail' : drive ? 'drive' : forms ? 'forms' : docs ? 'docs' : 'calendar')}${path}`)
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined) continue
       for (const one of Array.isArray(v) ? v : [v]) url.searchParams.append(k, String(one))
@@ -162,23 +167,32 @@ export function googleApi(db: Db): GoogleApi {
     for (let attempt = 0; ; attempt++) {
       let res: Response
       try {
-        res = await fetch(url, { headers: { authorization: `Bearer ${secrets.accessToken}` }, signal: AbortSignal.timeout(30_000) })
+        res = await fetch(url, {
+          method: init.method ?? 'GET',
+          headers: { authorization: `Bearer ${secrets.accessToken}`, ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+          body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+          signal: AbortSignal.timeout(30_000)
+        })
       }
       catch {
         throw fail(502, 'Google could not be reached. Check the internet connection and try again.')
       }
-      if ((res.status === 429 || res.status === 503) && attempt < 3) {
+      if ((res.status === 429 || (res.status === 503 && !init.method)) && attempt < 3) {
         await new Promise(r => setTimeout(r, (attempt + 1) * 2000))
         continue
       }
       if (res.status === 401) throw fail(409, 'Google no longer accepts this connection. Connect again in Settings, Integrations.')
+      if (res.status === 403 && docs) throw fail(409, 'Google refused access to the document. Check that the Google Docs API is turned on for the Google Cloud project and that Drive was ticked when Google was connected.')
       if (res.status === 403 && forms) throw fail(409, 'Google refused access to the form. Check that the Google Forms API is turned on for the Google Cloud project, that Drive was ticked when Google was connected, and that the connected account can open the form.')
       if (res.status === 404 && forms) throw fail(404, 'Google cannot find that form, or the connected account cannot open it.')
       if (res.status === 403 && drive) throw fail(409, 'Google refused access to Drive. Check that the Google Drive API is turned on for the Google Cloud project, then connect again.')
       if (res.status === 403) throw fail(409, 'Google refused access. Check that the Gmail API and Google Calendar API are turned on for the Google Cloud project, then connect again.')
       if (res.status === 404 && drive) throw fail(404, 'Drive says that folder is not there any more, or the connected account cannot see it.')
-      if (!res.ok) throw fail(502, `Google returned an error (status ${res.status})`)
-      return await res.json()
+      if (!res.ok) {
+        const why = await res.json().then((j: any) => j?.error?.message as string | undefined).catch(() => undefined)
+        throw fail(502, `Google returned an error (status ${res.status})${why ? `: ${String(why).slice(0, 200)}` : ''}`)
+      }
+      return init.text ? await res.text() : await res.json()
     }
   }
 }

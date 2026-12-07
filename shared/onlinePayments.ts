@@ -6,6 +6,8 @@ export const ConfidoSettings = z.object({
   environment: z.enum(['sandbox', 'production']).default('sandbox'),
   /** The Confido bank account (operating) that invoice payments are paid into. */
   operatingBankAccountId: z.string().trim().max(100).nullable().default(null),
+  /** The Confido trust (IOLTA) account that retainers from new clients are paid into. */
+  trustBankAccountId: z.string().trim().max(100).nullable().default(null),
   allowCard: z.boolean().default(true),
   allowAch: z.boolean().default(true),
   /** Adds Confido's card fee to what the client pays, where state rules allow. */

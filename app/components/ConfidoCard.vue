@@ -7,6 +7,7 @@ interface BankAccount { id: string, nickname: string, category: string, lastFour
 const form = reactive({
   environment: 'sandbox' as 'sandbox' | 'production',
   operatingBankAccountId: null as string | null,
+  trustBankAccountId: null as string | null,
   allowCard: true,
   allowAch: true,
   passCardFee: false,
@@ -39,6 +40,11 @@ const accountItems = computed(() => accounts.value.map(a => ({
   label: `${a.nickname}${a.lastFour ? ` ··${a.lastFour}` : ''} (${a.category})`,
   value: a.id,
   disabled: a.category.toLowerCase().includes('trust')
+})))
+
+const trustItems = computed(() => accounts.value.filter(a => a.category.toLowerCase().includes('trust')).map(a => ({
+  label: `${a.nickname}${a.lastFour ? ` ··${a.lastFour}` : ''} (${a.category})`,
+  value: a.id
 })))
 
 async function save() {
@@ -150,6 +156,10 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
         <p v-if="accountsError" class="text-sm text-error mt-1">
           {{ accountsError }}
         </p>
+      </UFormField>
+
+      <UFormField v-if="data!.connected" label="Retainers from new clients go into" help="Client money, so only trust accounts can be chosen. Used for the retainer link on a prospect.">
+        <USelect :model-value="form.trustBankAccountId ?? undefined" :items="trustItems" placeholder="Choose the trust account" class="w-full" @update:model-value="v => form.trustBankAccountId = (v as string) ?? null" />
       </UFormField>
 
       <div class="space-y-2">

@@ -268,6 +268,20 @@ export const intakes = pgTable('intakes', {
   /** The Calendar event of the consult, and the Notion AI meeting note last read from it. */
   consultEventId: text('consult_event_id'),
   meetingNoteId: text('meeting_note_id'),
+  /** The prospect's folder under Prospects in Drive, the engagement letter made there, and the signed copy found there. */
+  driveFolderId: text('drive_folder_id'),
+  letterDocId: text('letter_doc_id'),
+  letterDocName: text('letter_doc_name'),
+  letterMadeAt: timestamp('letter_made_at', { withTimezone: true }),
+  signedFileId: text('signed_file_id'),
+  signedFileName: text('signed_file_name'),
+  /** A retainer paid into trust through a Confido link, recorded in trust when the matter is opened. */
+  retainerCents: integer('retainer_cents'),
+  retainerLinkId: text('retainer_link_id'),
+  retainerLinkUrl: text('retainer_link_url'),
+  retainerPaidCents: integer('retainer_paid_cents').notNull().default(0),
+  retainerPaidOn: date('retainer_paid_on'),
+  retainerTrustId: uuid('retainer_trust_id'),
   /** The fee quoted: a package, or the billing fields below. */
   templateId: uuid('template_id').references(() => matterTemplates.id, { onDelete: 'set null' }),
   billingMode: billingMode('billing_mode'),

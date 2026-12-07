@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 import { INTAKE_PARTY_ROLES, INTAKE_SOURCES } from '#shared/intake'
 import { IntakeExtract, IntakeSuggestions, SUGGEST_FIELDS, htmlToText, trimQuoted } from '#shared/intakeSources'
+import { LETTER_FIELDS, TemplateMarks } from '#shared/intakeLetters'
 import type { GoogleApi } from './google'
 import type { NotionApi } from './notion'
 import { ledgerFail as fail } from './ledger'
@@ -23,6 +24,8 @@ export type ExtractKind = 'email' | 'form' | 'text'
 export interface IntakeReader {
   extract: (kind: ExtractKind, text: string) => Promise<IntakeExtract>
   suggest: (current: Record<string, unknown>, notes: string) => Promise<IntakeSuggestions>
+  /** Marks the client-specific text in a past engagement letter, to turn it into a template. */
+  templatize: (letter: string) => Promise<TemplateMarks>
 }
 
 const schemaOf = (s: z.ZodType) => {
@@ -66,6 +69,18 @@ ${JSON.stringify(current, null, 2)}
 Do not guess. If the notes say nothing new, return empty lists.`
 }
 
+const TEMPLATE_PROMPT = `Above is an engagement letter Jacover Law sent to one client. It will become a template for future clients. List every piece of text that is specific to this client, so it can be replaced by a field.
+
+Fields (name: what it holds):
+${Object.entries(LETTER_FIELDS).map(([k, v]) => `- ${k}: ${v}`).join('\n')}
+
+- replacements: one item per piece of text. find is the exact text as it appears in the letter, copied character for character (same quotes, spacing and capitals), and never running across a line break. field is the field that replaces it. Every place a name or detail appears must be covered, so list each different wording once (for example the full company name, "Ms. Wormley", and "Kimberley" are three items).
+- The client's address usually spans two or three lines: give the first line with field Address, and each further line with field null so it is deleted.
+- Use Scope for the phrase describing the work, starting after "in connection with" and ending before the period.
+- For the hourly rate, find only the amount such as "$400", with field Hourly rate.
+- Leave the firm's own details (Aric Jacover, Jacover Law, its address, phone and email) untouched.
+- Where a different client's name was left in by mistake (a name that is not this client's), still replace it with the field it stands for.`
+
 /** The real reader: Claude, through the Anthropic API, with the firm's key (the same one that scans receipts). */
 export function claudeIntakeReader(apiKey: string): IntakeReader {
   // JLPM_ANTHROPIC_URL points at a stand-in when trying the app out; never set on the Mini.
@@ -100,7 +115,8 @@ export function claudeIntakeReader(apiKey: string): IntakeReader {
   }
   return {
     extract: (kind, text) => ask(IntakeExtract, text, extractPrompt(kind)),
-    suggest: (current, notes) => ask(IntakeSuggestions, notes, suggestPrompt(current))
+    suggest: (current, notes) => ask(IntakeSuggestions, notes, suggestPrompt(current)),
+    templatize: letter => ask(TemplateMarks, letter, TEMPLATE_PROMPT)
   }
 }
 
