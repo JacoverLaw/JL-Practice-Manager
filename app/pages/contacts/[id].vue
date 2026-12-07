@@ -2,6 +2,7 @@
 import { driveFolderUrl } from '#shared/drive'
 import { matterLabel } from '#shared/practice'
 import { canAccess } from '#shared/roles'
+import { CLIENT_STATUSES, INTAKE_STAGES } from '#shared/intake'
 definePageMeta({ area: 'practice' })
 
 const route = useRoute()
@@ -45,6 +46,7 @@ async function setArchived(archived: boolean) {
           <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/contacts" aria-label="Back to contacts" />
         </template>
         <template #trailing>
+          <UBadge v-if="data!.clientStatus" :color="CLIENT_STATUSES[data!.clientStatus].color" variant="subtle" :label="CLIENT_STATUSES[data!.clientStatus].label" />
           <UBadge v-if="contact.archived" color="neutral" variant="subtle" label="Archived" />
         </template>
         <template #right>
@@ -123,6 +125,23 @@ async function setArchived(archived: boolean) {
           <InvoiceRecipients v-if="canBilling && isClient" :client-id="contact.id" />
 
           <VendorBills v-if="canBills" :vendor-id="contact.id" :is-vendor="contact.isVendor" />
+
+          <UCard v-if="data!.intakes.length" :ui="{ body: 'p-0 sm:p-0' }">
+            <template #header>
+              <h2 class="font-semibold">
+                Intake
+              </h2>
+            </template>
+            <ul class="divide-y divide-default">
+              <li v-for="i in data!.intakes" :key="i.id">
+                <NuxtLink :to="`/intake/${i.id}`" class="flex items-center gap-3 px-4 py-3 hover:bg-elevated/50">
+                  <span class="flex-1 truncate font-medium text-highlighted">{{ i.title }}</span>
+                  <span v-if="i.closedReason" class="text-sm text-muted truncate max-w-48">{{ i.closedReason }}</span>
+                  <UBadge :color="i.stage === 'converted' ? 'success' : 'neutral'" variant="subtle" :label="INTAKE_STAGES[i.stage].label" />
+                </NuxtLink>
+              </li>
+            </ul>
+          </UCard>
 
           <UCard :ui="{ body: 'p-0 sm:p-0' }">
             <template #header>

@@ -1,6 +1,6 @@
 import { sql, eq, inArray } from 'drizzle-orm'
 import { matterLabel } from '#shared/practice'
-import { contacts, matters, matterContacts, matterCounters } from '../db/schema'
+import { contacts, matters, matterContacts, matterCounters, matterTags } from '../db/schema'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -30,12 +30,24 @@ export interface ConflictInvolvement {
   clientName: string
   role: string
 }
+/** A prospective client's intake that a name turns up in. */
+export interface ConflictIntake {
+  intakeId: string
+  title: string
+  clientName: string
+  /** How the name figures in it, such as "Prospective client" or "Opposing party". */
+  role: string
+  /** Where the intake stands: open, not hired, declined, converted. */
+  stage: string
+}
 export interface ConflictMatch {
-  kind: 'contact' | 'matter'
+  /** `intake`: a name typed on a prospect's intake that is not a contact. */
+  kind: 'contact' | 'matter' | 'intake'
   id: string
   name: string
   score: number
   involvements: ConflictInvolvement[]
+  intakes?: ConflictIntake[]
 }
 export interface ConflictResult {
   term: string
@@ -51,7 +63,8 @@ export interface ConflictResult {
  * are already tied to another matter, which is exactly what a conflict check
  * has to show (a new client who is the opposing party somewhere else).
  */
-export async function searchConflicts(db: Db | Tx, terms: string[], selfContactIds: string[] = []): Promise<ConflictResult[]> {
+export async function searchConflicts(db: Db | Tx, terms: string[], selfContactIds: string[] = [], opts: { selfIntakeId?: string } = {}): Promise<ConflictResult[]> {
+  const selfIntake = opts.selfIntakeId ?? null
   const out: ConflictResult[] = []
   for (const raw of terms) {
     const term = raw.trim()
@@ -94,12 +107,45 @@ export async function searchConflicts(db: Db | Tx, terms: string[], selfContactI
       }
     }
 
-    const found = candidates.filter(r => !selfContactIds.includes(r.id) || involvement.has(r.id))
+    // Prospects, hired or not, are owed confidentiality (Rule 1.18), so their intakes count too.
+    const intakeInvolvement = new Map<string, ConflictIntake[]>()
+    if (ids.length) {
+      const idList = sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)
+      const rows = await db.execute<{ contact_id: string, person_id: string | null, id: string, title: string, client: string, stage: string }>(sql`
+        select i.contact_id, i.person_id, i.id, i.title, c.display_name as client, i.stage::text as stage
+        from intakes i join contacts c on c.id = i.contact_id
+        where (i.contact_id in (${idList}) or i.person_id in (${idList}))
+          and (${selfIntake}::uuid is null or i.id <> ${selfIntake}::uuid)
+          and i.stage <> 'converted'`)
+      for (const r of rows) {
+        for (const [cid, role] of [[r.contact_id, 'Prospective client'], [r.person_id, 'Contact for prospective client']] as const) {
+          if (!cid || !ids.includes(cid)) continue
+          const list = intakeInvolvement.get(cid) ?? []
+          list.push({ intakeId: r.id, title: r.title, clientName: r.client, role, stage: r.stage })
+          intakeInvolvement.set(cid, list)
+        }
+      }
+    }
+
+    // Names typed on an intake, such as the owner of a conflicting mark, are not contacts yet.
+    const partyRows = await db.execute<{ id: string, title: string, client: string, stage: string, name: string, role: string, score: number }>(sql`
+      select i.id, i.title, c.display_name as client, i.stage::text as stage, p->>'name' as name, p->>'role' as role,
+             greatest(similarity(p->>'name', ${term}), word_similarity(${term}, p->>'name')) as score
+      from intakes i join contacts c on c.id = i.contact_id, jsonb_array_elements(i.other_parties) p
+      where ((p->>'name') ilike ${like}
+             or similarity(p->>'name', ${term}) > 0.35
+             or word_similarity(${term}, p->>'name') > 0.6)
+        and (${selfIntake}::uuid is null or i.id <> ${selfIntake}::uuid)
+      order by score desc
+      limit 25`)
+
+    const found = candidates.filter(r => !selfContactIds.includes(r.id) || involvement.has(r.id) || intakeInvolvement.has(r.id))
 
     out.push({
       term,
       matches: [
-        ...found.map(r => ({ kind: 'contact' as const, id: r.id, name: r.name, score: Number(r.score), involvements: involvement.get(r.id) ?? [] })),
+        ...found.map(r => ({ kind: 'contact' as const, id: r.id, name: r.name, score: Number(r.score), involvements: involvement.get(r.id) ?? [], intakes: intakeInvolvement.get(r.id) ?? [] })),
+        ...[...partyRows].map(r => ({ kind: 'intake' as const, id: r.id, name: r.name, score: Number(r.score), involvements: [], intakes: [{ intakeId: r.id, title: r.title, clientName: r.client, role: r.role, stage: r.stage }] })),
         ...[...matterRows].map(r => ({ kind: 'matter' as const, id: r.id, name: matterLabel({ title: r.title, clientName: r.client }), score: Number(r.score), involvements: [] }))
       ]
     })
@@ -128,4 +174,48 @@ export function templateValues<T extends { billingMode: string, hourlyRateCents:
     hourlyRateCents: input.billingMode === 'flat_fee' ? null : input.hourlyRateCents,
     flatFeeCents: input.billingMode === 'hourly' ? null : input.flatFeeCents
   }
+}
+
+export interface NewMatter {
+  title: string
+  clientId: string
+  statusId: string
+  practiceArea: string | null
+  description: string | null
+  clientReference: string | null
+  billingMode: 'hourly' | 'flat_fee' | 'mixed'
+  hourlyRateCents: number | null
+  flatFeeCents: number | null
+  responsibleUserId: string
+  templateId: string | null
+  openedOn: string
+  parties: { contactId: string, role: string }[]
+  tagIds: string[]
+}
+
+/** Numbers and writes a matter with its parties and tags, inside the caller's transaction. */
+export async function insertMatter(tx: Tx, m: NewMatter) {
+  const number = await nextMatterNumber(tx)
+  const [matter] = await tx.insert(matters).values({
+    number,
+    title: m.title,
+    clientId: m.clientId,
+    statusId: m.statusId,
+    practiceArea: m.practiceArea,
+    description: m.description,
+    clientReference: m.clientReference,
+    billingMode: m.billingMode,
+    hourlyRateCents: m.billingMode === 'flat_fee' ? null : m.hourlyRateCents,
+    flatFeeCents: m.billingMode === 'hourly' ? null : m.flatFeeCents,
+    responsibleUserId: m.responsibleUserId,
+    templateId: m.templateId,
+    openedOn: m.openedOn
+  }).returning()
+  if (m.parties.length) {
+    await tx.insert(matterContacts).values(m.parties.map(p => ({ matterId: matter!.id, ...p }))).onConflictDoNothing()
+  }
+  if (m.tagIds.length) {
+    await tx.insert(matterTags).values(m.tagIds.map(tagId => ({ matterId: matter!.id, tagId }))).onConflictDoNothing()
+  }
+  return matter!
 }

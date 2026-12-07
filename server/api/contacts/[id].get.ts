@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { asc, desc, eq, sql } from 'drizzle-orm'
-import { contacts, matters, matterContacts, matterStatuses } from '../../db/schema'
+import { asc, desc, eq, or, sql } from 'drizzle-orm'
+import type { ClientStatus } from '#shared/intake'
+import { contacts, intakes, matters, matterContacts, matterStatuses } from '../../db/schema'
 
 const Params = z.object({ id: z.string().uuid() })
 
@@ -30,8 +31,14 @@ export default defineEventHandler(async (event) => {
     .innerJoin(matterStatuses, eq(matterStatuses.id, matters.statusId))
     .where(eq(matterContacts.contactId, id)).orderBy(desc(matters.openedOn))
 
+  const [statusRow] = await db.execute<{ status: ClientStatus | null }>(sql`select ${clientStatusSql(sql`${id}::uuid`)} as status`)
+  const intakeRows = await db.select({ id: intakes.id, title: intakes.title, stage: intakes.stage, createdAt: intakes.createdAt, closedAt: intakes.closedAt, closedReason: intakes.closedReason })
+    .from(intakes).where(or(eq(intakes.contactId, id), eq(intakes.personId, id))).orderBy(desc(intakes.createdAt))
+
   return {
     contact,
+    clientStatus: statusRow?.status ?? null,
+    intakes: intakeRows,
     company: company ?? null,
     people,
     matters: [...asClient.map(m => ({ ...m, role: 'Client' })), ...asParty]

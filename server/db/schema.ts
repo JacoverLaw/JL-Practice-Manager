@@ -218,6 +218,8 @@ export const matterNotes = pgTable('matter_notes', {
 export const conflictChecks = pgTable('conflict_checks', {
   id: uuid('id').primaryKey().defaultRandom(),
   matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'cascade' }),
+  /** Set when the search was run for a prospective client, before any matter existed. */
+  intakeId: uuid('intake_id').references((): AnyPgColumn => intakes.id, { onDelete: 'cascade' }),
   terms: jsonb('terms').$type<string[]>().notNull(),
   /** Snapshot of what the search returned at the time. */
   results: jsonb('results').notNull(),
@@ -226,6 +228,62 @@ export const conflictChecks = pgTable('conflict_checks', {
   performedBy: uuid('performed_by').references(() => users.id),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow()
 })
+
+// ── Intake: prospective clients ────────────────────────────────────────────
+
+/**
+ * Where a prospective client stands. The first four are open and shown as
+ * columns on the Intake board; the last three close the intake.
+ */
+export const intakeStage = pgEnum('intake_stage', ['inquiry', 'consult', 'engagement', 'ready', 'converted', 'not_hired', 'declined'])
+
+/**
+ * Someone who may hire the firm, from first contact until they become a client
+ * or do not. The would-be client is an ordinary contact from the start, so a
+ * prospect who never hires the firm still turns up in conflict checks.
+ */
+export const intakes = pgTable('intakes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** The would-be client: a person, or a company. */
+  contactId: uuid('contact_id').notNull().references(() => contacts.id),
+  /** For a company: the person dealing with the firm, who signs the engagement letter. */
+  personId: uuid('person_id').references(() => contacts.id, { onDelete: 'set null' }),
+  /** What they need, in a few words. Becomes the matter title. */
+  title: text('title').notNull(),
+  stage: intakeStage('stage').notNull().default('inquiry'),
+  /** How they found the firm: Referral, Website, Past client, Other. */
+  source: text('source'),
+  referredBy: text('referred_by'),
+  description: text('description'),
+  marks: text('marks'),
+  goodsServices: text('goods_services'),
+  deadline: text('deadline'),
+  /** Others involved, by name, such as the owner of a conflicting mark. Searched in conflict checks. */
+  otherParties: jsonb('other_parties').$type<{ name: string, role: string }[]>().notNull().default([]),
+  consultAt: timestamp('consult_at', { withTimezone: true }),
+  consultNotes: text('consult_notes'),
+  /** The fee quoted: a package, or the billing fields below. */
+  templateId: uuid('template_id').references(() => matterTemplates.id, { onDelete: 'set null' }),
+  billingMode: billingMode('billing_mode'),
+  hourlyRateCents: integer('hourly_rate_cents'),
+  flatFeeCents: integer('flat_fee_cents'),
+  /** Set when the latest conflict check was reviewed and cleared; emptied when names change. */
+  conflictClearedAt: timestamp('conflict_cleared_at', { withTimezone: true }),
+  conflictClearedBy: uuid('conflict_cleared_by').references(() => users.id),
+  letterSentAt: timestamp('letter_sent_at', { withTimezone: true }),
+  letterSignedAt: timestamp('letter_signed_at', { withTimezone: true }),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  closedReason: text('closed_reason'),
+  /** The matter opened when the prospect became a client. */
+  matterId: uuid('matter_id').references(() => matters.id, { onDelete: 'set null' }),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [
+  index('intakes_contact_idx').on(t.contactId),
+  index('intakes_person_idx').on(t.personId),
+  index('intakes_stage_idx').on(t.stage)
+])
 
 /**
  * Time worked on a matter. `minutes` is what will be billed, already rounded

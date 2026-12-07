@@ -47,7 +47,8 @@ const items = computed<DropdownMenuItem[][]>(() => ([
   ],
   [
     can('practice') && { label: 'Matter', icon: 'i-lucide-briefcase', to: '/matters/new' },
-    can('practice') && { label: 'Contact', icon: 'i-lucide-user-plus', onSelect: () => show('contact') }
+    can('practice') && { label: 'Contact', icon: 'i-lucide-user-plus', onSelect: () => show('contact') },
+    can('practice') && { label: 'Prospect', icon: 'i-lucide-inbox', to: '/intake?new=1' }
   ],
   [
     can('billing') && can('practice') && { label: 'Invoice', icon: 'i-lucide-file-text', onSelect: () => show('invoice') },

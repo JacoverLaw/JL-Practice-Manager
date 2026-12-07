@@ -26,6 +26,7 @@ export const WIPED: [label: string, table: PgTable][] = [
   ['Email log', s.emailLog],
   ['Timers', s.timers],
   ['Conflict checks', s.conflictChecks],
+  ['Prospects (intake)', s.intakes],
   ['Old matter notes', s.matterNotes],
   ['Matter tags', s.matterTags],
   ['Invoice recipients', s.invoiceRecipients],
@@ -69,7 +70,7 @@ export const KEPT: PgTable[] = [
 const GUARDED = ['journal_entries', 'journal_lines', 'trust_transactions', 'trust_reconciliations', 'trust_reconciliation_items']
 
 /** The lines shown on the screen, in the order people think of them. */
-const SHOWN = ['Contacts', 'Matters', 'Time entries', 'Expenses', 'Invoices', 'Payments', 'Trust entries', 'Vendor bills', 'Vendor bill payments', 'Payroll runs', 'Books entries', 'Bank lines', 'Bank reconciliations', 'Time capture drafts']
+const SHOWN = ['Contacts', 'Matters', 'Time entries', 'Expenses', 'Invoices', 'Payments', 'Trust entries', 'Vendor bills', 'Vendor bill payments', 'Payroll runs', 'Books entries', 'Bank lines', 'Bank reconciliations', 'Time capture drafts', 'Prospects (intake)']
 
 const count = async (db: Db | Tx, table: PgTable, where?: ReturnType<typeof sql>) => {
   const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(table).where(where)

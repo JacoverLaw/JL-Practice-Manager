@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { conflictChecks, matterContacts, matterStatuses, matterTags, matterTemplates, matters } from '../../db/schema'
+import { conflictChecks, matterStatuses, matterTemplates } from '../../db/schema'
 import { MatterCreateInput } from '#shared/practice'
 
 /**
@@ -25,9 +25,7 @@ export default defineEventHandler(async (event) => {
     // the moment the matter opened, not whatever the browser showed earlier.
     const results = await searchConflicts(tx, input.conflict.terms, [input.clientId, ...partyIds])
 
-    const number = await nextMatterNumber(tx)
-    const [matter] = await tx.insert(matters).values({
-      number,
+    const matter = await insertMatter(tx, {
       title: input.title,
       clientId: input.clientId,
       statusId: input.statusId,
@@ -35,19 +33,15 @@ export default defineEventHandler(async (event) => {
       description: input.description,
       clientReference: input.clientReference,
       billingMode: input.billingMode,
-      hourlyRateCents: input.billingMode === 'flat_fee' ? null : input.hourlyRateCents,
-      flatFeeCents: input.billingMode === 'hourly' ? null : input.flatFeeCents,
+      hourlyRateCents: input.hourlyRateCents,
+      flatFeeCents: input.flatFeeCents,
       responsibleUserId: user.id,
       templateId: input.templateId,
-      openedOn: input.openedOn
-    }).returning()
+      openedOn: input.openedOn,
+      parties: input.parties,
+      tagIds: input.tagIds
+    })
 
-    if (input.parties.length) {
-      await tx.insert(matterContacts).values(input.parties.map(p => ({ matterId: matter!.id, ...p }))).onConflictDoNothing()
-    }
-    if (input.tagIds.length) {
-      await tx.insert(matterTags).values(input.tagIds.map(tagId => ({ matterId: matter!.id, tagId }))).onConflictDoNothing()
-    }
     await tx.insert(conflictChecks).values({
       matterId: matter!.id,
       terms: input.conflict.terms,

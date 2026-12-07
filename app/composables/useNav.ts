@@ -20,6 +20,7 @@ const ALL: NavEntry[] = [
   { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: '/', area: 'practice' },
   { label: 'Matters', icon: 'i-lucide-briefcase', to: '/matters', area: 'practice' },
   { label: 'Contacts', icon: 'i-lucide-users', to: '/contacts', area: 'practice' },
+  { label: 'Intake', icon: 'i-lucide-inbox', to: '/intake', area: 'practice' },
   { label: 'Time and expenses', icon: 'i-lucide-clock', to: '/time', area: 'practice' },
   { label: 'Invoices and Billing', icon: 'i-lucide-file-text', to: '/billing', area: 'billing' },
   { label: 'Trust', icon: 'i-lucide-shield', to: '/trust', area: 'trust' },
