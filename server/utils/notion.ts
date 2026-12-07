@@ -21,7 +21,8 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 export const NOTION_VERSION = '2025-09-03'
 
 /** One call to Notion. Tests pass a stand-in. */
-export type NotionApi = <T = any>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => Promise<T>
+/** `version` overrides NOTION_VERSION for one call, for endpoints only a newer version has (AI meeting notes). */
+export type NotionApi = <T = any>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, version?: string) => Promise<T>
 
 // ── Settings and secret ────────────────────────────────────────────────────
 
@@ -60,13 +61,13 @@ const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 /** The real API, using the saved secret. JLPM_NOTION_URL points at a stand-in when trying the app out; never set on the Mini. */
 export function notionApi(token: string): NotionApi {
   const base = process.env.JLPM_NOTION_URL || 'https://api.notion.com'
-  return async (method, path, body) => {
+  return async (method, path, body, version) => {
     for (let attempt = 0; ; attempt++) {
       let res: Response
       try {
         res = await fetch(`${base}${path}`, {
           method,
-          headers: { 'authorization': `Bearer ${token}`, 'notion-version': NOTION_VERSION, ...(body ? { 'content-type': 'application/json' } : {}) },
+          headers: { 'authorization': `Bearer ${token}`, 'notion-version': version ?? NOTION_VERSION, ...(body ? { 'content-type': 'application/json' } : {}) },
           body: body ? JSON.stringify(body) : undefined,
           signal: AbortSignal.timeout(20_000)
         })
