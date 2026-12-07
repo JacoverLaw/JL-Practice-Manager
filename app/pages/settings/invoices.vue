@@ -5,6 +5,7 @@ import { InvoiceSettings, LOGO_MAX_BYTES, LOGO_TYPES } from '#shared/invoiceSett
 definePageMeta({ area: 'settings' })
 
 const toast = useToast()
+const MATTER_SHOWS = [{ label: 'number', value: 'number' }, { label: 'name', value: 'name' }]
 const { data, refresh } = await useFetch('/api/settings/invoice')
 
 /** A working copy; nothing changes for real invoices until Save. */
@@ -229,7 +230,17 @@ const SWATCHES = ['#1f2937', '#c2410c', '#1d4ed8', '#0f766e', '#7c2d12', '#00000
                 <USwitch v-model="form.layout.showHours" label="Hours" />
                 <USwitch v-model="form.layout.showRate" label="Hourly rate" />
                 <USwitch v-model="form.layout.showSectionTotals" label="Total under each section" />
-                <USwitch v-model="form.layout.showMatterNumber" label="Matter number" />
+                <div class="flex items-center gap-2">
+                  <USwitch v-model="form.layout.showMatterNumber" label="Matter line, showing the" />
+                  <USelect
+                    v-model="form.layout.matterShows"
+                    :items="MATTER_SHOWS"
+                    :disabled="!form.layout.showMatterNumber"
+                    size="xs"
+                    class="w-28"
+                    aria-label="What the matter line shows"
+                  />
+                </div>
                 <USwitch v-model="form.layout.showMatterTitle" label="&quot;Re:&quot; line with the matter title" />
                 <USwitch v-model="form.layout.showPaymentDetail" label="List each payment with its date" />
                 <USwitch v-model="form.layout.showPageNumbers" label="Page numbers" />
