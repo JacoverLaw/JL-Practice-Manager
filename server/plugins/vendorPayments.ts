@@ -1,4 +1,4 @@
-/** How often BILL is asked how vendor payments stand. Only runs a check when a payment is on its way. */
+/** How often BILL and Wise are asked how vendor payments stand. Only runs a check when a payment is on its way. */
 const EVERY_MS = 5 * 60_000
 
 export default defineNitroPlugin(() => {
@@ -6,7 +6,7 @@ export default defineNitroPlugin(() => {
   const tick = async () => {
     try {
       const r = await runVendorPaymentSync()
-      if (r.recorded.length) console.info(`[vendor payments] recorded ${r.recorded.length} payment(s) BILL sent`)
+      if (r.recorded.length) console.info(`[vendor payments] recorded ${r.recorded.length} vendor payment(s) sent`)
       for (const p of r.problems) console.warn(`[vendor payments] ${p}`)
     }
     catch (e) {

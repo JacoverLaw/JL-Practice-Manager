@@ -1,0 +1,363 @@
+/** Paying foreign vendors through Wise, against a stand-in Wise server. */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { createServer, type Server } from 'node:http'
+import { randomBytes } from 'node:crypto'
+import { eq, sql } from 'drizzle-orm'
+import { createDb } from '../server/utils/db'
+import { runMigrations } from '../server/utils/migrate'
+import { bankAccounts, bankRules, bills, contacts, expenses, ledgerAccounts, matterStatuses, matters, users, vendorPaymentOrders } from '../server/db/schema'
+import { accountTotals } from '../server/utils/accounting'
+import { loadBill, saveBill } from '../server/utils/bills'
+import { releaseFromBill, loadBillCom } from '../server/utils/billcom'
+import {
+  cancelWisePayment, ensureWiseBankAccount, findWiseRecipients, linkWiseRecipient, loadWise, saveWise, sendWisePayment,
+  syncWisePayments, wiseApi, wiseBalances, wisePaths, wiseProfiles, wiseQuote, wiseSession
+} from '../server/utils/wise'
+import { BillInput } from '../shared/bills'
+import { WiseSettings, feeDescription, rescaleLines, wiseTransferState } from '../shared/vendorPayments'
+
+describe('Wise helpers', () => {
+  it('reads Wise\'s transfer statuses', () => {
+    expect(wiseTransferState('incoming_payment_waiting')).toBe('waiting')
+    expect(wiseTransferState('processing')).toBe('out')
+    expect(wiseTransferState('funds_converted')).toBe('out')
+    expect(wiseTransferState('outgoing_payment_sent')).toBe('out')
+    expect(wiseTransferState('cancelled')).toBe('canceled')
+    expect(wiseTransferState('bounced_back')).toBe('failed')
+    expect(wiseTransferState('funds_refunded')).toBe('failed')
+  })
+  it('splits a new total across lines in proportion, cent for cent', () => {
+    expect(rescaleLines([30000, 10000], 41000)).toEqual([30750, 10250])
+    expect(rescaleLines([1, 1, 1], 100).reduce((n, a) => n + a, 0)).toBe(100)
+    expect(rescaleLines([12345], 12001)).toEqual([12001])
+  })
+  it('names the fee a client sees', () => {
+    expect(feeDescription('wise', 'Chang Tsi & Partners', 'HK-77')).toBe('Wise transfer fee, Chang Tsi & Partners invoice HK-77')
+  })
+})
+
+const url = process.env.TEST_DATABASE_URL
+const suite = url ? describe : describe.skip
+
+/** Just enough of Wise's API to quote, pay from a balance and report on a transfer. */
+function standIn(opts: { dated: boolean }) {
+  const prefix = opts.dated ? '/2026Q4' : ''
+  const state = {
+    balance: 5000, // USD
+    recipients: [
+      { id: 700, name: { fullName: 'Chang Tsi & Partners' }, currency: 'HKD', country: 'HK', longAccountSummary: 'HKD account ending in 4411', active: true },
+      { id: 701, name: { fullName: 'Müller Patentanwälte' }, currency: 'USD', country: 'DE', longAccountSummary: 'USD account ending in 0042', active: true },
+      { id: 702, name: { fullName: 'Old Vendor' }, currency: 'EUR', country: 'FR', active: false }
+    ],
+    quotes: new Map<string, any>(),
+    transfers: new Map<string, any>(),
+    funded: [] as any[],
+    rejectNextFunding: null as string | null,
+    tokens: [] as string[],
+    n: 0
+  }
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', c => raw += c)
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : null
+      const send = (status: number, data: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(data))
+      }
+      state.tokens.push(String(req.headers.authorization))
+      if (req.headers.authorization !== 'Bearer tok-good') return send(401, { error: 'invalid_token' })
+      const full = req.url ?? ''
+      if (prefix && !full.startsWith(`${prefix}/`)) return send(404, { errors: [{ code: 'NOT_FOUND', message: 'No such path' }] })
+      const path = full.slice(prefix.length)
+      const legacy = (v: string, p: string) => opts.dated ? p : `/${v}${p}`
+      if (path === legacy('v2', '/profiles')) return send(200, [{ id: 11, type: 'PERSONAL', fullName: 'Aric Jacover' }, { id: 22, type: 'BUSINESS', businessName: 'Jacover Law LLC' }])
+      if (path === legacy('v4', '/profiles/22/balances?types=STANDARD')) return send(200, [{ id: 9001, currency: 'EUR', amount: { value: 10, currency: 'EUR' } }, { id: 9002, currency: 'USD', amount: { value: state.balance, currency: 'USD' } }])
+      if (path.startsWith(legacy('v2', '/accounts?'))) {
+        const q = new URL(`http://x${path}`).searchParams
+        const seek = Number(q.get('seekPosition') ?? 0)
+        const page = state.recipients.slice(seek, seek + 2)
+        return send(200, { content: page, seekPositionForNext: seek + 2 < state.recipients.length ? seek + 2 : null })
+      }
+      const one = path.match(/^(?:\/v2)?\/accounts\/(\d+)$/)
+      if (one) {
+        const r = state.recipients.find(x => String(x.id) === one[1])
+        return r ? send(200, r) : send(404, { errors: [{ message: 'Recipient not found' }] })
+      }
+      const quoteNew = path === legacy('v3', '/profiles/22/quotes')
+      if (quoteNew && req.method === 'POST') {
+        const rate = body.targetCurrency === 'HKD' ? 7.8 : 1
+        const target = body.targetAmount
+        const source = Math.round(target / rate * 100) / 100
+        const fee = body.targetCurrency === 'HKD' ? 4.12 : 1.5
+        const q = {
+          id: `q-${++state.n}`, rate, targetAccount: body.targetAccount, status: 'PENDING', rateExpirationTime: '2099-01-01T00:00:00Z',
+          paymentOptions: [
+            { payIn: 'BANK_TRANSFER', payOut: 'BANK_TRANSFER', fee: { total: fee + 1 }, sourceAmount: source + fee + 1, targetAmount: target, disabled: false },
+            { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', fee: { total: fee }, price: { total: { value: { amount: fee } } }, sourceAmount: Math.round((source + fee) * 100) / 100, targetAmount: target, disabled: false }
+          ]
+        }
+        state.quotes.set(q.id, q)
+        return send(200, q)
+      }
+      const quoteGet = path.match(/^(?:\/v3)?\/profiles\/22\/quotes\/([^/]+)$/)
+      if (quoteGet) return state.quotes.has(quoteGet[1]!) ? send(200, state.quotes.get(quoteGet[1]!)) : send(404, { errors: [{ message: 'Quote not found' }] })
+      if (path === legacy('v1', '/transfers') && req.method === 'POST') {
+        const q = state.quotes.get(body.quoteUuid)
+        const t = { id: 50000 + ++state.n, status: 'incoming_payment_waiting', rate: q.rate, targetAccount: body.targetAccount, quoteUuid: body.quoteUuid, details: body.details, targetValue: q.paymentOptions[1].targetAmount, customerTransactionId: body.customerTransactionId }
+        state.transfers.set(String(t.id), t)
+        return send(200, t)
+      }
+      const fund = path.match(/^(?:\/v3)?\/profiles\/22\/transfers\/(\d+)\/payments$/)
+      if (fund) {
+        const t = state.transfers.get(fund[1]!)
+        state.funded.push({ transferId: fund[1], ...body })
+        if (state.rejectNextFunding) {
+          const code = state.rejectNextFunding
+          state.rejectNextFunding = null
+          return send(201, { type: 'BALANCE', status: 'REJECTED', errorCode: code })
+        }
+        t.status = 'processing'
+        return send(201, { type: 'BALANCE', status: 'COMPLETED', balanceTransactionId: 1 })
+      }
+      const cancel = path.match(/^(?:\/v1)?\/transfers\/(\d+)\/cancel$/)
+      if (cancel && req.method === 'PUT') {
+        const t = state.transfers.get(cancel[1]!)
+        t.status = 'cancelled'
+        return send(200, t)
+      }
+      const tget = path.match(/^(?:\/v1)?\/transfers\/(\d+)$/)
+      if (tget) return send(200, state.transfers.get(tget[1]!))
+      send(404, { errors: [{ code: 'NOT_FOUND', message: `No stand-in for ${req.method} ${path}` }] })
+    })
+  })
+  return { server, state }
+}
+
+suite('Wise payments', () => {
+  let db: ReturnType<typeof createDb>
+  let userId: string
+  let hk: string
+  let de: string
+  let matter: string
+  let server: Server
+  let wise: ReturnType<typeof standIn>['state']
+  let wiseBank: string
+  const acct: Record<string, string> = {}
+  const balance = async (code: string) => (await accountTotals(db)).find(a => a.code === code)!.balanceCents
+  const enter = (vendorId: string, lines: BillInput['lines'], number: string) =>
+    db.transaction(tx => saveBill(tx, null, BillInput.parse({ vendorId, billedOn: '2026-11-01', number, lines }), userId)).then(r => r.bill)
+
+  beforeAll(async () => {
+    process.env.NUXT_SECRETS_KEY ||= randomBytes(32).toString('base64')
+    db = createDb(url!)
+    await db.execute(sql`drop schema if exists public cascade`)
+    await db.execute(sql`drop schema if exists drizzle cascade`)
+    await db.execute(sql`create schema public`)
+    await runMigrations(url!)
+    const [user] = await db.insert(users).values({ email: 'o@example.com', name: 'Owner', role: 'owner', passwordHash: 'x' }).returning()
+    userId = user!.id
+    for (const a of await db.select().from(ledgerAccounts)) acct[a.code] = a.id
+    const people = await db.insert(contacts).values([
+      { type: 'company', displayName: 'Chang Tsi & Partners', companyName: 'Chang Tsi & Partners' },
+      { type: 'company', displayName: 'Müller Patentanwälte', companyName: 'Müller Patentanwälte' },
+      { type: 'company', displayName: 'Halcyon Robotics, Inc.', companyName: 'Halcyon Robotics, Inc.' }
+    ]).returning()
+    hk = people[0]!.id
+    de = people[1]!.id
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [m] = await db.insert(matters).values({ clientId: people[2]!.id, statusId: status!.id, openedOn: '2026-10-01', number: '0001', title: 'HK trademark', billingMode: 'hourly', hourlyRateCents: 40000 }).returning()
+    matter = m!.id
+
+    const s = standIn({ dated: true })
+    server = s.server
+    wise = s.state
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+    process.env.JLPM_WISE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  })
+  afterAll(async () => {
+    delete process.env.JLPM_WISE_URL
+    server?.close()
+    await db?.$client.end()
+  })
+
+  it('connecting finds the business profile and USD balance, and gives the balance its own account with a top-up rule', async () => {
+    await expect(wiseProfiles(wiseApi('tok-bad', 'production'))).rejects.toThrow(/did not accept the API token/)
+    const api = wiseApi('tok-good', 'production')
+    const { style, profiles } = await wiseProfiles(api)
+    expect(style).toBe('dated')
+    expect(profiles.find(p => p.type === 'BUSINESS')).toEqual({ id: '22', type: 'BUSINESS', name: 'Jacover Law LLC' })
+    const balances = await wiseBalances(api, wisePaths(style), '22')
+    expect(balances.find(b => b.currency === 'USD')).toEqual({ id: '9002', currency: 'USD', valueCents: 500000 })
+
+    wiseBank = await db.transaction(tx => ensureWiseBankAccount(tx))
+    // A second time finds the same account.
+    expect(await db.transaction(tx => ensureWiseBankAccount(tx))).toBe(wiseBank)
+    const [bank] = await db.select().from(bankAccounts).where(eq(bankAccounts.id, wiseBank))
+    expect(bank).toMatchObject({ name: 'Wise USD balance', kind: 'checking' })
+    const [ledger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.id, bank!.ledgerAccountId))
+    expect(ledger).toMatchObject({ code: '1010', type: 'asset' })
+    const rules = await db.select().from(bankRules).where(eq(bankRules.accountId, ledger!.id))
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).toMatchObject({ contains: 'WISE', direction: 'out' })
+
+    await saveWise(db, WiseSettings.parse({ environment: 'production', profileId: '22', balanceId: '9002', bankAccountId: wiseBank }), { token: 'tok-good', style }, 'Jacover Law LLC')
+    const c = await loadWise(db)
+    expect(c.secrets).toEqual({ token: 'tok-good', style: 'dated' })
+    expect(c.accountLabel).toBe('Jacover Law LLC')
+  })
+
+  it('finds recipients across pages, closest name first, leaving out inactive ones, and links a vendor', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const found = await findWiseRecipients(api, paths, '22', 'Chang Tsi')
+    expect(found.map(r => r.name)).toEqual(['Chang Tsi & Partners', 'Müller Patentanwälte'])
+    expect(found[0]).toMatchObject({ id: '700', currency: 'HKD', country: 'HK', summary: 'HKD account ending in 4411' })
+    await linkWiseRecipient(db, api, paths, hk, '700')
+    await linkWiseRecipient(db, api, paths, de, '701')
+    expect((await db.select().from(contacts).where(eq(contacts.id, hk)))[0]!.wiseRecipientId).toBe('700')
+  })
+
+  it('pays an HKD invoice: the bill is changed to the dollars it cost, and the fee goes on the matter as its own line', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    // Entered at an estimate of the dollars; the invoice is HK$7,800.
+    const b = await enter(hk, [{ accountId: acct['1300']!, description: 'HK filing by local counsel', amountCents: 99000, matterId: matter }], 'HK-77')
+    const recipient = (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!
+    const q = await wiseQuote(api, paths, '22', recipient, { targetAmount: 7800 })
+    expect(q).toMatchObject({ amountCents: 100000, feeCents: 412, totalCents: 100412, targetCurrency: 'HKD', targetAmount: 7800, rate: 7.8 })
+
+    await expect(sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: false }, userId)).rejects.toThrow(/more than the \$990.00 left/)
+    expect(wise.transfers.size).toBe(0)
+
+    const order = await sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: true }, userId)
+    expect(order).toMatchObject({ provider: 'wise', status: 'paid', amountCents: 100000, feeCents: 412, method: 'wise', targetCurrency: 'HKD', providerStatus: 'processing' })
+    expect(Number(order.targetAmount)).toBe(7800)
+    expect(Number(order.rate)).toBe(7.8)
+    expect(wise.funded).toEqual([{ transferId: order.externalId.replace('wise:', ''), type: 'BALANCE', balanceId: 9002 }])
+    const sent = [...wise.transfers.values()][0]
+    expect(sent.details.reference).toBe('Inv HK-77')
+
+    const after = await loadBill(db, b.id)
+    expect(after).toMatchObject({ status: 'paid', totalCents: 100000, paidCents: 100000 })
+    expect(after.payments[0]).toMatchObject({ method: 'wise', feeCents: 412, from: 'Wise USD balance' })
+    expect(after.payments[0]!.reference).toMatch(/^Wise \d+ \(7800.00 HKD\)$/)
+    // The matter's cost follows the bill to the actual dollars, with Wise's fee beside it.
+    const costs = await db.select().from(expenses).where(eq(expenses.matterId, matter))
+    expect(costs.map(x => [x.amountCents, x.description]).sort()).toEqual([
+      [100000, 'HK filing by local counsel'],
+      [412, 'Wise transfer fee, Chang Tsi & Partners invoice HK-77']
+    ])
+    expect(await balance('1010')).toBe(-100412)
+    expect(await balance('1300')).toBe(100412)
+    expect(await balance('1000')).toBe(0)
+  })
+
+  it('pays a USD vendor the exact amount, leaving the bill as it is', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const b = await enter(de, [{ accountId: acct['6100']!, description: 'Opinion', amountCents: 25000, matterId: null }], 'M-1')
+    const recipient = (await findWiseRecipients(api, paths, '22', 'Müller'))[0]!
+    const q = await wiseQuote(api, paths, '22', recipient, { amountCents: 25000 })
+    expect(q).toMatchObject({ amountCents: 25000, feeCents: 150, totalCents: 25150 })
+    const order = await sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: true }, userId)
+    expect(order.status).toBe('paid')
+    expect((await loadBill(db, b.id))).toMatchObject({ status: 'paid', totalCents: 25000 })
+    expect(await balance('6050')).toBe(150)
+  })
+
+  it('a rejected funding (not enough in the balance) cancels the transfer and posts nothing', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const b = await enter(de, [{ accountId: acct['6100']!, description: 'Second opinion', amountCents: 10000, matterId: null }], 'M-2')
+    const q = await wiseQuote(api, paths, '22', (await findWiseRecipients(api, paths, '22', 'Müller'))[0]!, { amountCents: 10000 })
+    wise.rejectNextFunding = 'balance.insufficient-funds'
+    await expect(sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: false }, userId)).rejects.toThrow(/not enough in the Wise USD balance/)
+    const [o] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.billId, b.id))
+    expect(o).toMatchObject({ status: 'canceled', providerStatus: 'cancelled' })
+    expect([...wise.transfers.values()].at(-1).status).toBe('cancelled')
+    expect((await loadBill(db, b.id))).toMatchObject({ status: 'open', paidCents: 0 })
+  })
+
+  it('a transfer whose funding answer was lost is recorded by the next check, and a later bounce is flagged', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const b = await enter(de, [{ accountId: acct['6100']!, description: 'Third opinion', amountCents: 7000, matterId: null }], 'M-3')
+    const q = await wiseQuote(api, paths, '22', (await findWiseRecipients(api, paths, '22', 'Müller'))[0]!, { amountCents: 7000 })
+    // Funding fails on the way back: the order waits, nothing posted.
+    const flaky: typeof api = async (method, path, body) => {
+      if (path.includes('/payments')) {
+        await api(method, path, body)
+        throw Object.assign(new Error('Wise could not be reached.'), { statusMessage: 'Wise could not be reached.' })
+      }
+      return api(method, path, body)
+    }
+    await expect(sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: false }, userId, { api: flaky, paths })).rejects.toThrow(/could not be reached/)
+    let [o] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.billId, b.id))
+    expect(o).toMatchObject({ status: 'scheduled' })
+    expect(o!.problem).toMatch(/next check/)
+    expect((await loadBill(db, b.id)).paidCents).toBe(0)
+    // A change to the bill waits for it.
+    await expect(releaseFromBill(db, await loadBillCom(db), b.id, 'edit')).rejects.toThrow(/Wise transfer for this bill has not finished/)
+
+    let r = await syncWisePayments(db, c)
+    expect(r.recorded).toEqual([o!.id])
+    expect((await loadBill(db, b.id))).toMatchObject({ status: 'paid', paidCents: 7000 })
+    ;[o] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.billId, b.id))
+    expect(o).toMatchObject({ status: 'paid', problem: null })
+    expect((await syncWisePayments(db, c)).recorded).toHaveLength(0)
+
+    // Sent to the vendor, it is still watched for a bounce.
+    for (const other of wise.transfers.values()) if (other.status === 'processing') other.status = 'outgoing_payment_sent'
+    const watched = (await syncWisePayments(db, c)).checked
+    expect(watched).toBeGreaterThan(0)
+    const t = wise.transfers.get(o!.externalId.replace('wise:', ''))
+    t.status = 'bounced_back'
+    r = await syncWisePayments(db, c)
+    expect(r.problems[0]).toMatch(/bounced back/)
+    expect((await loadBill(db, b.id)).status).toBe('paid')
+    // Once flagged it is no longer asked about.
+    expect((await syncWisePayments(db, c)).checked).toBe(watched - 1)
+  })
+
+  it('a transfer never paid for can be cancelled, and a stale or foreign quote is refused', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const b = await enter(de, [{ accountId: acct['6100']!, description: 'Fourth opinion', amountCents: 3000, matterId: null }], 'M-4')
+    await expect(sendWisePayment(db, c, b.id, { quoteId: 'q-nope', matchBill: false }, userId)).rejects.toThrow(/Quote not found/)
+    const hkQuote = await wiseQuote(api, paths, '22', (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!, { targetAmount: 100 })
+    await expect(sendWisePayment(db, c, b.id, { quoteId: hkQuote.id, matchBill: false }, userId)).rejects.toThrow(/different recipient/)
+
+    const q = await wiseQuote(api, paths, '22', (await findWiseRecipients(api, paths, '22', 'Müller'))[0]!, { amountCents: 3000 })
+    const lost: typeof api = async (method, path, body) => {
+      if (path.includes('/payments')) throw Object.assign(new Error('timeout'), { statusMessage: 'timeout' })
+      return api(method, path, body)
+    }
+    await expect(sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: false }, userId, { api: lost, paths })).rejects.toThrow(/timeout/)
+    const [o] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.billId, b.id))
+    expect((await cancelWisePayment(db, c, o!.id)).status).toBe('canceled')
+    expect(wise.transfers.get(o!.externalId.replace('wise:', '')).status).toBe('cancelled')
+    expect((await loadBill(db, b.id))).toMatchObject({ status: 'open', paidCents: 0 })
+    expect((await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.status).toBe('open')
+  })
+})
+
+suite('Wise on its older paths', () => {
+  let server: Server
+  beforeAll(async () => {
+    server = standIn({ dated: false }).server
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+    process.env.JLPM_WISE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  })
+  afterAll(() => {
+    delete process.env.JLPM_WISE_URL
+    server?.close()
+  })
+  it('falls back to /v1-/v4 paths when Wise does not know the dated ones', async () => {
+    const api = wiseApi('tok-good', 'production')
+    const { style, profiles } = await wiseProfiles(api)
+    expect(style).toBe('legacy')
+    expect(profiles).toHaveLength(2)
+    expect((await wiseBalances(api, wisePaths(style), '22')).map(b => b.currency)).toEqual(['EUR', 'USD'])
+  })
+})

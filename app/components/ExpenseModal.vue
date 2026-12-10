@@ -2,7 +2,7 @@
 import { formatCents, parseDollars } from '#shared/practice'
 import { EXPENSE_CATEGORIES } from '#shared/time'
 import { billState } from '#shared/bills'
-import { BILL_STATUS_WORDS, PAY_METHOD_LABELS, PAY_METHODS, feeFor, type PaymentFees, type PayMethod } from '#shared/vendorPayments'
+import { BILL_STATUS_WORDS, PAY_METHOD_LABELS, PAY_METHODS, WISE_STATUS_WORDS, feeFor, type PaymentFees, type PayMethod } from '#shared/vendorPayments'
 import type { ExpenseFileMeta, ExpenseScan } from '#shared/expenseFiles'
 import { COUNTRY_ITEMS, VendorAddress, guessAddress } from '#shared/vendorAddress'
 
@@ -53,7 +53,7 @@ interface Loaded {
   files: ExpenseFileMeta[]
   lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, billable: boolean, category: string | null }[]
   payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, paidPersonally: boolean, bankTransactionId: string | null, matched: boolean }[]
-  orders: { id: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null }[]
+  orders: { id: string, provider: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null, targetCurrency: string | null, targetAmount: string | null, rate: string | null }[]
 }
 /** One part of a split: a client cost on a matter, or a firm expense (optionally tied to a matter). */
 interface Line { client: boolean, matterId: string | undefined, accountId: string | undefined, amount: string, description: string, category: string | undefined }
@@ -238,13 +238,13 @@ async function sendToBill() {
 async function addToBillOnly() {
   if (await run(() => $fetch(`/api/bills/${bill.value!.id}/bill-send`, { method: 'POST' }), 'Bill added to BILL. Review and pay it there.')) bp.show = false
 }
-const cancelOrder = (id: string) => run(() => $fetch(`/api/vendor-payments/${id}/cancel`, { method: 'POST' }), 'Payment cancelled at BILL')
+const cancelOrder = (o: { id: string, provider: string }) => run(() => $fetch(`/api/vendor-payments/${o.id}/cancel`, { method: 'POST' }), o.provider === 'wise' ? 'Transfer cancelled at Wise' : 'Payment cancelled at BILL')
 const checking = ref(false)
 async function checkBill() {
   checking.value = true
   try {
     const r = await $fetch<{ recorded: string[], found?: string[], problems: string[] }>('/api/vendor-payments/sync', { method: 'POST' })
-    emit('done', r.recorded.length ? 'BILL has sent the payment; it is recorded on the bill' : r.found?.length ? 'Found a payment scheduled at BILL' : r.problems[0] ?? 'Checked with BILL')
+    emit('done', r.recorded.length ? 'The payment has gone out; it is recorded on the bill' : r.found?.length ? 'Found a payment scheduled at BILL' : r.problems[0] ?? `Checked with ${through.value || 'BILL'}`)
     await load()
   }
   catch (e) {
@@ -254,8 +254,92 @@ async function checkBill() {
     checking.value = false
   }
 }
-const orderWords = (o: { status: string, providerStatus: string | null }) =>
-  o.status === 'canceled' ? 'Cancelled' : o.status === 'failed' ? 'Failed' : BILL_STATUS_WORDS[o.providerStatus ?? ''] ?? (o.providerStatus ? o.providerStatus.toLowerCase().replace(/_/g, ' ') : 'Scheduled')
+const orderWords = (o: { provider: string, status: string, providerStatus: string | null }) =>
+  o.status === 'canceled' ? 'Cancelled' : o.status === 'failed' ? 'Failed' : (o.provider === 'wise' ? WISE_STATUS_WORDS : BILL_STATUS_WORDS)[o.providerStatus ?? ''] ?? (o.providerStatus ? o.providerStatus.toLowerCase().replace(/_/g, ' ') : 'Scheduled')
+/** Who the payments on this expense went through, for the heading over them. */
+const through = computed(() => {
+  const names = [...new Set((bill.value?.orders ?? []).map(o => o.provider === 'wise' ? 'Wise' : 'BILL'))]
+  if (bill.value?.billExternalId && !names.includes('BILL')) names.push('BILL')
+  return names.join(' and ')
+})
+
+// ── Paying through Wise ──────────────────────────────────────────────────
+interface WiseRecipient { id: string, name: string, currency: string, country: string | null, summary: string | null }
+interface WisePayInfo { connected: boolean, ready?: boolean, environment?: string, contact?: { id: string, name: string }, recipient?: WiseRecipient | null, balanceCents?: number | null }
+interface WiseQuote { id: string, amountCents: number, feeCents: number, totalCents: number, targetCurrency: string, targetAmount: number, rate: number, expiresAt: string | null }
+const wp = reactive({ show: false, loading: false, info: null as WisePayInfo | null, search: '', found: [] as WiseRecipient[], amount: '', quote: null as WiseQuote | null, quoting: false, matchBill: true })
+const wiseConnected = ref(false)
+const wiseForeign = computed(() => !!wp.info?.recipient && wp.info.recipient.currency !== 'USD')
+async function loadWisePay() {
+  if (!bill.value) return
+  wp.loading = true
+  try {
+    wp.info = await $fetch<WisePayInfo>(`/api/bills/${bill.value.id}/wise-pay`)
+    if (wp.info.recipient && !wiseForeign.value) wp.amount = (unsent.value / 100).toFixed(2)
+  }
+  catch (e) {
+    fail(e)
+  }
+  finally {
+    wp.loading = false
+  }
+}
+async function startWisePay() {
+  if (!bill.value) return
+  Object.assign(wp, { show: true, search: bill.value.vendor, found: [], amount: '', quote: null, matchBill: true })
+  await loadWisePay()
+  if (wp.info?.ready && !wp.info.recipient) await searchRecipients()
+}
+async function searchRecipients() {
+  try {
+    wp.found = (await $fetch<{ recipients: WiseRecipient[] }>('/api/wise/recipients', { query: { q: wp.search } })).recipients
+  }
+  catch (e) {
+    fail(e)
+  }
+}
+async function linkRecipient(recipientId: string) {
+  busy.value = true
+  error.value = ''
+  try {
+    await $fetch('/api/wise/recipients', { method: 'POST', body: { contactId: bill.value!.vendorId, recipientId } })
+    emit('done', 'Vendor linked to their Wise recipient')
+    wp.found = []
+    await loadWisePay()
+  }
+  catch (e) {
+    fail(e)
+  }
+  finally {
+    busy.value = false
+  }
+}
+/** A number as typed on a foreign invoice: commas as thousands, a dot for decimals. */
+const typed = (v: string) => Number(String(v).replace(/[^0-9.]/g, ''))
+async function getQuote() {
+  error.value = ''
+  wp.quote = null
+  const amount = typed(wp.amount)
+  if (!(amount > 0)) return void (error.value = wiseForeign.value ? `Enter the amount in ${wp.info?.recipient?.currency} from their invoice` : 'Enter the amount')
+  wp.quoting = true
+  try {
+    wp.quote = await $fetch<WiseQuote>(`/api/bills/${bill.value!.id}/wise-quote`, { method: 'POST', body: wiseForeign.value ? { targetAmount: amount } : { amountCents: cents(wp.amount) } })
+  }
+  catch (e) {
+    fail(e)
+  }
+  finally {
+    wp.quoting = false
+  }
+}
+watch(() => wp.amount, () => wp.quote = null)
+/** How far the dollars Wise charges are from what is left on the expense. */
+const wiseGap = computed(() => wp.quote ? wp.quote.amountCents - unsent.value : 0)
+async function sendWise() {
+  if (!wp.quote) return
+  if (await run(() => $fetch(`/api/bills/${bill.value!.id}/wise-pay`, { method: 'POST', body: { quoteId: wp.quote!.id, matchBill: wp.matchBill } }), 'Paid through Wise')) wp.show = false
+}
+const money = (amount: number, currency: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)
 const orderColor = (o: { status: string, problem: string | null }) => o.problem || o.status === 'failed' ? 'error' as const : o.status === 'paid' ? 'success' as const : o.status === 'canceled' ? 'neutral' as const : 'info' as const
 function fill(b: Loaded) {
   const single = b.lines.length === 1 ? b.lines[0]! : null
@@ -292,6 +376,7 @@ watch(open, async (on) => {
   confirmVoid.value = false
   pay.show = false
   bp.show = false
+  wp.show = false
   bill.value = null
   if (!fees.value) $fetch<PaymentFees>('/api/settings/payment-fees').then(f => fees.value = f).catch(() => {})
   loading.value = true
@@ -310,6 +395,7 @@ watch(open, async (on) => {
     if (props.paying && bill.value && (bill.value as Loaded).status === 'open') startPay()
     // Whether "Pay with BILL" is offered; quietly off when BILL is not set up.
     $fetch<{ connected: boolean }>('/api/integrations/bill').then(r => billConnected.value = r.connected).catch(() => billConnected.value = false)
+    $fetch<{ connected: boolean }>('/api/wise/status').then(r => wiseConnected.value = r.connected).catch(() => wiseConnected.value = false)
   }
   else {
     editing.value = true
@@ -653,17 +739,17 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <div v-if="bill.orders.length || bill.billExternalId" class="space-y-1.5">
           <div class="flex items-center gap-2 text-sm font-medium">
-            <span class="flex-1">Through BILL</span>
+            <span class="flex-1">Through {{ through }}</span>
             <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" label="Check now" :loading="checking" @click="checkBill" />
           </div>
           <ul v-if="bill.orders.length" class="divide-y divide-default rounded-md border border-default text-sm">
             <li v-for="o in bill.orders" :key="o.id" class="px-3 py-2 space-y-1">
               <div class="flex items-center gap-3">
                 <span class="text-muted whitespace-nowrap">{{ date(o.processOn) }}</span>
-                <span class="flex-1 truncate">{{ methodLabel(o.method) }}<span v-if="o.feeCents" class="text-muted"> · fee {{ formatCents(o.feeCents) }}</span></span>
+                <span class="flex-1 truncate">{{ methodLabel(o.method) }}<span v-if="o.targetCurrency && o.targetCurrency !== 'USD' && o.targetAmount" class="text-muted"> · {{ money(Number(o.targetAmount), o.targetCurrency) }} at {{ Number(o.rate).toFixed(4) }}</span><span v-if="o.feeCents" class="text-muted"> · fee {{ formatCents(o.feeCents) }}</span></span>
                 <UBadge :color="orderColor(o)" variant="subtle" size="sm" :label="orderWords(o)" />
                 <span class="tabular-nums">{{ formatCents(o.amountCents) }}</span>
-                <UButton v-if="o.status === 'scheduled'" color="neutral" variant="ghost" size="xs" icon="i-lucide-x" title="Cancel at BILL" aria-label="Cancel at BILL" :disabled="busy" @click="cancelOrder(o.id)" />
+                <UButton v-if="o.status === 'scheduled'" color="neutral" variant="ghost" size="xs" icon="i-lucide-x" :title="o.provider === 'wise' ? 'Cancel at Wise' : 'Cancel at BILL'" :aria-label="o.provider === 'wise' ? 'Cancel at Wise' : 'Cancel at BILL'" :disabled="busy" @click="cancelOrder(o)" />
               </div>
               <p v-if="o.problem" class="text-xs text-error">
                 {{ o.problem }}
@@ -751,6 +837,82 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           </form>
         </div>
 
+        <div v-if="wp.show" class="rounded-lg border border-primary/40 bg-primary/5 p-3 space-y-3">
+          <div class="flex items-center gap-2 text-sm font-medium">
+            <span class="flex-1">Pay with Wise<span v-if="wp.info?.environment === 'sandbox'" class="text-warning"> (sandbox)</span></span>
+            <span v-if="wp.info?.balanceCents != null" class="text-xs text-muted font-normal">USD balance {{ formatCents(wp.info.balanceCents) }}</span>
+          </div>
+          <div v-if="wp.loading" class="text-sm text-muted">
+            Asking Wise
+          </div>
+          <p v-else-if="wp.info && !wp.info.ready" class="text-sm">
+            Finish setting up Wise under Settings, Integrations.
+          </p>
+          <template v-else-if="wp.info && !wp.info.recipient">
+            <p class="text-sm">
+              {{ bill.vendor }} is not linked to a recipient at Wise yet. Pick their bank account from the recipients saved in Wise. To add a new one, add the recipient in Wise first (their bank details stay there, never here), then search again.
+            </p>
+            <form class="flex gap-2" @submit.prevent="searchRecipients">
+              <UInput v-model="wp.search" placeholder="Recipient name at Wise" class="flex-1" />
+              <UButton type="submit" color="neutral" variant="outline" label="Search" />
+            </form>
+            <ul v-if="wp.found.length" class="divide-y divide-default rounded-md border border-default text-sm bg-default max-h-60 overflow-y-auto">
+              <li v-for="r in wp.found" :key="r.id" class="flex items-center gap-3 px-3 py-2">
+                <span class="flex-1 truncate">{{ r.name }}<span class="text-muted"> · {{ [r.currency, r.country, r.summary].filter(Boolean).join(' · ') }}</span></span>
+                <UButton size="xs" label="Use this recipient" :loading="busy" @click="linkRecipient(r.id)" />
+              </li>
+            </ul>
+          </template>
+          <form v-else-if="wp.info?.recipient" class="space-y-3" @submit.prevent="wp.quote ? sendWise() : getQuote()">
+            <p class="text-sm">
+              To <strong>{{ wp.info.recipient.name }}</strong> at Wise<span class="text-muted"> · {{ [wp.info.recipient.currency, wp.info.recipient.summary].filter(Boolean).join(' · ') }}</span>
+            </p>
+            <div class="grid sm:grid-cols-3 gap-3 items-end">
+              <UFormField :label="wiseForeign ? `Amount in ${wp.info.recipient.currency}, from their invoice` : 'Amount'" class="sm:col-span-2">
+                <UInput v-model="wp.amount" inputmode="decimal" class="w-full" :ui="{ base: 'text-right' }" />
+              </UFormField>
+              <UButton color="neutral" variant="outline" icon="i-lucide-calculator" label="Get Wise's price" :loading="wp.quoting" @click="getQuote" />
+            </div>
+            <div v-if="wp.quote" class="rounded-md border border-default bg-default p-3 text-sm space-y-1">
+              <div v-if="wiseForeign" class="flex justify-between gap-3">
+                <span class="text-muted">{{ bill.vendor }} gets</span>
+                <span class="tabular-nums">{{ money(wp.quote.targetAmount, wp.quote.targetCurrency) }} <span class="text-muted">at {{ wp.quote.rate.toFixed(4) }}</span></span>
+              </div>
+              <div class="flex justify-between gap-3">
+                <span class="text-muted">Payment</span>
+                <span class="tabular-nums">{{ formatCents(wp.quote.amountCents) }}</span>
+              </div>
+              <div class="flex justify-between gap-3">
+                <span class="text-muted">Wise's fee{{ onMatter && fees?.passThrough ? ', passed on to the client as its own line' : '' }}</span>
+                <span class="tabular-nums">{{ formatCents(wp.quote.feeCents) }}</span>
+              </div>
+              <div class="flex justify-between gap-3 font-medium">
+                <span>Taken from the Wise balance</span>
+                <span class="tabular-nums">{{ formatCents(wp.quote.totalCents) }}</span>
+              </div>
+              <p v-if="wp.info.balanceCents != null && wp.quote.totalCents > wp.info.balanceCents" class="text-error">
+                The Wise USD balance has {{ formatCents(wp.info.balanceCents) }}. Top it up from Chase first.
+              </p>
+            </div>
+            <template v-if="wp.quote && wiseGap !== 0">
+              <UCheckbox v-if="wiseForeign && canChange" v-model="wp.matchBill" :label="`Change this expense from ${formatCents(unsent)} to ${formatCents(wp.quote.amountCents)}, what the ${wp.quote.targetCurrency} cost in dollars`" />
+              <p v-if="wiseGap > 0 && !(wiseForeign && canChange && wp.matchBill)" class="text-sm text-error">
+                That is {{ formatCents(wiseGap) }} more than is left on this expense. Change the expense first.
+              </p>
+              <p v-else-if="wiseGap < 0 && !(wiseForeign && canChange && wp.matchBill)" class="text-sm text-muted">
+                {{ formatCents(-wiseGap) }} will still be owed on this expense afterwards.
+              </p>
+            </template>
+            <p class="text-xs text-muted">
+              Wise pays it now from the USD balance. It is entered in the books at once, from the Wise balance, with Wise's fee on its own line. The price holds for a short while; get it again if it has been a few minutes.
+            </p>
+            <div class="flex justify-end gap-2">
+              <UButton color="neutral" variant="ghost" label="Cancel" @click="wp.show = false" />
+              <UButton type="submit" icon="i-lucide-globe" :label="wp.quote ? `Pay ${formatCents(wp.quote.totalCents)} with Wise` : 'Get price'" :loading="busy || wp.quoting" :disabled="!!wp.quote && wiseGap > 0 && !(wiseForeign && canChange && wp.matchBill)" />
+            </div>
+          </form>
+        </div>
+
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />
         <div v-if="confirmVoid" class="flex items-center gap-2 text-sm">
           <span class="flex-1">Delete this expense? It is kept in the audit log, and any cost it put on a matter is taken back off.<template v-if="bill.billExternalId || bill.orders.some(o => o.status === 'scheduled')"> At BILL, its scheduled payment is cancelled and it is removed.</template></span>
@@ -763,8 +925,9 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <span v-else-if="bill.status !== 'void'" class="text-xs text-muted">Remove its payments to change or delete it.</span>
           <span class="flex-1" />
           <UButton color="neutral" variant="ghost" label="Close" @click="open = false" />
-          <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && billConnected && unsent > 0 && !bp.show && !pay.show" color="neutral" variant="outline" icon="i-lucide-send" label="Pay with BILL" @click="startBillPay" />
-          <UButton v-if="bill.status === 'open' && !pay.show && !bp.show" icon="i-lucide-banknote" label="Record payment" @click="startPay" />
+          <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && wiseConnected && unsent > 0 && !bp.show && !pay.show && !wp.show" color="neutral" variant="outline" icon="i-lucide-globe" label="Pay with Wise" @click="startWisePay" />
+          <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && billConnected && unsent > 0 && !bp.show && !pay.show && !wp.show" color="neutral" variant="outline" icon="i-lucide-send" label="Pay with BILL" @click="startBillPay" />
+          <UButton v-if="bill.status === 'open' && !pay.show && !bp.show && !wp.show" icon="i-lucide-banknote" label="Record payment" @click="startPay" />
         </div>
       </div>
     </template>

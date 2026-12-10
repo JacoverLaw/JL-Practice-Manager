@@ -1,13 +1,14 @@
 import { z } from 'zod'
 
 /** How a vendor payment can be sent. */
-export const PAY_METHODS = ['ach', 'same_day_ach', 'wire', 'intl_wire', 'check', 'card', 'zelle', 'other'] as const
+export const PAY_METHODS = ['ach', 'same_day_ach', 'wire', 'intl_wire', 'wise', 'check', 'card', 'zelle', 'other'] as const
 export type PayMethod = typeof PAY_METHODS[number]
 export const PAY_METHOD_LABELS: Record<PayMethod, string> = {
   ach: 'ACH',
   same_day_ach: 'Same-day ACH',
   wire: 'Wire (US)',
   intl_wire: 'International wire',
+  wise: 'Wise transfer',
   check: 'Check',
   card: 'Card',
   zelle: 'Zelle',
@@ -70,7 +71,7 @@ export function allocateFee(lines: { amountCents: number, matterId: string | nul
 
 /** The billable line a client sees for a passed-on fee. */
 export function feeDescription(method: string | null, vendor: string, number: string | null) {
-  const kind = method === 'intl_wire' ? 'International wire fee' : method === 'wire' ? 'Wire transfer fee' : method === 'check' ? 'Check fee' : 'Payment fee'
+  const kind = method === 'wise' ? 'Wise transfer fee' : method === 'intl_wire' ? 'International wire fee' : method === 'wire' ? 'Wire transfer fee' : method === 'check' ? 'Check fee' : 'Payment fee'
   return `${kind}, ${vendor}${number ? ` invoice ${number}` : ''}`
 }
 
@@ -120,4 +121,77 @@ export const BILL_STATUS_WORDS: Record<string, string> = {
   SENT: 'Sent to the vendor',
   DELIVERED: 'Delivered',
   CLEARED: 'Cleared'
+}
+
+// ── Wise ───────────────────────────────────────────────────────────────────
+
+export const WiseSettings = z.object({
+  environment: z.enum(['sandbox', 'production']).default('production'),
+  /** The Wise business profile payments are made from. */
+  profileId: z.string().trim().max(40).nullable().default(null),
+  /** The Wise USD balance transfers are paid from. */
+  balanceId: z.string().trim().max(40).nullable().default(null),
+  /** Our bank account standing for that Wise balance in the books. */
+  bankAccountId: z.string().uuid().nullable().default(null)
+})
+export type WiseSettings = z.infer<typeof WiseSettings>
+
+export const WiseSave = WiseSettings.pick({ environment: true, profileId: true }).extend({
+  token: z.string().trim().max(400).optional()
+})
+
+/**
+ * Paying a bill through Wise. In USD, `amountCents` is what the vendor gets.
+ * In another currency, `targetAmount` is what the vendor's invoice says in
+ * that currency, and the dollars are what Wise charges for it. `quoteId` is
+ * the quote the person saw, so the rate and fee paid are the ones shown.
+ */
+export const WisePayInput = z.object({
+  quoteId: z.string().trim().min(1).max(80),
+  /** When the dollars differ from the bill, change the bill to match first (only an unpaid bill). */
+  matchBill: z.boolean().default(false)
+})
+export type WisePayInput = z.infer<typeof WisePayInput>
+
+export const WiseQuoteInput = z.object({
+  /** Dollars the vendor gets, when they are paid in USD. */
+  amountCents: z.number().int().min(1).max(100_000_000).optional(),
+  /** What the vendor gets in their own currency, as on their invoice. */
+  targetAmount: z.number().positive().max(1_000_000_000).optional()
+}).refine(v => !!v.amountCents !== !!v.targetAmount, 'Enter the amount to pay.')
+export type WiseQuoteInput = z.infer<typeof WiseQuoteInput>
+
+/**
+ * Wise's transfer status in our words. `out` means the money has left the
+ * Wise balance, which is when a cash-basis payment counts; `waiting` means
+ * the transfer exists but was never funded.
+ */
+export function wiseTransferState(status: string | null | undefined): 'waiting' | 'out' | 'failed' | 'canceled' {
+  const s = String(status ?? '').toLowerCase()
+  if (s === 'cancelled' || s === 'canceled') return 'canceled'
+  if (['bounced_back', 'funds_refunded', 'charged_back'].includes(s)) return 'failed'
+  if (s === 'incoming_payment_waiting' || s === '') return 'waiting'
+  return 'out'
+}
+
+export const WISE_STATUS_WORDS: Record<string, string> = {
+  incoming_payment_waiting: 'Waiting for funds',
+  incoming_payment_initiated: 'Being funded',
+  processing: 'Processing at Wise',
+  funds_converted: 'Converted',
+  outgoing_payment_sent: 'Sent to the vendor',
+  bounced_back: 'Bounced back',
+  funds_refunded: 'Refunded',
+  charged_back: 'Charged back',
+  cancelled: 'Cancelled'
+}
+
+/** Splits a new total across a bill's lines in proportion, cent for cent, the odd cents to the largest line. */
+export function rescaleLines(amounts: number[], newTotal: number) {
+  const total = amounts.reduce((n, a) => n + a, 0)
+  if (total <= 0 || !amounts.length) return amounts
+  const out = amounts.map(a => Math.floor(newTotal * a / total))
+  const largest = amounts.reduce((best, a, i) => a > amounts[best]! ? i : best, 0)
+  out[largest]! += newTotal - out.reduce((n, a) => n + a, 0)
+  return out
 }
