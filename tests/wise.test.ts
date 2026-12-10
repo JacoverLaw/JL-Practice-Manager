@@ -17,6 +17,18 @@ import { BillInput } from '../shared/bills'
 import { WiseSettings, feeDescription, rescaleLines, wiseTransferState } from '../shared/vendorPayments'
 
 describe('Wise helpers', () => {
+  it('finds the USD balance when the dated path wraps the list or leaves USD out', async () => {
+    const asked: string[] = []
+    const fake = (answers: Record<string, unknown>) => (async (_m: string, path: string) => { asked.push(path); return answers[path] }) as any
+    const dated = wisePaths('dated').balances('22')
+    const legacy = wisePaths('legacy').balances('22')
+    const wrapped = await wiseBalances(fake({ [dated]: { content: [{ id: 5, currency: 'usd', amount: { value: 12.5 } }] } }), wisePaths('dated'), '22')
+    expect(wrapped).toEqual([{ id: '5', currency: 'USD', valueCents: 1250 }])
+    asked.length = 0
+    const fallback = await wiseBalances(fake({ [dated]: [{ id: 6, currency: 'EUR', amount: { value: 1 } }], [legacy]: [{ id: 7, currency: 'USD', amount: { value: 3 } }] }), wisePaths('dated'), '22')
+    expect(asked).toEqual([dated, legacy])
+    expect(fallback.find(b => b.currency === 'USD')?.id).toBe('7')
+  })
   it('reads Wise\'s transfer statuses', () => {
     expect(wiseTransferState('incoming_payment_waiting')).toBe('waiting')
     expect(wiseTransferState('processing')).toBe('out')
