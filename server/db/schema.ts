@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { customType, pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, uniqueIndex, integer, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { customType, pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, uniqueIndex, integer, numeric, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -72,6 +72,8 @@ export const contacts = pgTable('contacts', {
   confidoClientId: text('confido_client_id'),
   /** The same vendor at BILL, made the first time one of their bills is paid through BILL. */
   billVendorId: text('bill_vendor_id'),
+  /** The vendor's recipient at Wise (a bank account saved there), used to pay them through Wise. */
+  wiseRecipientId: text('wise_recipient_id'),
   /** The client's folder in Google Drive, holding one folder per matter. Followed by id, so a rename in Drive keeps the tie. */
   driveFolderId: text('drive_folder_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -922,6 +924,10 @@ export const vendorPaymentOrders = pgTable('vendor_payment_orders', {
   providerStatus: text('provider_status'),
   /** What went wrong, in words, when BILL reports a failure or a return. */
   problem: text('problem'),
+  /** Paid in another currency (Wise): what the vendor received, and the rate it was bought at. */
+  targetCurrency: text('target_currency'),
+  targetAmount: numeric('target_amount', { precision: 18, scale: 4 }),
+  rate: numeric('rate', { precision: 18, scale: 8 }),
   /** The bill payment made when the money left the bank. */
   billPaymentId: uuid('bill_payment_id').references(() => billPayments.id, { onDelete: 'set null' }),
   createdBy: uuid('created_by').references(() => users.id),

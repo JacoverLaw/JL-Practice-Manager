@@ -302,6 +302,13 @@
       "when": 1796656360380,
       "tag": "0042_intake_letters",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796915447217,
+      "tag": "0043_wise",
+      "breakpoints": true
     }
   ]
 }

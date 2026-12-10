@@ -50,6 +50,14 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
         ? { key: 'bill', state: 'attention', label: 'Choose accounts', detail: 'Choose the account BILL pays from' }
         : { key: 'bill', state: bill.settings.environment === 'sandbox' ? 'test' : 'ok', label: bill.settings.environment === 'sandbox' ? 'Sandbox' : 'Ready to pay', detail: `${bill.accountLabel ? `Connected as ${bill.accountLabel}` : 'Connected'}${trustedUntil(bill) ? '' : ' · text code needed before paying'}` }
 
+  // International vendor payments
+  const wise = await loadWise(db)
+  const wiseStatus: IntegrationStatus = !wise.secrets
+    ? { key: 'wise', state: 'off', label: 'Not set up', detail: 'Pay foreign vendors in USD or their own currency from a Wise balance' }
+    : !wiseReady(wise)
+        ? { key: 'wise', state: 'attention', label: 'Finish setup', detail: 'Choose the Wise business profile' }
+        : { key: 'wise', state: wise.settings.environment === 'sandbox' ? 'test' : 'ok', label: wise.settings.environment === 'sandbox' ? 'Sandbox' : 'Ready to pay', detail: wise.accountLabel ? `Connected as ${wise.accountLabel}` : 'Connected' }
+
   // Gmail and Calendar
   const google = await loadGoogle(db)
   const googleStatus: IntegrationStatus = !google.secrets?.clientId
@@ -100,5 +108,5 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
     ? { key: 'anthropic', state: 'off', label: 'Not set up', detail: 'Fill in an expense from its receipt or invoice' }
     : { key: 'anthropic', state: 'ok', label: 'Ready', detail: 'Reads a document only when you press Scan' }
 
-  return [plaidStatus, confidoStatus, billStatus, googleStatus, driveStatus, notionStatus, scannerStatus, clioStatus]
+  return [plaidStatus, confidoStatus, billStatus, wiseStatus, googleStatus, driveStatus, notionStatus, scannerStatus, clioStatus]
 })

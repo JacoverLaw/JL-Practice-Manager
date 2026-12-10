@@ -334,7 +334,7 @@ async function openOrderCents(db: Db | Tx, billId: string) {
 
 export async function cancelBillPayment(db: Db, c: BillConnection, orderId: string) {
   const [order] = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, orderId)).limit(1)
-  if (!order) throw fail(404, 'Payment not found')
+  if (!order || order.provider !== 'bill') throw fail(404, 'Payment not found')
   if (order.status !== 'scheduled') throw fail(409, 'Only a payment BILL has not started can be cancelled here.')
   const { api } = await billComSession(c, { trusted: true })
   await api('POST', `/v3/payments/${encodeURIComponent(order.externalId)}/cancel`, {})
@@ -354,8 +354,10 @@ export async function cancelBillPayment(db: Db, c: BillConnection, orderId: stri
 export async function releaseFromBill(db: Db, c: BillConnection, billId: string, kind: 'void' | 'edit') {
   const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1)
   if (!bill || bill.status !== 'open' || bill.paidCents > 0) return { wasAtBill: false } // the save or void refuses it with its own reason
-  const orders = await db.select().from(vendorPaymentOrders)
+  const all = await db.select().from(vendorPaymentOrders)
     .where(and(eq(vendorPaymentOrders.billId, billId), inArray(vendorPaymentOrders.status, ['scheduled', 'processing'])))
+  if (all.some(o => o.provider === 'wise')) throw fail(409, 'A Wise transfer for this bill has not finished. Cancel it under "Through Wise", or press Check now, before changing the bill.')
+  const orders = all.filter(o => o.provider === 'bill')
   if (orders.some(o => o.status === 'processing')) throw fail(409, 'BILL is already sending a payment for this bill, so it cannot be changed or voided now.')
   if (orders.length && kind === 'edit') throw fail(409, 'A payment for this bill is scheduled at BILL. Cancel it under "Through BILL" before changing the bill.')
   if (!orders.length && !bill.billExternalId) return { wasAtBill: false }
@@ -444,7 +446,7 @@ export async function discoverBillPayments(db: Db, api: BillApi) {
  * flagged on the bill for a person to sort out; nothing is reversed by itself.
  */
 export async function syncVendorPayments(db: Db, api: BillApi, settings: BillSettings) {
-  const open = await db.select().from(vendorPaymentOrders).where(inArray(vendorPaymentOrders.status, ['scheduled', 'processing', 'paid']))
+  const open = await db.select().from(vendorPaymentOrders).where(and(eq(vendorPaymentOrders.provider, 'bill'), inArray(vendorPaymentOrders.status, ['scheduled', 'processing', 'paid'])))
     .orderBy(asc(vendorPaymentOrders.createdAt)).limit(500)
   const recorded: string[] = []
   const problems: string[] = []
