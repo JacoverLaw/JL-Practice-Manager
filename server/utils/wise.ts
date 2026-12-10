@@ -165,9 +165,31 @@ export async function wiseProfiles(api: WiseApi): Promise<{ style: Style, profil
   return { style, profiles }
 }
 
+const readBalances = (body: any): WiseBalance[] => {
+  const list: any[] = Array.isArray(body) ? body : body?.content ?? body?.balances ?? body?.items ?? []
+  return list.map(b => ({
+    id: String(b.id ?? b.balanceId ?? ''),
+    currency: String(b.currency ?? b.amount?.currency ?? b.cashAmount?.currency ?? '').toUpperCase(),
+    valueCents: Math.round(Number(b.amount?.value ?? b.cashAmount?.value ?? b.value ?? 0) * 100)
+  })).filter(b => b.id)
+}
+
+/**
+ * The profile's balances. If the first answer has no USD balance, the older
+ * path is asked too, since the two have not always listed the same balances.
+ */
 export async function wiseBalances(api: WiseApi, paths: ReturnType<typeof wisePaths>, profileId: string): Promise<WiseBalance[]> {
-  const list = await api<any[]>('GET', paths.balances(profileId))
-  return (list ?? []).map(b => ({ id: String(b.id), currency: String(b.currency ?? b.amount?.currency ?? ''), valueCents: Math.round(Number(b.amount?.value ?? 0) * 100) }))
+  const first = readBalances(await api<any>('GET', paths.balances(profileId)))
+  if (first.some(b => b.currency === 'USD')) return first
+  const legacy = wisePaths('legacy').balances(profileId)
+  if (legacy === paths.balances(profileId)) return first
+  try {
+    const second = readBalances(await api<any>('GET', legacy))
+    return second.some(b => b.currency === 'USD') ? second : (first.length ? first : second)
+  }
+  catch {
+    return first
+  }
 }
 
 /**

@@ -24,7 +24,17 @@ export default defineEventHandler(async (event) => {
   const paths = wisePaths(style)
   const balances = await wiseBalances(api, paths, profile.id)
   const usd = balances.find(b => b.currency === 'USD')
-  if (!usd) throw createError({ statusCode: 400, statusMessage: `${profile.name} has no USD balance at Wise. Open one in Wise (Add currency, USD) and save again.` })
+  if (!usd) {
+    const found = [...new Set(balances.map(b => b.currency).filter(Boolean))]
+    const other = profiles.filter(p => p.id !== profile.id).map(p => `${p.name} (${p.type.toLowerCase()})`)
+    throw createError({
+      statusCode: 400,
+      statusMessage: `Wise lists no USD balance for ${profile.name} (profile ${profile.id}). `
+        + (found.length ? `It lists: ${found.join(', ')}. ` : 'It lists no balances at all for this profile. ')
+        + (other.length ? `The token can also see ${other.join(', ')}. ` : '')
+        + 'If USD shows in Wise, check that the token was made while signed in to this business, with full access.'
+    })
+  }
   const bankAccountId = before.settings.bankAccountId ?? await db.transaction(tx => ensureWiseBankAccount(tx))
   const settings = { environment: input.environment, profileId: profile.id, balanceId: usd.id, bankAccountId }
   await saveWise(db, settings, { token: useToken, style }, profile.name)
