@@ -9,9 +9,9 @@ const { data, refresh } = await useFetch('/api/integrations/wise')
 
 interface Profile { id: string, type: string, name: string }
 
-const form = reactive({ environment: 'production' as 'sandbox' | 'production', profileId: null as string | null, token: '' })
+const form = reactive({ environment: 'production' as 'sandbox' | 'production', profileId: null as string | null, token: '', feedStartsOn: '' })
 watchEffect(() => {
-  if (data.value) Object.assign(form, { environment: data.value.settings.environment, profileId: data.value.settings.profileId, token: '' })
+  if (data.value) Object.assign(form, { environment: data.value.settings.environment, profileId: data.value.settings.profileId, token: '', feedStartsOn: data.value.feed?.startsOn ?? '' })
 })
 const editingToken = ref(false)
 const busy = ref(false)
@@ -23,7 +23,7 @@ async function save() {
   error.value = ''
   try {
     const res = await $fetch<{ ok: boolean, profiles: Profile[] }>('/api/integrations/wise', {
-      method: 'PUT', body: { environment: form.environment, profileId: form.profileId, token: form.token || undefined }
+      method: 'PUT', body: { environment: form.environment, profileId: form.profileId, token: form.token || undefined, feedStartsOn: form.feedStartsOn || undefined }
     })
     profiles.value = res.profiles
     if (!res.ok) {
@@ -121,6 +121,12 @@ const money = (c: number) => new Intl.NumberFormat('en-US', { style: 'currency',
         <p v-if="data!.balanceCents != null && data!.booksCents != null && data!.balanceCents !== data!.booksCents" class="text-warning">
           These differ by {{ money(Math.abs(data!.balanceCents - data!.booksCents)) }}. A top-up from Chase not yet filed on the Bank tab, or a payment made in Wise itself, usually explains it.
         </p>
+        <p class="text-muted">
+          Wise activity on this balance comes in to the Bank tab every two hours<template v-if="data!.feed?.lastSyncedAt"> (last {{ new Date(data!.feed.lastSyncedAt).toLocaleString() }})</template>. Payments made here and top-ups already filed from Chase are matched for you; anything else waits there to be filed.
+        </p>
+        <UFormField label="Bring in Wise activity from" help="Leave it at the day the books' Wise balance starts, so nothing earlier comes in twice.">
+          <UInput v-model="form.feedStartsOn" type="date" class="w-48" />
+        </UFormField>
         <p class="text-muted">
           To top up, send money from Chase to your Wise USD account details. On the Bank tab, a Chase line mentioning "WISE" is filed as a transfer to this balance by a rule made for you.
         </p>

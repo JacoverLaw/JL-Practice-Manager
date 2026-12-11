@@ -385,7 +385,7 @@ const cols = computed(() => selected.value
           <span v-if="feedFor(a.id)!.status === 'login_required'">Bank feed needs you to sign in again</span>
           <span v-else-if="feedFor(a.id)!.status === 'wrong_mode'">Bank feed needs connecting again (Settings, Integrations)</span>
           <span v-else class="truncate">
-            <template v-if="feedFor(a.id)!.currentCents != null">Bank says {{ formatCents(feedFor(a.id)!.currentCents!) }}<template v-if="feedFor(a.id)!.currentCents !== a.booksCents"> ({{ formatCents(Math.abs(feedFor(a.id)!.currentCents! - a.booksCents)) }} apart)</template> · </template>{{ since(feedFor(a.id)!.lastSyncedAt) }}
+            <template v-if="feedFor(a.id)!.currentCents != null">{{ feedFor(a.id)!.institution === 'Wise' ? 'Wise says' : 'Bank says' }} {{ formatCents(feedFor(a.id)!.currentCents!) }}<template v-if="feedFor(a.id)!.currentCents !== a.booksCents"> ({{ formatCents(Math.abs(feedFor(a.id)!.currentCents! - a.booksCents)) }} apart)</template> · </template>{{ since(feedFor(a.id)!.lastSyncedAt) }}
           </span>
         </div>
       </button>
