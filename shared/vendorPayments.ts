@@ -137,7 +137,9 @@ export const WiseSettings = z.object({
 export type WiseSettings = z.infer<typeof WiseSettings>
 
 export const WiseSave = WiseSettings.pick({ environment: true, profileId: true }).extend({
-  token: z.string().trim().max(400).optional()
+  token: z.string().trim().max(400).optional(),
+  /** Wise activity from this day on comes in to the Bank tab. Left out, the day Wise is first connected. */
+  feedStartsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date').optional()
 })
 
 /**

@@ -14,6 +14,9 @@ import {
   syncWisePayments, wiseApi, wiseBalances, wisePaths, wiseProfiles, wiseQuote, wiseSession
 } from '../server/utils/wise'
 import { BillInput } from '../shared/bills'
+import { postManualEntry } from '../server/utils/accounting'
+import { firmToday } from '../server/utils/ledger'
+import { loadWiseFeed, readStatement, saveWiseFeed, statementPath, syncWiseFeed, wiseLinesIn } from '../server/utils/wiseFeed'
 import { WiseSettings, feeDescription, rescaleLines, wiseTransferState } from '../shared/vendorPayments'
 
 describe('Wise helpers', () => {
@@ -28,6 +31,23 @@ describe('Wise helpers', () => {
     const fallback = await wiseBalances(fake({ [dated]: [{ id: 6, currency: 'EUR', amount: { value: 1 } }], [legacy]: [{ id: 7, currency: 'USD', amount: { value: 3 } }] }), wisePaths('dated'), '22')
     expect(asked).toEqual([dated, legacy])
     expect(fallback.find(b => b.currency === 'USD')?.id).toBe('7')
+  })
+  it('reads a Wise statement into bank lines, signed, on the firm\'s day', () => {
+    const { lines, endCents } = readStatement({
+      transactions: [
+        { type: 'DEBIT', date: '2026-12-11T03:30:00Z', amount: { value: -1004.12, currency: 'USD' }, totalFees: { value: 4.12 }, details: { type: 'TRANSFER', description: 'Sent money to Chang Tsi & Partners' }, referenceNumber: 'TRANSFER-501' },
+        { type: 'CREDIT', date: '2026-12-11T15:00:00Z', amount: { value: 2000, currency: 'USD' }, details: { type: 'DEPOSIT', senderName: 'JACOVER LAW LLC' }, referenceNumber: 'DEPOSIT-9' },
+        { type: 'DEBIT', date: '2026-12-11T15:00:00Z', amount: { value: 0, currency: 'USD' }, details: {}, referenceNumber: 'X-0' }
+      ],
+      endOfStatementBalance: { value: 995.88, currency: 'USD' }
+    })
+    expect(lines).toEqual([
+      { ref: 'TRANSFER-501', postedOn: '2026-12-10', description: 'Sent money to Chang Tsi & Partners', amountCents: -100412, kind: 'TRANSFER' },
+      { ref: 'DEPOSIT-9', postedOn: '2026-12-11', description: 'DEPOSIT JACOVER LAW LLC', amountCents: 200000, kind: 'DEPOSIT' }
+    ])
+    expect(endCents).toBe(99588)
+    expect(statementPath('dated', '22', '9002', '2026-12-01T00:00:00.000Z', '2026-12-11T00:00:00.000Z'))
+      .toBe('/2026Q4/profiles/22/balance-statements/9002/statement.json?currency=USD&intervalStart=2026-12-01T00%3A00%3A00.000Z&intervalEnd=2026-12-11T00%3A00%3A00.000Z&type=COMPACT')
   })
   it('reads Wise\'s transfer statuses', () => {
     expect(wiseTransferState('incoming_payment_waiting')).toBe('waiting')
@@ -276,6 +296,50 @@ suite('Wise payments', () => {
     expect(order.status).toBe('paid')
     expect((await loadBill(db, b.id))).toMatchObject({ status: 'paid', totalCents: 25000 })
     expect(await balance('6050')).toBe(150)
+  })
+
+  it('brings the Wise statement onto the Bank tab, matching payments made here and a top-up from Chase', async () => {
+    const c = await loadWise(db)
+    const today = firmToday()
+    await saveWiseFeed(db, { startsOn: today })
+    // A top-up from Chase, filed on the Chase side as a transfer into the Wise balance.
+    const [wiseLedger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.code, '1010'))
+    await db.transaction(tx => postManualEntry(tx, { date: today, memo: 'Top up Wise', lines: [{ accountId: wiseLedger!.id, debitCents: 300000, creditCents: 0 }, { accountId: acct['1000']!, debitCents: 0, creditCents: 300000 }] }, userId))
+    const orders = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.status, 'paid'))
+    const hkOrder = orders.find(o => o.amountCents === 100000)!
+    const deOrder = orders.find(o => o.amountCents === 25000)!
+    const now = new Date().toISOString()
+    const row = (type: string, value: number, ref: string, d: object) => ({ type, date: now, amount: { value, currency: 'USD' }, details: d, referenceNumber: ref })
+    const statement = {
+      transactions: [
+        row('CREDIT', 3000, 'DEPOSIT-1', { type: 'DEPOSIT', senderName: 'JACOVER LAW LLC' }),
+        row('DEBIT', -1004.12, `TRANSFER-${hkOrder.externalId.slice(5)}`, { type: 'TRANSFER', description: 'Sent money to Chang Tsi & Partners' }),
+        row('DEBIT', -251.5, `TRANSFER-${deOrder.externalId.slice(5)}`, { type: 'TRANSFER', description: 'Sent money to Müller Patentanwälte' }),
+        row('DEBIT', -12, 'CARD-77', { type: 'CARD', description: 'Card transaction of 12.00 USD issued by Some Shop' })
+      ],
+      endOfStatementBalance: { value: 1732.38, currency: 'USD' }
+    }
+    const asked: string[] = []
+    const api = (async (_m: string, path: string) => { asked.push(path); return statement }) as any
+    const r = await syncWiseFeed(db, c, api)
+    expect(r).toMatchObject({ connected: true, added: 4, matched: 3, problems: [] })
+    expect(asked[0]).toContain(`/2026Q4/profiles/22/balance-statements/9002/statement.json?currency=USD&intervalStart=${today}T00%3A00%3A00.000Z`)
+    const lines = await wiseLinesIn(db, wiseBank)
+    expect(lines.map(l => [l.fingerprint, l.status, l.amountCents]).sort()).toEqual([
+      ['wise:CARD-77', 'new', -1200],
+      ['wise:DEPOSIT-1', 'matched', 300000],
+      [`wise:TRANSFER-${deOrder.externalId.slice(5)}`, 'matched', -25150],
+      [`wise:TRANSFER-${hkOrder.externalId.slice(5)}`, 'matched', -100412]
+    ].sort())
+    const feed = await loadWiseFeed(db)
+    expect(feed).toMatchObject({ startsOn: today, balanceCents: 173238, problem: null })
+    // A second pass adds nothing.
+    expect(await syncWiseFeed(db, c, api)).toMatchObject({ added: 0, matched: 0 })
+    // A failure is kept to show, and does not throw.
+    const broken = (async () => { throw Object.assign(new Error('Wise returned an error: boom'), { statusMessage: 'Wise returned an error: boom' }) }) as any
+    expect((await syncWiseFeed(db, c, broken)).problems).toEqual(['Wise activity: Wise returned an error: boom'])
+    expect((await loadWiseFeed(db)).problem).toMatch(/boom/)
+    await syncWiseFeed(db, c, api)
   })
 
   it('a rejected funding (not enough in the balance) cancels the transfer and posts nothing', async () => {

@@ -25,6 +25,7 @@ export default defineEventHandler(async (event) => {
     balanceCents,
     booksCents: books?.booksCents ?? null,
     booksAccount: books ? `${books.ledgerCode} ${books.name}` : null,
-    problem
+    problem,
+    feed: await loadWiseFeed(db)
   }
 })

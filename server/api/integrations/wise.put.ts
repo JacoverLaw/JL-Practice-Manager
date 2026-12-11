@@ -7,7 +7,7 @@ import { WiseSave } from '#shared/vendorPayments'
  */
 export default defineEventHandler(async (event) => {
   await requireArea(event, 'settings')
-  const { token, ...input } = await readValidatedBody(event, WiseSave.parse)
+  const { token, feedStartsOn, ...input } = await readValidatedBody(event, WiseSave.parse)
   const db = useDb()
   const before = await loadWise(db)
   const useToken = token || before.secrets?.token
@@ -40,5 +40,9 @@ export default defineEventHandler(async (event) => {
   await saveWise(db, settings, { token: useToken, style }, profile.name)
   // The audit entry records what changed, never the token.
   await audit(event, { action: 'integration.saved', entity: 'integration', entityId: 'wise', before: before.settings, after: { ...settings, newToken: !!token } })
+  // The Bank tab's Wise feed starts today unless a day is chosen, then brings in what is there.
+  const feed = await loadWiseFeed(db)
+  if (feedStartsOn || !feed.startsOn) await saveWiseFeed(db, { startsOn: feedStartsOn ?? feed.startsOn ?? firmToday(), lastSyncedAt: feedStartsOn && feedStartsOn !== feed.startsOn ? null : feed.lastSyncedAt })
+  await syncWiseFeed(db).catch(() => {})
   return { ok: true, profiles, profile, balanceCents: usd.valueCents }
 })
