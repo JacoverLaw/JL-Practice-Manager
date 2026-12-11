@@ -7,7 +7,7 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { contacts, emailLog, emailTemplates, expenses, matterContacts, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice, loadInvoice, peekNextInvoiceNumber, recalcInvoice, setNextInvoiceNumber } from '../server/utils/billing'
-import { SAMPLE_INVOICE, invoiceFileName, renderInvoicePdf } from '../server/utils/invoicePdf'
+import { SAMPLE_INVOICE, invoiceFileName, matterLine, renderInvoicePdf } from '../server/utils/invoicePdf'
 import { draftEmail, emailBlocker, ensureTemplates, listTemplates, mergeValues, recipientsFor, sendAndLog, toPdfInvoice } from '../server/utils/invoiceEmail'
 import { loadEmailSettings, loadInvoiceSettings, loadSmtpPassword, putSetting, saveSmtpPassword } from '../server/utils/settings'
 import { mailError, textToHtml, type OutgoingMail } from '../server/utils/mailer'
@@ -78,6 +78,14 @@ describe('invoice PDF', () => {
     const settings = InvoiceSettings.parse({ text: { footer: 'Footer text', paymentInstructions: 'Pay by check.\n\nOr by wire.' } })
     const pdf = await renderInvoicePdf({ ...SAMPLE_INVOICE, lines }, settings, fonts('sans'), { mime: 'image/png', data: Buffer.from('not an image') })
     expect(pages(pdf)).toBeGreaterThan(2)
+  })
+  it('shows the matter number or the matter name on the Matter line, as set', () => {
+    const inv = { matterNumber: '42', matterTitle: 'EXAMPLE word mark' }
+    expect(InvoiceSettings.parse({}).layout.matterShows).toBe('number')
+    expect(matterLine(inv, { showMatterNumber: true, matterShows: 'number' })).toBe('42')
+    expect(matterLine(inv, { showMatterNumber: true, matterShows: 'name' })).toBe('EXAMPLE word mark')
+    expect(matterLine(inv, { showMatterNumber: false, matterShows: 'name' })).toBeNull()
+    expect(matterLine({ ...inv, matterNumber: '' }, { showMatterNumber: true, matterShows: 'number' })).toBeNull()
   })
 })
 

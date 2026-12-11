@@ -32,6 +32,8 @@ const Layout = z.object({
   showRate: z.boolean().default(true),
   showSectionTotals: z.boolean().default(true),
   showMatterNumber: z.boolean().default(true),
+  /** What the "Matter" line beside the dates shows: the matter's number or its name. */
+  matterShows: z.enum(['number', 'name']).default('number'),
   showMatterTitle: z.boolean().default(true),
   /** Lists each payment received with its date, rather than one total. */
   showPaymentDetail: z.boolean().default(false),
