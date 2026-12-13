@@ -365,6 +365,8 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
     // The same for bill payments recorded from this withdrawal or charge.
     const billsPaid = await tx.select({ id: billPayments.id }).from(billPayments).where(eq(billPayments.bankTransactionId, id))
     for (const p of billsPaid) await removeBillPayment(tx, p.id, userId, row.postedOn)
+    // A match that booked a difference of its own (a Wise top-up fee) takes that entry back too.
+    if (row.journalEntryId) await reverseEntry(tx, row.journalEntryId, { date: row.postedOn, memo: `Undone: ${row.description}`, userId })
   }
   const [after] = await tx.update(bankTransactions).set({ status: 'new', journalEntryId: null, expenseId: null, paidExistingExpense: false, note: null, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   await applyRules(tx, row.bankAccountId)
