@@ -1,8 +1,9 @@
 import { and, eq, inArray, like } from 'drizzle-orm'
 import { z } from 'zod'
-import { bankAccounts, bankTransactions, billPayments, vendorPaymentOrders } from '../db/schema'
+import { bankAccounts, bankMatches, bankTransactions, billPayments, journalLines, ledgerAccounts, vendorPaymentOrders } from '../db/schema'
+import { formatCents } from '#shared/practice'
 import { applyRules, matchToBooks, unmatchedBookLines } from './bank'
-import { firmToday } from './ledger'
+import { firmToday, lockedThrough, postEntry } from './ledger'
 import { getSetting, putSetting } from './settings'
 import { loadWise, wiseReady, wiseSession, type WiseApi, type WiseConnection } from './wise'
 
@@ -60,9 +61,50 @@ export function readStatement(body: any): { lines: WiseStatementLine[], endCents
 }
 
 /**
+ * The most Wise may keep from a top-up for it still to count as that top-up,
+ * the rest being Wise's fee: 1% of what was sent, at least $1 and at most $10.
+ * Wise kept about 0.17% on the ACH top-ups pulled from Chase in December 2026.
+ */
+export const topUpFeeAllowedCents = (sentCents: number) => Math.min(1000, Math.max(100, Math.floor(sentCents / 100)))
+
+/**
+ * A deposit a little short of the one top-up sent from Chase within a week:
+ * Wise kept a fee. The fee is booked to 6050 from the Wise balance on the
+ * deposit's day, and the deposit is matched to the top-up and the fee
+ * together. Undo on the Bank tab reverses the fee entry and frees the top-up.
+ */
+async function matchShortTopUp(tx: Tx, lineId: string, line: WiseStatementLine, ledgerAccountId: string, open: Awaited<ReturnType<typeof unmatchedBookLines>>) {
+  const got = line.amountCents
+  const short = open.filter(l => l.in && l.amountCents > got && l.amountCents - got <= topUpFeeAllowedCents(l.amountCents) && days(l.date, line.postedOn) <= 7)
+  if (short.length !== 1) return false
+  const topUp = short[0]!
+  const lock = await lockedThrough(tx)
+  if (lock && line.postedOn <= lock) return false
+  const [fees] = await tx.select({ id: ledgerAccounts.id }).from(ledgerAccounts)
+    .where(and(eq(ledgerAccounts.code, '6050'), eq(ledgerAccounts.archived, false))).limit(1)
+  if (!fees) return false
+  const feeCents = topUp.amountCents - got
+  const entryId = await postEntry(tx, {
+    date: line.postedOn,
+    memo: `Wise fee kept on a top-up: ${formatCents(topUp.amountCents)} sent, ${formatCents(got)} added`,
+    source: 'bank',
+    userId: null,
+    lines: [{ account: { id: fees.id }, debitCents: feeCents }, { account: { id: ledgerAccountId }, creditCents: feeCents }]
+  })
+  const [feeLine] = await tx.select({ id: journalLines.id }).from(journalLines)
+    .where(and(eq(journalLines.entryId, entryId), eq(journalLines.accountId, ledgerAccountId))).limit(1)
+  await tx.insert(bankMatches).values([topUp.lineId, feeLine!.id].map(journalLineId => ({ bankTransactionId: lineId, journalLineId })))
+  await tx.update(bankTransactions).set({ status: 'matched', journalEntryId: entryId, updatedAt: new Date() }).where(eq(bankTransactions.id, lineId))
+  return true
+}
+
+const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000
+
+/**
  * Matches a new Wise line to the books where there is no doubt: a transfer
  * paid here by its Wise transfer number, and a deposit by its being the only
- * unmatched top-up of that amount within a week. Returns whether it matched.
+ * unmatched top-up of that amount within a week (or, failing that, the only
+ * one a little larger, Wise having kept a fee). Returns whether it matched.
  */
 async function autoMatch(tx: Tx, lineId: string, line: WiseStatementLine, ledgerAccountId: string) {
   const open = await unmatchedBookLines(tx, ledgerAccountId)
@@ -79,8 +121,8 @@ async function autoMatch(tx: Tx, lineId: string, line: WiseStatementLine, ledger
     return true
   }
   if (line.amountCents > 0) {
-    const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000
     const fits = open.filter(l => l.in && l.amountCents === total && days(l.date, line.postedOn) <= 7)
+    if (!fits.length) return await matchShortTopUp(tx, lineId, line, ledgerAccountId, open)
     if (fits.length !== 1) return false
     await matchToBooks(tx, lineId, [fits[0]!.lineId])
     return true

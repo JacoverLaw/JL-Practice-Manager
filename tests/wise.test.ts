@@ -16,7 +16,8 @@ import {
 import { BillInput } from '../shared/bills'
 import { postManualEntry } from '../server/utils/accounting'
 import { firmToday } from '../server/utils/ledger'
-import { loadWiseFeed, readStatement, saveWiseFeed, statementPath, syncWiseFeed, wiseLinesIn } from '../server/utils/wiseFeed'
+import { loadWiseFeed, readStatement, saveWiseFeed, statementPath, syncWiseFeed, topUpFeeAllowedCents, wiseLinesIn } from '../server/utils/wiseFeed'
+import { undoTxn } from '../server/utils/bank'
 import { WiseSettings, feeDescription, rescaleLines, wiseTransferState } from '../shared/vendorPayments'
 
 describe('Wise helpers', () => {
@@ -340,6 +341,36 @@ suite('Wise payments', () => {
     expect((await syncWiseFeed(db, c, broken)).problems).toEqual(['Wise activity: Wise returned an error: boom'])
     expect((await loadWiseFeed(db)).problem).toMatch(/boom/)
     await syncWiseFeed(db, c, api)
+  })
+
+  it('a top-up that arrives a little short is matched, and the difference booked as Wise\'s fee', async () => {
+    const c = await loadWise(db)
+    const today = firmToday()
+    const [wiseLedger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.code, '1010'))
+    const topUp = (cents: number, memo: string) => db.transaction(tx => postManualEntry(tx, { date: today, memo, lines: [{ accountId: wiseLedger!.id, debitCents: cents, creditCents: 0 }, { accountId: acct['1000']!, debitCents: 0, creditCents: cents }] }, userId))
+    await topUp(25100, 'Top up Wise 251')
+    await topUp(50000, 'Top up Wise 500')
+    const fees = await balance('6050')
+    const wiseBefore = await balance('1010')
+    const now = new Date().toISOString()
+    const row = (value: number, ref: string) => ({ type: 'CREDIT', date: now, amount: { value, currency: 'USD' }, details: { type: 'DEPOSIT', senderName: 'JACOVER LAW LLC' }, referenceNumber: ref })
+    // 250.57 for the 251.00 top-up; 480.00 is $20 short of the 500.00 one, too much to be a fee.
+    const api = (async () => ({ transactions: [row(250.57, 'DEPOSIT-251'), row(480, 'DEPOSIT-480')], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any
+    expect(await syncWiseFeed(db, c, api)).toMatchObject({ added: 2, matched: 1 })
+    const lines = await wiseLinesIn(db, wiseBank)
+    const short = lines.find(l => l.fingerprint === 'wise:DEPOSIT-251')!
+    expect(short.status).toBe('matched')
+    expect(lines.find(l => l.fingerprint === 'wise:DEPOSIT-480')!.status).toBe('new')
+    expect(await balance('6050')).toBe(fees + 43)
+    expect(await balance('1010')).toBe(wiseBefore - 43)
+    // Undo takes the fee back and frees the top-up.
+    await db.transaction(tx => undoTxn(tx, short.id, userId))
+    expect(await balance('6050')).toBe(fees)
+    expect(await balance('1010')).toBe(wiseBefore)
+    expect((await wiseLinesIn(db, wiseBank)).find(l => l.id === short.id)!.status).toBe('new')
+    expect(topUpFeeAllowedCents(25100)).toBe(251)
+    expect(topUpFeeAllowedCents(5000)).toBe(100)
+    expect(topUpFeeAllowedCents(5_000_000)).toBe(1000)
   })
 
   it('a rejected funding (not enough in the balance) cancels the transfer and posts nothing', async () => {
