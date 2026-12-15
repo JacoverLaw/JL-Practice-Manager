@@ -201,14 +201,17 @@ export async function issueInvoice(tx: Tx, id: string, today: string) {
  * Takes an amount off what is still owed on an issued invoice, without money
  * coming in. Nothing goes in the books. Writing off the whole balance settles the invoice.
  */
-export async function writeOffInvoice(tx: Tx, id: string, input: { amountCents: number, reason: string, date: string }, userId: string | null) {
+export async function writeOffInvoice(tx: Tx, id: string, input: { amountCents: number, reason: string, date: string, bankTransactionId?: string | null }, userId: string | null) {
   const inv = await lockInvoice(tx, id, 'open')
   const balance = inv.totalCents - inv.paidCents
   if (balance <= 0) throw fail(409, 'Nothing is owed on this invoice.')
   if (input.amountCents > balance) throw fail(400, 'That is more than the balance due on this invoice.')
-  const [link] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), eq(paymentLinks.status, 'open'))).limit(1)
-  if (link) throw fail(409, 'This invoice has an online payment link for the full balance. Turn the link off first, then write the amount off.')
-  const [credit] = await tx.insert(invoiceCredits).values({ invoiceId: id, creditedOn: input.date, amountCents: input.amountCents, reason: input.reason, createdBy: userId }).returning()
+  // Settling the whole rest (as when a deposit came in short) leaves the link nothing to ask for; it is closed afterwards.
+  if (input.amountCents < balance) {
+    const [link] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), eq(paymentLinks.status, 'open'))).limit(1)
+    if (link) throw fail(409, 'This invoice has an online payment link for the full balance. Turn the link off first, then write the amount off.')
+  }
+  const [credit] = await tx.insert(invoiceCredits).values({ invoiceId: id, creditedOn: input.date, amountCents: input.amountCents, reason: input.reason, bankTransactionId: input.bankTransactionId ?? null, createdBy: userId }).returning()
   return { credit: credit!, invoice: await recalcInvoice(tx, id) }
 }
 

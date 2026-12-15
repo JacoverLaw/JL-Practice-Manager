@@ -1,0 +1,3 @@
+-- A shortfall written off when a short deposit is matched to an invoice, tied to that deposit so undoing it takes the write-off back.
+ALTER TABLE "invoice_credits" ADD COLUMN "bank_transaction_id" uuid;--> statement-breakpoint
+ALTER TABLE "invoice_credits" ADD CONSTRAINT "invoice_credits_bank_transaction_id_bank_transactions_id_fk" FOREIGN KEY ("bank_transaction_id") REFERENCES "public"."bank_transactions"("id") ON DELETE set null ON UPDATE no action;

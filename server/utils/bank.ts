@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
+import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoiceCredits, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type BankRuleInput, type OpenInvoice, type ReconcileItem } from '#shared/bank'
 import { billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
 import { pairSameDay } from '#shared/bankFeed'
-import { lockInvoice, recalcInvoice } from './billing'
+import { lockInvoice, recalcInvoice, writeOffInvoice } from './billing'
 import { openBills, payBill, removeBillPayment } from './bills'
 import { postPaymentEntry, removePayment } from './trust'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
@@ -358,10 +358,13 @@ export async function undoTxn(tx: Tx, id: string, userId: string | null) {
   }
   if (row.status === 'matched') {
     await tx.delete(bankMatches).where(eq(bankMatches.bankTransactionId, id))
+    // A shortfall written off along with the payment is owed again.
+    const credits = await tx.delete(invoiceCredits).where(eq(invoiceCredits.bankTransactionId, id)).returning({ invoiceId: invoiceCredits.invoiceId })
     // Payments that were recorded from this deposit come back off their invoices.
     const made = await tx.select({ id: payments.id }).from(payments).where(eq(payments.bankTransactionId, id))
     // Reversed on the deposit's own date, so no period shows a payment that was never kept.
     for (const p of made) await removePayment(tx, p.id, userId, row.postedOn)
+    for (const invoiceId of new Set(credits.map(c => c.invoiceId))) await recalcInvoice(tx, invoiceId)
     // The same for bill payments recorded from this withdrawal or charge.
     const billsPaid = await tx.select({ id: billPayments.id }).from(billPayments).where(eq(billPayments.bankTransactionId, id))
     for (const p of billsPaid) await removeBillPayment(tx, p.id, userId, row.postedOn)
@@ -637,7 +640,7 @@ export async function openInvoices(db: Db | Tx): Promise<OpenInvoice[]> {
  * payment on its invoice, enters it in the books, and ties the deposit to
  * those entries, all in one step. The parts must add up to the deposit.
  */
-export async function payInvoicesFromBank(tx: Tx, id: string, input: { invoices: { invoiceId: string, amountCents: number }[], method: 'check' | 'ach' | 'card' | 'wire' | 'other', reference?: string | null }, userId: string | null) {
+export async function payInvoicesFromBank(tx: Tx, id: string, input: { invoices: { invoiceId: string, amountCents: number, writeOffCents?: number | null }[], method: 'check' | 'ach' | 'card' | 'wire' | 'other', reference?: string | null, writeOffReason?: string | null }, userId: string | null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
   if (account.kind !== 'checking') throw ledgerFail(400, 'Invoice payments are received in the operating account.')
@@ -646,9 +649,13 @@ export async function payInvoicesFromBank(tx: Tx, id: string, input: { invoices:
   if (input.invoices.reduce((n, i) => n + i.amountCents, 0) !== row.amountCents) throw ledgerFail(400, 'The invoice amounts do not add up to the deposit.')
   const entryIds: string[] = []
   const paid: { invoiceId: string, number: string | null, amountCents: number, paymentId: string }[] = []
+  const writtenOff: { invoiceId: string, number: string | null, creditId: string, amountCents: number }[] = []
   for (const part of input.invoices) {
     const inv = await lockInvoice(tx, part.invoiceId, 'open')
     if (part.amountCents > inv.totalCents - inv.paidCents) throw ledgerFail(400, `That is more than the balance due on invoice ${inv.number ?? ''}.`)
+    if (part.writeOffCents && part.amountCents + part.writeOffCents !== inv.totalCents - inv.paidCents) {
+      throw ledgerFail(400, `The amount written off on invoice ${inv.number ?? ''} must be what is left owing after this payment.`)
+    }
     const journalEntryId = await postPaymentEntry(tx, {
       invoiceId: inv.id, date: row.postedOn, amountCents: part.amountCents, label: `invoice ${inv.number ?? ''}`.trim(), matterId: inv.matterId, clientId: inv.clientId
     }, userId)
@@ -659,11 +666,19 @@ export async function payInvoicesFromBank(tx: Tx, id: string, input: { invoices:
     await recalcInvoice(tx, inv.id)
     entryIds.push(journalEntryId)
     paid.push({ invoiceId: inv.id, number: inv.number, amountCents: part.amountCents, paymentId: payment!.id })
+    // The client paid short and the rest is forgiven. Cash basis: nothing goes in the books for money that never came.
+    if (part.writeOffCents) {
+      const { credit } = await writeOffInvoice(tx, inv.id, {
+        amountCents: part.writeOffCents, date: row.postedOn, bankTransactionId: id,
+        reason: input.writeOffReason?.trim() || 'Paid short; the difference was written off'
+      }, userId)
+      writtenOff.push({ invoiceId: inv.id, number: inv.number, creditId: credit.id, amountCents: part.writeOffCents })
+    }
   }
   const bankSide = await tx.select({ id: journalLines.id }).from(journalLines)
     .where(and(inArray(journalLines.entryId, entryIds), eq(journalLines.accountId, account.ledgerAccountId)))
   if (bankSide.length !== entryIds.length) throw ledgerFail(500, 'The payment entries did not reach the operating account, so nothing was saved.')
   await tx.insert(bankMatches).values(bankSide.map(l => ({ bankTransactionId: id, journalLineId: l.id })))
   const [after] = await tx.update(bankTransactions).set({ status: 'matched', updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
-  return { row: after!, paid }
+  return { row: after!, paid, writtenOff }
 }
