@@ -7,9 +7,9 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bills, contacts, expenses, journalLines, ledgerAccounts, matterStatuses, matters, users, vendorPaymentOrders } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
-import { importBankFile, listBankTransactions, matchToBooks } from '../server/utils/bank'
-import { loadBill, payBill, removeBillPayment, saveBill } from '../server/utils/bills'
-import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, discoverBillPayments, releaseFromBill, sendBillPayment, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
+import { importBankFile, listBankTransactions, matchToBooks, undoTxn } from '../server/utils/bank'
+import { loadBill, payBill, payBills, removeBillPayment, saveBill } from '../server/utils/bills'
+import { billComSession, cancelBillPayment, createBillVendor, finishTrust, loadBillCom, methodOf, saveBillCom, discoverBillPayments, releaseFromBill, sendBillPayment, sendBillPayments, sendBillToBill, syncVendorPayments } from '../server/utils/billcom'
 import { putSetting } from '../server/utils/settings'
 import { BillInput } from '../shared/bills'
 import { BillSettings, PaymentFees, allocateFee, billPaymentState, feeDescription, feeFor } from '../shared/vendorPayments'
@@ -60,6 +60,7 @@ function standIn() {
     bills: new Map<string, any>(),
     payments: new Map<string, any>(),
     trusted: false,
+    bulk: [] as any[],
     n: 0
   }
   const server = createServer((req, res) => {
@@ -113,6 +114,20 @@ function standIn() {
         const p = { id: `stp${++state.n}`, ...body, disbursementType: 'ACH', status: 'SCHEDULED', singleStatus: 'SCHEDULED', confirmationNumber: `P${state.n}` }
         state.payments.set(p.id, p)
         return send(201, p)
+      }
+      if (path === '/v3/payments/bulk' && req.method === 'POST') {
+        // A vendor set to combine payments gets one payment for all their bills; otherwise one each.
+        const vendorOf = (billId: string) => state.bills.get(billId)?.vendorId
+        const combine = body.fundingAccount?.vendorId && state.vendors.get(body.fundingAccount.vendorId)?.combinePayments
+        const groups: any[][] = combine ? [body.payments] : body.payments.map((x: any) => [x])
+        const made = groups.map((g) => {
+          const p = { id: `stp${++state.n}`, vendorId: vendorOf(g[0].billId), amount: g.reduce((n: number, x: any) => n + x.amount, 0), processDate: body.processDate,
+            billPayments: g.map((x: any) => ({ id: `blp${++state.n}`, billId: x.billId, amount: x.amount })), disbursementType: 'ACH', status: 'SCHEDULED', singleStatus: 'SCHEDULED', confirmationNumber: `P${state.n}` }
+          state.payments.set(p.id, p)
+          return p
+        })
+        state.bulk.push(body)
+        return send(201, { payments: made })
       }
       const cancel = path.match(/^\/v3\/payments\/([^/]+)\/cancel$/)
       if (cancel) {
@@ -365,5 +380,101 @@ suite('vendor payments', () => {
     bill.payments.get('stpK1').disbursementType = 'INTERNATIONAL_WIRE'
     await syncVendorPayments(db, api, c.settings)
     expect(await pick()).toMatchObject({ method: 'intl_wire', feeCents: 1999, status: 'scheduled' })
+  })
+
+  it('one wire for several bills: each bill paid, the fee shared by amount, and the bank\'s two lines each match the group', async () => {
+    const a = await enter([{ accountId: acct['1300']!, description: 'Opposition filing', amountCents: 30000, matterId: matter }], 'G-1')
+    const b = await enter([{ accountId: acct['6100']!, description: 'Advice', amountCents: 15000, matterId: null }], 'G-2')
+    const before = { advanced: await balance('1300'), fees: await balance('6050'), bank: await balance('1000') }
+    const r = await db.transaction(tx => payBills(tx, { paidOn: '2026-11-20', bankAccountId: checking, reference: 'W-123', method: 'intl_wire', feeCents: 4500, bills: [{ billId: a.id, amountCents: 30000 }, { billId: b.id, amountCents: 15000 }] }, userId))
+    expect(r.paymentGroup).toBeTruthy()
+    expect(r.paid.map(p => [p.payment.feeCents, p.payment.paymentGroup])).toEqual([[3000, r.paymentGroup], [1500, r.paymentGroup]])
+    expect((await loadBill(db, a.id)).status).toBe('paid')
+    expect((await loadBill(db, b.id)).status).toBe('paid')
+    // The matter's bill carries its 3000 share of the fee as a billable cost; the firm's bill's 1500 is the firm's.
+    expect(await balance('1300') - before.advanced).toBe(33000)
+    expect(await balance('6050') - before.fees).toBe(1500)
+    expect(before.bank - await balance('1000')).toBe(49500)
+    const loaded = await loadBill(db, a.id)
+    expect(loaded.payments[0]).toMatchObject({ groupCents: 45000, together: [{ vendor: 'Müller Patentanwälte', number: 'G-2' }] })
+
+    await db.transaction(tx => importBankFile(tx, checking, { fileName: 'g.csv', flip: false, preview: false, text: 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,11/20/2026,WIRE TO MULLER,-450.00,WIRE_OUTGOING,,\nDEBIT,11/20/2026,WIRE FEE,-45.00,FEE_TRANSACTION,,\n' }, userId))
+    const lines = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })) as any[]
+    expect(lines).toHaveLength(2)
+    for (const l of lines) {
+      const exact = l.candidates.find((c: any) => c.exact)
+      expect(exact?.together).toHaveLength(2)
+      await db.transaction(tx => matchToBooks(tx, l.id, exact.together))
+    }
+    expect((await loadBill(db, a.id)).payments[0]!.matched).toBe(true)
+    expect((await loadBill(db, b.id)).payments[0]!.matched).toBe(true)
+    for (const l of lines) await db.transaction(tx => undoTxn(tx, l.id, userId))
+    await db.execute(sql`delete from bank_transactions where status = 'new'`)
+  })
+
+  it('pays several bills through BILL at once: combined into one payment, recorded together when BILL takes the money', async () => {
+    const c = await loadBillCom(db)
+    const [v] = await db.select().from(contacts).where(eq(contacts.id, vendor))
+    bill.vendors.get(v!.billVendorId!).combinePayments = true
+    const a = await enter([{ accountId: acct['6750']!, description: 'Renewal', amountCents: 21000, matterId: matter }], 'B-1')
+    const b = await enter([{ accountId: acct['6100']!, description: 'Advice', amountCents: 11000, matterId: null }], 'B-2')
+    await expect(sendBillPayments(db, c, { method: 'ach', processOn: '2099-01-02', bills: [{ billId: a.id, amountCents: 21001 }, { billId: b.id, amountCents: 11000 }] }, userId)).rejects.toThrow(/more than is left/)
+    const orders = await sendBillPayments(db, c, { method: 'ach', processOn: '2099-01-02', bills: [{ billId: a.id, amountCents: 21000 }, { billId: b.id, amountCents: 11000 }] }, userId)
+    expect(orders).toHaveLength(2)
+    expect(new Set(orders.map(o => o.externalId)).size).toBe(1)
+    expect(orders[0]!.paymentGroup).toBeTruthy()
+    expect(orders[0]!.paymentGroup).toBe(orders[1]!.paymentGroup)
+    // ACH is 0.59 for the one payment, shared by amount.
+    expect(orders.map(o => o.feeCents).sort()).toEqual([20, 39])
+    expect(bill.bulk.at(-1)).toMatchObject({ processDate: '2099-01-02', fundingAccount: { id: 'bac01', vendorId: v!.billVendorId }, payments: [{ amount: 210 }, { amount: 110 }] })
+    // The same balance cannot go to BILL twice.
+    await expect(sendBillPayment(db, c, a.id, { method: 'ach', amountCents: 1, processOn: '2099-01-02' }, userId)).rejects.toThrow(/already sent to BILL/)
+
+    const { api } = await billComSession(c)
+    bill.payments.get(orders[0]!.externalId).singleStatus = 'PROCESSED'
+    bill.payments.get(orders[0]!.externalId).processDate = '2026-11-21'
+    const r = await syncVendorPayments(db, api, c.settings)
+    expect(r.recorded).toHaveLength(2)
+    const pa = (await loadBill(db, a.id)).payments
+    const pb = (await loadBill(db, b.id)).payments
+    expect(pa[0]).toMatchObject({ amountCents: 21000, groupCents: 32000 })
+    expect(pb[0]).toMatchObject({ amountCents: 11000, groupCents: 32000 })
+    // BILL's one withdrawal finds both.
+    await db.transaction(tx => importBankFile(tx, checking, { fileName: 'b.csv', flip: false, preview: false, text: 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,11/21/2026,BILL.COM PAYABLES,-320.00,ACH_DEBIT,,\n' }, userId))
+    const [l] = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })) as any[]
+    expect(l.candidates.find((x: any) => x.exact)?.together).toHaveLength(2)
+    await db.execute(sql`delete from bank_transactions where status = 'new'`)
+  })
+
+  it('without combining, BILL makes one payment per bill, and cancelling one leaves the other', async () => {
+    const c = await loadBillCom(db)
+    const [v] = await db.select().from(contacts).where(eq(contacts.id, vendor))
+    bill.vendors.get(v!.billVendorId!).combinePayments = false
+    const a = await enter([{ accountId: acct['6100']!, description: 'One', amountCents: 5000, matterId: null }], 'S-1')
+    const b = await enter([{ accountId: acct['6100']!, description: 'Two', amountCents: 7000, matterId: null }], 'S-2')
+    const orders = await sendBillPayments(db, c, { method: 'ach', processOn: '2099-01-02', bills: [{ billId: a.id, amountCents: 5000 }, { billId: b.id, amountCents: 7000 }] }, userId)
+    expect(new Set(orders.map(o => o.externalId)).size).toBe(2)
+    expect(orders.every(o => o.paymentGroup === null && o.feeCents === 59)).toBe(true)
+    await cancelBillPayment(db, c, orders[0]!.id)
+    const after = await db.select().from(vendorPaymentOrders).where(sql`${vendorPaymentOrders.id} in (${orders[0]!.id}, ${orders[1]!.id})`)
+    expect(after.map(o => o.status).sort()).toEqual(['canceled', 'scheduled'])
+    await cancelBillPayment(db, c, orders[1]!.id)
+  })
+
+  it('a combined payment made in BILL itself is found for each of its bills', async () => {
+    const c = await loadBillCom(db)
+    const a = await enter([{ accountId: acct['6100']!, description: 'X', amountCents: 3000, matterId: null }], 'D-1')
+    const b = await enter([{ accountId: acct['6100']!, description: 'Y', amountCents: 4000, matterId: null }], 'D-2')
+    const ea = (await sendBillToBill(db, c, a.id)).billExternalId
+    const eb = (await sendBillToBill(db, c, b.id)).billExternalId
+    const { api } = await billComSession(c)
+    const vendorId = bill.bills.get(ea).vendorId
+    bill.payments.set('stpD1', { id: 'stpD1', vendorId, amount: 70, billPayments: [{ billId: ea, amount: 30 }, { billId: eb, amount: 40 }], disbursementType: 'ACH', processDate: '2026-12-04', singleStatus: 'SCHEDULED' })
+    const r = await discoverBillPayments(db, api)
+    expect(r.found).toHaveLength(2)
+    const found = await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.externalId, 'stpD1'))
+    expect(found.map(o => o.amountCents).sort()).toEqual([3000, 4000])
+    expect(found[0]!.paymentGroup).toBe(found[1]!.paymentGroup)
+    expect(found.reduce((n, o) => n + o.feeCents, 0)).toBe(59)
   })
 })

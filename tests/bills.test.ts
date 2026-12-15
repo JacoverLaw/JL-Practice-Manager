@@ -6,11 +6,12 @@ import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, payments, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
-import { billForExpense, expenseBill, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
+import { billForExpense, expenseBill, markBillsPaid, payBills, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
 import { createDraft, issueInvoice } from '../server/utils/billing'
 import { postPaymentEntry } from '../server/utils/trust'
 import { putSetting } from '../server/utils/settings'
-import { BillInput, billState, billSuggestions, splitBillPayment } from '../shared/bills'
+import { BillInput, billSetSuggestion, billState, billSuggestions, splitBillPayment, splitByWeight } from '../shared/bills'
+import { wiseReference } from '../shared/vendorPayments'
 
 describe('bill arithmetic', () => {
   it('pays lines off in order, across several payments', () => {
@@ -28,6 +29,43 @@ describe('bill arithmetic', () => {
     expect(billSuggestions({ amountCents: -45000, description: 'ZELLE TO DANA REYES' }, open).map(b => b.id)).toEqual(['a', 'b'])
     expect(billSuggestions({ amountCents: -45000, description: 'ACH DEBIT' }, open).map(b => b.id)).toEqual(['b', 'a'])
     expect(billSuggestions({ amountCents: 45000, description: 'DEPOSIT' }, open)).toEqual([])
+  })
+  it('divides a fee across bills by amount, cent for cent', () => {
+    expect(splitByWeight(4000, [30000, 10000])).toEqual([3000, 1000])
+    expect(splitByWeight(100, [1, 1, 1])).toEqual([34, 33, 33])
+    expect(splitByWeight(0, [5, 5])).toEqual([0, 0])
+    expect(splitByWeight(7, [0, 0])).toEqual([7, 0])
+  })
+  it('finds several bills that add up to a withdrawal: marked paid together first, then one vendor\'s, named vendor first', () => {
+    const b = (id: string, vendorId: string, vendor: string, balanceCents: number, dueOn: string, marked: [string, string] | null = null) =>
+      ({ id, vendorId, vendor, number: id, billedOn: '2026-11-01', dueOn, balanceCents, markedPaidOn: marked?.[0] ?? null, markedPaidFrom: marked?.[1] ?? null })
+    const open = [
+      b('a', 'v1', 'Dana Reyes Design', 10000, '2026-11-10'),
+      b('b', 'v1', 'Dana Reyes Design', 20000, '2026-11-20'),
+      b('c', 'v1', 'Dana Reyes Design', 5000, '2026-11-05'),
+      b('d', 'v2', 'Regus Management Group', 25000, '2026-11-02'),
+      b('e', 'v2', 'Regus Management Group', 5000, '2026-11-03'),
+      b('f', 'v3', 'Courier Co', 1000, '2026-11-03', ['2026-11-15', 'chk']),
+      b('g', 'v4', 'Print Shop', 2000, '2026-11-04', ['2026-11-15', 'chk'])
+    ]
+    const ids = (r: ReturnType<typeof billSetSuggestion>) => r?.map(x => x.id) ?? null
+    // Both vendors have bills adding up to 300.00; the one named in the description wins, oldest due first.
+    expect(ids(billSetSuggestion({ amountCents: -30000, description: 'ZELLE TO DANA REYES' }, open))).toEqual(['a', 'b'])
+    expect(ids(billSetSuggestion({ amountCents: -30000, description: 'REGUS' }, open))).toEqual(['d', 'e'])
+    // Marked paid the same day from this account: those first, whatever the vendors.
+    expect(ids(billSetSuggestion({ amountCents: -3000, description: 'CHECK 1042', bankAccountId: 'chk' }, open))).toEqual(['f', 'g'])
+    expect(ids(billSetSuggestion({ amountCents: -3000, description: 'CHECK 1042', bankAccountId: 'card' }, open))).toBeNull()
+    // One bill alone fits: no set. Nothing adds up: none.
+    expect(billSetSuggestion({ amountCents: -25000, description: 'X' }, open)).toBeNull()
+    expect(billSetSuggestion({ amountCents: -99999, description: 'X' }, open)).toBeNull()
+    expect(billSetSuggestion({ amountCents: 30000, description: 'X' }, open)).toBeNull()
+  })
+  it('names the invoices in a Wise reference when they fit', () => {
+    expect(wiseReference(['HK-77'])).toBe('Inv HK-77')
+    expect(wiseReference(['HK-1', 'HK-2'])).toBe('Inv HK-1 HK-2')
+    expect(wiseReference(['2026-0001', '2026-0002'])).toBe('2 invoices')
+    expect(wiseReference([null])).toBe('Payment')
+    expect(wiseReference(['A', null])).toBe('2 invoices')
   })
   it('describes where a bill stands', () => {
     expect(billState({ status: 'open', dueOn: '2026-12-10', paidCents: 0 }, '2026-12-01').label).toBe('Unpaid')
@@ -349,5 +387,39 @@ suite('bills', () => {
     await db.transaction(tx => putSetting(tx, 'books', { lockedThrough: '2026-11-30' }))
     await expect(pay(b!.id, 100, checking, '2026-11-29')).rejects.toThrow(/closed through/)
     await db.transaction(tx => putSetting(tx, 'books', { lockedThrough: null }))
+  })
+
+  it('several expenses marked paid with one check wait together, and the check\'s line pays all of them in one click', async () => {
+    const save2 = (number: string, cents: number) => save(null, { number, lines: [{ accountId: acct['6100']!, description: 'Work', amountCents: cents, matterId: null }] }).then(r => r.bill)
+    const a = await save2('MP-1', 12300)
+    const b = await save2('MP-2', 4500)
+    await expect(db.transaction(tx => markBillsPaid(tx, { billIds: [a.id, b.id], on: '2026-11-25', from: trust }))).rejects.toThrow(/trust/)
+    await db.transaction(tx => markBillsPaid(tx, { billIds: [a.id, b.id], on: '2026-11-25', from: checking }))
+    expect((await listBills(db, { status: 'waiting' }, '2026-11-26')).rows.map(r => r.number).sort()).toEqual(['MP-1', 'MP-2'])
+    await bring(checking, 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nCHECK,11/27/2026,CHECK 1042,-168.00,CHECK_PAID,,1042\n')
+    const l = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 }) as any[]).find(x => x.amountCents === -16800)
+    expect(l.bills).toEqual([])
+    expect(l.billSet.map((x: any) => x.number).sort()).toEqual(['MP-1', 'MP-2'])
+    await db.transaction(tx => payBillsFromBank(tx, l.id, { bills: l.billSet.map((x: any) => ({ billId: x.id, amountCents: x.balanceCents })) }, userId))
+    const pa = (await loadBill(db, a.id)).payments
+    expect((await loadBill(db, a.id)).status).toBe('paid')
+    expect(pa[0]).toMatchObject({ groupCents: 16800, matched: true, reference: '1042' })
+    expect((await loadBill(db, b.id)).markedPaidOn).toBeNull()
+  })
+
+  it('one payment recorded for several bills from different vendors leaves one bank line to match them all', async () => {
+    const one = (await save(null, { number: 'R-1', lines: [{ accountId: acct['6100']!, description: 'A', amountCents: 7300, matterId: null }] })).bill
+    const two = (await db.transaction(tx => saveBill(tx, null, BillInput.parse({ vendorId: landlord, billedOn: '2026-11-01', number: 'R-2', lines: [{ accountId: acct['6100']!, description: 'B', amountCents: 2900, matterId: null }] }), userId))).bill
+    await expect(db.transaction(tx => payBills(tx, { paidOn: '2026-11-28', bankAccountId: checking, reference: null, method: 'ach', feeCents: 0, bills: [{ billId: one.id, amountCents: 7300 }, { billId: one.id, amountCents: 1 }] }, userId))).rejects.toThrow(/twice/)
+    await expect(db.transaction(tx => payBills(tx, { paidOn: '2026-11-28', bankAccountId: checking, reference: null, method: 'ach', feeCents: 0, bills: [{ billId: one.id, amountCents: 7300 }, { billId: two.id, amountCents: 2901 }] }, userId))).rejects.toThrow(/more than the balance/)
+    // Nothing was kept from the refused attempt.
+    expect((await loadBill(db, one.id)).paidCents).toBe(0)
+    await db.transaction(tx => payBills(tx, { paidOn: '2026-11-28', bankAccountId: checking, reference: null, method: 'ach', feeCents: 0, bills: [{ billId: one.id, amountCents: 7300 }, { billId: two.id, amountCents: 2900 }] }, userId))
+    await bring(checking, 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,11/28/2026,ONLINE PAYMENT,-102.00,ACH_DEBIT,,\n')
+    const l = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 }) as any[]).find(x => x.amountCents === -10200)
+    const exact = l.candidates.find((c: any) => c.exact)
+    expect(exact.together).toHaveLength(2)
+    await db.transaction(tx => matchToBooks(tx, l.id, exact.together))
+    expect((await loadBill(db, two.id)).payments[0]).toMatchObject({ matched: true, together: [{ number: 'R-1' }] })
   })
 })

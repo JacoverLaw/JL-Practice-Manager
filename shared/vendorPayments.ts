@@ -101,6 +101,14 @@ export const BillPayInput = z.object({
 })
 export type BillPayInput = z.infer<typeof BillPayInput>
 
+/** One BILL payment for several bills: BILL combines a vendor's bills into one payment when the vendor is set to. */
+export const BillPayManyInput = z.object({
+  method: z.enum(BILL_METHODS),
+  processOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: z.number().int().min(1).max(100_000_000) })).min(2, 'Choose at least two expenses').max(50)
+})
+export type BillPayManyInput = z.infer<typeof BillPayManyInput>
+
 /**
  * BILL's payment status in our words. `out` means the money has left the bank,
  * which is when a cash-basis payment counts.
@@ -154,6 +162,24 @@ export const WisePayInput = z.object({
   matchBill: z.boolean().default(false)
 })
 export type WisePayInput = z.infer<typeof WisePayInput>
+
+/** One Wise transfer for several bills of one vendor. */
+export const WisePayManyInput = WisePayInput.extend({ billIds: z.array(z.string().uuid()).min(2, 'Choose at least two expenses').max(50) })
+export type WisePayManyInput = z.infer<typeof WisePayManyInput>
+export const WiseQuoteManyInput = z.object({
+  billIds: z.array(z.string().uuid()).min(2).max(50),
+  amountCents: z.number().int().min(1).max(100_000_000).optional(),
+  targetAmount: z.number().positive().max(1_000_000_000).optional()
+}).refine(v => !!v.amountCents !== !!v.targetAmount, 'Enter the amount to pay.')
+
+/** A transfer reference that names the vendor's invoices, within the 18 characters banks pass on. */
+export function wiseReference(numbers: (string | null)[]) {
+  const clean = numbers.map(n => (n ?? '').replace(/[^A-Za-z0-9\-]/g, '')).filter(Boolean)
+  if (numbers.length === 1 && clean.length === 1) return `Inv ${clean[0]}`.slice(0, 18)
+  const listed = `Inv ${clean.join(' ')}`
+  if (clean.length === numbers.length && listed.length <= 18) return listed
+  return numbers.length === 1 ? 'Payment' : `${numbers.length} invoices`
+}
 
 export const WiseQuoteInput = z.object({
   /** Dollars the vendor gets, when they are paid in USD. */

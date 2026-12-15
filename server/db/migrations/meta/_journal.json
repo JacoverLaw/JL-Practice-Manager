@@ -316,6 +316,13 @@
       "when": 1797353887431,
       "tag": "0044_bank_write_offs",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797359732732,
+      "tag": "0045_pay_several_bills",
+      "breakpoints": true
     }
   ]
 }

@@ -14,6 +14,8 @@ export interface BankLine {
   id: string, postedOn: string, description: string, amountCents: number, checkNumber: string | null, bankType: string | null
   invoices: OpenInvoice[]
   bills: OpenBill[]
+  /** Several unpaid expenses that together make up this withdrawal, when no single one does. */
+  billSet?: OpenBill[] | null
   costs?: UnpaidCost[]
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
   candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean, together?: string[] | null }[]
@@ -123,7 +125,7 @@ const billTotal = computed(() => Object.values(billAmounts).reduce((n, v) => n +
 const billLeft = computed(() => total.value - billTotal.value)
 const billsListed = computed(() => {
   const q = billSearch.value.trim().toLowerCase()
-  const suggested = new Set((props.line?.bills ?? []).map(b => b.id))
+  const suggested = new Set([...(props.line?.bills ?? []), ...(props.line?.billSet ?? [])].map(b => b.id))
   return (props.openBills ?? [])
     .filter(b => !q || `${b.vendor} ${b.number ?? ''}`.toLowerCase().includes(q))
     .sort((a, b) => Number(suggested.has(b.id)) - Number(suggested.has(a.id)) || Number(b.id in billAmounts) - Number(a.id in billAmounts))
@@ -172,7 +174,8 @@ watch(() => [props.line?.id, props.start], () => {
   for (const k of Object.keys(billAmounts)) delete billAmounts[k]
   const owed = props.line.bills[0]
   if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
-  costId.value = owed ? undefined : props.line.costs?.[0]?.id
+  else for (const b of props.line.billSet ?? []) billAmounts[b.id] = (b.balanceCents / 100).toFixed(2)
+  costId.value = owed || props.line.billSet?.length ? undefined : props.line.costs?.[0]?.id
   method.value = guessPaymentMethod(props.line.description, props.line.bankType)
   parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
@@ -352,6 +355,10 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
         <div v-else-if="mode === 'bill'" class="space-y-3">
           <p class="text-sm text-muted">
             Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first.
+          </p>
+          <p v-if="!line.bills.length && line.billSet?.length" class="flex items-start gap-2 rounded-md border border-info/40 bg-info/5 px-3 py-2 text-sm">
+            <UIcon name="i-lucide-layers" class="size-4 mt-0.5 text-info shrink-0" />
+            <span>{{ line.billSet.length }} expenses {{ new Set(line.billSet.map(b => b.vendorId)).size === 1 ? `from ${line.billSet[0]!.vendor}` : '' }} add up to this {{ line.billSet.some(b => b.markedPaidOn) ? 'and were marked paid together' : 'payment' }}, so they are ticked. Untick any it did not pay.</span>
           </p>
           <UInput v-model="billSearch" icon="i-lucide-search" placeholder="Search by vendor or their invoice number" class="w-full" />
           <ul v-if="billsListed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">

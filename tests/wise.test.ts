@@ -10,7 +10,7 @@ import { accountTotals } from '../server/utils/accounting'
 import { loadBill, saveBill } from '../server/utils/bills'
 import { releaseFromBill, loadBillCom } from '../server/utils/billcom'
 import {
-  cancelWisePayment, ensureWiseBankAccount, findWiseRecipients, linkWiseRecipient, loadWise, saveWise, sendWisePayment,
+  cancelWisePayment, ensureWiseBankAccount, findWiseRecipients, linkWiseRecipient, loadWise, saveWise, sendWisePayment, sendWiseTransfer,
   syncWisePayments, wiseApi, wiseBalances, wisePaths, wiseProfiles, wiseQuote, wiseSession
 } from '../server/utils/wise'
 import { BillInput } from '../shared/bills'
@@ -446,6 +446,35 @@ suite('Wise payments', () => {
     expect(wise.transfers.get(o!.externalId.replace('wise:', '')).status).toBe('cancelled')
     expect((await loadBill(db, b.id))).toMatchObject({ status: 'open', paidCents: 0 })
     expect((await db.select().from(bills).where(eq(bills.id, b.id)))[0]!.status).toBe('open')
+  })
+
+  it('pays two HKD invoices with one transfer: each changed to its share of the dollars and the fee, and the one statement line matches both', async () => {
+    const c = await loadWise(db)
+    const { api, paths } = wiseSession(c)
+    const a = await enter(hk, [{ accountId: acct['1300']!, description: 'Office action response', amountCents: 40000, matterId: matter }], 'HK-1')
+    const b = await enter(hk, [{ accountId: acct['6100']!, description: 'Search', amountCents: 50000, matterId: null }], 'HK-2')
+    const recipient = (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!
+    const q = await wiseQuote(api, paths, '22', recipient, { targetAmount: 7800 })
+    await expect(sendWiseTransfer(db, c, [a.id, b.id], { quoteId: q.id, matchBill: false }, userId)).rejects.toThrow(/\$900.00 is owed/)
+    const other = await enter(de, [{ accountId: acct['6100']!, description: 'X', amountCents: 100, matterId: null }], 'M-9')
+    await expect(sendWiseTransfer(db, c, [a.id, other.id], { quoteId: q.id, matchBill: true }, userId)).rejects.toThrow(/one vendor/)
+
+    const orders = await sendWiseTransfer(db, c, [a.id, b.id], { quoteId: q.id, matchBill: true }, userId)
+    expect(orders).toHaveLength(2)
+    expect(new Set(orders.map(o => o.externalId)).size).toBe(1)
+    expect(orders.every(o => o.status === 'paid' && o.paymentGroup && o.paymentGroup === orders[0]!.paymentGroup)).toBe(true)
+    // $1,000 split 4:5, and Wise's $4.12 fee with it.
+    expect(orders.map(o => [o.amountCents, o.feeCents, Number(o.targetAmount)]).sort()).toEqual([[44444, 183, 3466.63], [55556, 229, 4333.37]])
+    expect([...wise.transfers.values()].at(-1).details.reference).toBe('Inv HK-1 HK-2')
+    expect(await loadBill(db, a.id)).toMatchObject({ status: 'paid', totalCents: 44444 })
+    expect(await loadBill(db, b.id)).toMatchObject({ status: 'paid', totalCents: 55556 })
+    expect((await loadBill(db, a.id)).payments[0]).toMatchObject({ groupCents: 100000, together: [{ number: 'HK-2' }] })
+
+    const ref = `TRANSFER-${orders[0]!.externalId.slice(5)}`
+    const statement = { transactions: [{ type: 'DEBIT', date: new Date().toISOString(), amount: { value: -1004.12, currency: 'USD' }, details: { type: 'TRANSFER', description: 'Sent money to Chang Tsi & Partners' }, referenceNumber: ref }], endOfStatementBalance: { value: 0, currency: 'USD' } }
+    const r = await syncWiseFeed(db, c, (async () => statement) as any)
+    expect(r).toMatchObject({ added: 1, matched: 1 })
+    expect((await wiseLinesIn(db, wiseBank)).find(l => l.fingerprint === `wise:${ref}`)!.status).toBe('matched')
   })
 })
 

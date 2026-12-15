@@ -34,6 +34,25 @@ async function done(message: string) {
 }
 defineExpose({ add: () => openBill(null) })
 
+// Ticking several unpaid expenses to pay them with one payment.
+const picked = ref<string[]>([])
+const canPick = computed(() => view.value === 'open' || view.value === 'waiting' || view.value === 'all')
+const pickable = computed(() => rows.value.filter(r => r.status === 'open'))
+const pickedRows = computed(() => pickable.value.filter(r => picked.value.includes(r.id)))
+const pickedCents = computed(() => pickedRows.value.reduce((n, r) => n + r.totalCents - r.paidCents, 0))
+const pickedVendors = computed(() => new Set(pickedRows.value.map(r => r.vendorId)).size)
+const allPicked = computed(() => pickable.value.length > 0 && pickable.value.every(r => picked.value.includes(r.id)))
+const togglePick = (id: string) => picked.value = picked.value.includes(id) ? picked.value.filter(x => x !== id) : [...picked.value, id]
+const toggleAll = () => picked.value = allPicked.value ? [] : pickable.value.map(r => r.id)
+/** Ticks every unpaid expense from the same vendor as this one. */
+const pickVendor = (vendorId: string) => picked.value = [...new Set([...picked.value, ...pickable.value.filter(r => r.vendorId === vendorId).map(r => r.id)])]
+watch(view, () => picked.value = [])
+const payManyOpen = ref(false)
+async function paidMany(message: string) {
+  picked.value = []
+  await done(message)
+}
+
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : ''
 const t = computed(() => data.value?.totals)
@@ -98,11 +117,23 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
       <UButton icon="i-lucide-plus" label="New expense" @click="openBill(null)" />
     </div>
 
+    <div v-if="canPick && pickedRows.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+      <span class="font-medium">{{ count(pickedRows.length, 'expense', 'expenses') }} ticked</span>
+      <span class="text-muted">· {{ formatCents(pickedCents) }} owed{{ pickedVendors > 1 ? ` to ${pickedVendors} vendors` : ` to ${pickedRows[0]!.vendor}` }}</span>
+      <span class="flex-1" />
+      <UButton v-if="pickedVendors === 1" color="neutral" variant="ghost" size="xs" :label="`Tick all from ${pickedRows[0]!.vendor}`" @click="pickVendor(pickedRows[0]!.vendorId)" />
+      <UButton color="neutral" variant="ghost" size="xs" label="Clear" @click="picked = []" />
+      <UButton size="sm" icon="i-lucide-banknote" :label="pickedRows.length === 1 ? 'Pay it' : `Pay ${pickedRows.length} at once`" @click="pickedRows.length === 1 ? openBill(pickedRows[0]!.id, true) : payManyOpen = true" />
+    </div>
+
     <UCard v-if="view !== 'vendors'" :ui="{ body: 'p-0 sm:p-0' }">
       <div v-if="rows.length" class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
+              <th v-if="canPick" class="py-2 pl-4 w-8">
+                <UCheckbox :model-value="allPicked" :disabled="!pickable.length" aria-label="Tick every unpaid expense" @update:model-value="toggleAll" />
+              </th>
               <th class="py-2 px-4 font-medium">
                 Vendor
               </th>
@@ -128,7 +159,10 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
             </tr>
           </thead>
           <tbody class="divide-y divide-default">
-            <tr v-for="r in rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" :class="r.status === 'void' ? 'text-muted' : ''" @click="openBill(r.id)">
+            <tr v-for="r in rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" :class="[r.status === 'void' ? 'text-muted' : '', picked.includes(r.id) ? 'bg-primary/5' : '']" @click="openBill(r.id)">
+              <td v-if="canPick" class="py-2.5 pl-4 w-8" @click.stop>
+                <UCheckbox v-if="r.status === 'open'" :model-value="picked.includes(r.id)" :aria-label="`Tick the expense from ${r.vendor}${r.number ? ` No. ${r.number}` : ''}`" @update:model-value="togglePick(r.id)" />
+              </td>
               <td class="py-2.5 px-4">
                 <div class="font-medium text-highlighted">
                   {{ r.vendor }}
@@ -245,5 +279,6 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
     </UCard>
 
     <ExpenseModal v-model:open="modalOpen" :bill-id="current" :paying="paying" start="firm" @done="done" />
+    <PayBillsModal v-model:open="payManyOpen" :bill-ids="pickedRows.map(r => r.id)" @done="paidMany" />
   </div>
 </template>

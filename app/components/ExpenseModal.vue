@@ -52,7 +52,8 @@ interface Loaded {
   totalCents: number, paidCents: number, status: string, billExternalId: string | null, markedPaidOn: string | null, markedPaidFrom: string | null
   files: ExpenseFileMeta[]
   lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, billable: boolean, category: string | null }[]
-  payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, paidPersonally: boolean, bankTransactionId: string | null, matched: boolean }[]
+  payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, paidPersonally: boolean, bankTransactionId: string | null, matched: boolean
+    together: { vendor: string, number: string | null }[] | null, groupCents: number | null }[]
   orders: { id: string, provider: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null, targetCurrency: string | null, targetAmount: string | null, rate: string | null }[]
 }
 /** One part of a split: a client cost on a matter, or a firm expense (optionally tied to a matter). */
@@ -674,7 +675,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <ul class="divide-y divide-default rounded-md border border-default text-sm">
             <li v-for="p in bill.payments" :key="p.id" class="flex items-center gap-3 px-3 py-2">
               <span class="text-muted whitespace-nowrap">{{ date(p.paidOn) }}</span>
-              <span class="flex-1 truncate">From {{ p.from }}<span v-if="p.method" class="text-muted"> · {{ methodLabel(p.method) }}</span><span v-if="p.reference" class="text-muted"> · {{ p.reference }}</span><span v-if="p.feeCents" class="text-muted"> · fee {{ formatCents(p.feeCents) }}</span></span>
+              <span class="flex-1 truncate">From {{ p.from }}<span v-if="p.method" class="text-muted"> · {{ methodLabel(p.method) }}</span><span v-if="p.reference" class="text-muted"> · {{ p.reference }}</span><span v-if="p.feeCents" class="text-muted"> · fee {{ formatCents(p.feeCents) }}</span>
+                <span v-if="p.together?.length" class="block text-xs text-muted truncate" :title="p.together.map(t => `${t.vendor}${t.number ? ` No. ${t.number}` : ''}`).join(', ')">
+                  Part of one payment of {{ formatCents(p.groupCents ?? 0) }} with {{ p.together.length === 1 ? `${p.together[0]!.vendor}${p.together[0]!.number ? ` No. ${p.together[0]!.number}` : ''}` : `${p.together.length} other expenses` }}
+                </span></span>
               <UBadge v-if="p.matched" color="success" variant="subtle" size="sm" label="Seen at the bank" />
               <span class="tabular-nums">{{ formatCents(p.amountCents) }}</span>
               <UButton

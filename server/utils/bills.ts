@@ -1,7 +1,8 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, bankTransactions, billLines, billPayments, bills, contacts, expenseFiles, expenses, ledgerAccounts, matters, vendorPaymentOrders } from '../db/schema'
 import { clientCostAccount } from '#shared/billing'
-import { WAITING_DAYS, expenseBillBlock, splitBillPayment, type BillInput, type BillPaymentInput, type OpenBill } from '#shared/bills'
+import { randomUUID } from 'node:crypto'
+import { WAITING_DAYS, expenseBillBlock, splitBillPayment, splitByWeight, type BillInput, type BillPaymentInput, type MarkBillsPaidInput, type OpenBill, type PayBillsInput } from '#shared/bills'
 import { PaymentFees, allocateFee, feeDescription, type PayMethod } from '#shared/vendorPayments'
 import { getSetting } from './settings'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
@@ -210,7 +211,7 @@ export async function loadPaymentFees(db: Db | Tx) {
  * matter, booked as a cost advanced, when the firm passes fees on; the rest is
  * the firm's bank fee.
  */
-export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInput, 'method' | 'feeCents'> & { method?: PayMethod | null, feeCents?: number }, userId: string | null, bankTransactionId: string | null = null) {
+export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInput, 'method' | 'feeCents'> & { method?: PayMethod | null, feeCents?: number, paymentGroup?: string | null }, userId: string | null, bankTransactionId: string | null = null) {
   const bill = await lockBill(tx, billId)
   if (bill.status === 'void') throw ledgerFail(409, 'This bill is void.')
   const balance = bill.totalCents - bill.paidCents
@@ -249,7 +250,7 @@ export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInp
   })
   const [payment] = await tx.insert(billPayments).values({
     billId, paidOn: input.paidOn, amountCents: input.amountCents, bankAccountId: from?.id ?? null, paidPersonally: !from, reference: input.reference ?? null,
-    method: input.method ?? null, feeCents, journalEntryId, bankTransactionId, createdBy: userId
+    method: input.method ?? null, feeCents, journalEntryId, bankTransactionId, paymentGroup: input.paymentGroup ?? null, createdBy: userId
   }).returning()
   const costUser = userId ?? bill.createdBy
   for (const f of fees) {
@@ -264,6 +265,49 @@ export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInp
   // Once money is recorded, any "paid, waiting for the bank" note has done its job.
   await tx.update(bills).set({ markedPaidOn: null, markedPaidFrom: null }).where(eq(bills.id, billId))
   return { payment: payment!, bill: await recalcBill(tx, billId), journalEntryId, bankLedgerAccountId: from?.ledgerAccountId ?? null }
+}
+
+/**
+ * One payment (a check, a wire, an ACH) that covers several bills, possibly
+ * from different vendors. Each bill gets its own payment and entry, as if
+ * paid alone, and they share a group so the one bank line finds them all
+ * together. A fee for sending it is divided across the bills in proportion,
+ * so each client's matter carries only its share.
+ */
+export async function payBills(tx: Tx, input: PayBillsInput, userId: string | null) {
+  if (new Set(input.bills.map(b => b.billId)).size !== input.bills.length) throw ledgerFail(400, 'The same expense was chosen twice.')
+  const fees = splitByWeight(input.bankAccountId ? input.feeCents : 0, input.bills.map(b => b.amountCents))
+  const paymentGroup = input.bills.length > 1 ? randomUUID() : null
+  const done = []
+  for (const [i, part] of input.bills.entries()) {
+    const r = await payBill(tx, part.billId, {
+      paidOn: input.paidOn, amountCents: part.amountCents, bankAccountId: input.bankAccountId, reference: input.reference,
+      method: input.method, feeCents: fees[i]!, paymentGroup
+    }, userId)
+    done.push({ billId: part.billId, payment: r.payment, bill: r.bill })
+  }
+  return { paymentGroup, paid: done }
+}
+
+/**
+ * Several bills paid with one payment that the bank feed has not shown yet:
+ * nothing posts; each waits, marked paid on that day from that account, and
+ * the bank line is offered all of them together when it arrives.
+ */
+export async function markBillsPaid(tx: Tx, input: MarkBillsPaidInput) {
+  if (new Set(input.billIds).size !== input.billIds.length) throw ledgerFail(400, 'The same expense was chosen twice.')
+  const [from] = await tx.select().from(bankAccounts).where(eq(bankAccounts.id, input.from)).limit(1)
+  if (!from) throw ledgerFail(400, 'That bank account no longer exists.')
+  if (from.kind === 'trust') throw ledgerFail(409, 'Firm costs are never paid from the trust account.')
+  if (input.on > firmToday()) throw ledgerFail(400, 'The date paid cannot be in the future.')
+  const marked = []
+  for (const id of input.billIds) {
+    const bill = await lockBill(tx, id)
+    if (bill.status !== 'open') throw ledgerFail(409, `${bill.number ? `Expense ${bill.number}` : 'One of the expenses'} is ${bill.status === 'void' ? 'deleted' : 'already paid'}.`)
+    const [b] = await tx.update(bills).set({ markedPaidOn: input.on, markedPaidFrom: from.id, updatedAt: new Date() }).where(eq(bills.id, id)).returning()
+    marked.push(b!)
+  }
+  return marked
 }
 
 /** Takes a payment back off a bill and reverses its entry in the books, with any fee it passed on to a client. */
@@ -285,7 +329,7 @@ const balance = sql<number>`${bills.totalCents} - ${bills.paidCents}`.mapWith(Nu
 /** Bills still owed, soonest due first. */
 export async function openBills(db: Db | Tx): Promise<OpenBill[]> {
   return await db.select({
-    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn, balanceCents: balance, markedPaidOn: bills.markedPaidOn
+    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn, balanceCents: balance, markedPaidOn: bills.markedPaidOn, markedPaidFrom: bills.markedPaidFrom
   }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
     .where(eq(bills.status, 'open'))
     .orderBy(sql`coalesce(${bills.dueOn}, ${bills.billedOn})`, asc(bills.createdAt)).limit(5000)
@@ -347,6 +391,9 @@ export async function loadBill(db: Db | Tx, id: string) {
   const paid = await db.select({
     id: billPayments.id, paidOn: billPayments.paidOn, amountCents: billPayments.amountCents, reference: billPayments.reference,
     method: billPayments.method, feeCents: billPayments.feeCents, from: sql<string>`coalesce(${bankAccounts.name}, 'you, personally')`, paidPersonally: billPayments.paidPersonally, bankTransactionId: billPayments.bankTransactionId,
+    /** The other bills the same payment covered, and the payment's whole amount. */
+    together: sql<{ vendor: string, number: string | null }[] | null>`(select json_agg(json_build_object('vendor', c.display_name, 'number', ob.number) order by ob.billed_on) from bill_payments o join bills ob on ob.id = o.bill_id join contacts c on c.id = ob.vendor_id where o.payment_group = ${billPayments.paymentGroup} and o.id <> ${billPayments.id})`,
+    groupCents: sql<number | null>`(select sum(o.amount_cents)::int from bill_payments o where o.payment_group = ${billPayments.paymentGroup})`,
     matched: sql<boolean>`exists (select 1 from bank_matches bm join journal_lines jl on jl.id = bm.journal_line_id where jl.entry_id = ${billPayments.journalEntryId})`
   }).from(billPayments).leftJoin(bankAccounts, eq(bankAccounts.id, billPayments.bankAccountId))
     .where(eq(billPayments.billId, id)).orderBy(asc(billPayments.paidOn), asc(billPayments.createdAt))
