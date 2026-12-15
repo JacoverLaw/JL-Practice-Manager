@@ -203,6 +203,24 @@ export async function cancelPaymentLink(db: Db, api: ConfidoApi, invoiceId: stri
 }
 
 /**
+ * Closes the open links of invoices that nothing is owed on any more, such as
+ * after the rest was written off. Never fails the caller: a link left open is
+ * closed by the next check of online payments anyway.
+ */
+export async function closeSettledLinks(db: Db, invoiceIds: string[]) {
+  const open = invoiceIds.length
+    ? await db.select({ invoiceId: paymentLinks.invoiceId }).from(paymentLinks).innerJoin(invoices, eq(invoices.id, paymentLinks.invoiceId))
+        .where(and(inArray(paymentLinks.invoiceId, invoiceIds), eq(paymentLinks.status, 'open'), sql`${invoices.totalCents} <= ${invoices.paidCents}`))
+    : []
+  if (!open.length) return
+  try {
+    const { api } = await savedConfidoApi(db)
+    for (const l of open) await cancelPaymentLink(db, api, l.invoiceId).catch(() => null)
+  }
+  catch { /* Confido not reachable or not connected: the regular check closes it. */ }
+}
+
+/**
  * Makes a link for an email when Confido is set up for that, without ever
  * stopping the email: a problem is returned as words to show instead.
  */

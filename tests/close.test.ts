@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankTransactions, contacts, expenses, invoices, journalLines, ledgerAccounts, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
+import { bankAccounts, bankTransactions, contacts, expenses, invoiceCredits, invoices, journalLines, ledgerAccounts, matterStatuses, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice } from '../server/utils/billing'
 import { recordTrust, removePayment } from '../server/utils/trust'
 import { guessPaymentMethod } from '../shared/bank'
@@ -268,5 +268,42 @@ suite('payees and client costs from the bank', () => {
     // Trust deposits never pay an invoice this way.
     const trustLine = (await db.select().from(bankTransactions).where(sql`${bankTransactions.description} = 'ZELLE TO DANA REYES' and ${bankTransactions.status} = 'new'`))[0]!
     await expect(db.transaction(tx => payInvoicesFromBank(tx, trustLine.id, { invoices: [{ invoiceId, amountCents: 1500 }], method: 'check' }, userId))).rejects.toThrow(/operating account/)
+  })
+
+  it('writes off what a short deposit leaves owing on an invoice, and takes it back on undo', async () => {
+    await db.insert(timeEntries).values({ matterId, userId, rateCents: 30000, workedOn: '2026-11-14', minutes: 60, description: 'Review' })
+    const invoiceId = await db.transaction(async (tx) => {
+      const draft = await createDraft(tx, { matterId }, userId)
+      return (await issueInvoice(tx, draft.id, '2026-11-15')).id
+    })
+    const inv = async () => (await db.select().from(invoices).where(eq(invoices.id, invoiceId)))[0]!
+    expect((await inv()).totalCents).toBe(30000)
+    await db.transaction(tx => importBankFile(tx, checking, { fileName: 'w.csv', text: 'Details,Posting Date,Description,Amount,Type\nCREDIT,11/20/2026,WIRE IN SHORTPAY CO,285.00,WIRE_INCOMING\n', flip: false, preview: false }, userId))
+    const dep = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 })).find(l => l.description.includes('SHORTPAY'))!
+    const pay = (writeOffCents: number | null, writeOffReason?: string) =>
+      db.transaction(tx => payInvoicesFromBank(tx, dep.id, { invoices: [{ invoiceId, amountCents: 28500, writeOffCents }], method: 'wire', writeOffReason }, userId))
+
+    // Only the whole rest can be written off this way.
+    await expect(pay(1000)).rejects.toThrow(/left owing/)
+    expect(await db.$count(payments, eq(payments.invoiceId, invoiceId))).toBe(0)
+
+    const income = async () => (await accountTotals(db)).find(a => a.code === '4000')!.balanceCents
+    const before = await income()
+    const done = await pay(1500, 'Wire fee taken by the bank')
+    expect(done.writtenOff).toMatchObject([{ invoiceId, amountCents: 1500 }])
+    expect(await inv()).toMatchObject({ paidCents: 28500, creditedCents: 1500, totalCents: 28500, status: 'paid' })
+    const [credit] = await db.select().from(invoiceCredits).where(eq(invoiceCredits.invoiceId, invoiceId))
+    expect(credit).toMatchObject({ amountCents: 1500, creditedOn: '2026-11-20', reason: 'Wire fee taken by the bank', bankTransactionId: dep.id })
+    // Cash basis: only the money that came in is income.
+    expect(await income()).toBe(before + 28500)
+
+    await db.transaction(tx => undoTxn(tx, dep.id, userId))
+    expect(await inv()).toMatchObject({ paidCents: 0, creditedCents: 0, totalCents: 30000, status: 'issued' })
+    expect(await db.$count(invoiceCredits, eq(invoiceCredits.invoiceId, invoiceId))).toBe(0)
+    expect(await income()).toBe(before)
+
+    // Without the write-off the rest stays owing.
+    await pay(null)
+    expect(await inv()).toMatchObject({ paidCents: 28500, creditedCents: 0, status: 'issued' })
   })
 })
