@@ -111,11 +111,12 @@ async function autoMatch(tx: Tx, lineId: string, line: WiseStatementLine, ledger
   const total = Math.abs(line.amountCents)
   const transfer = /^TRANSFER-(\d+)$/.exec(line.ref)
   if (transfer) {
-    const [order] = await tx.select({ entryId: billPayments.journalEntryId }).from(vendorPaymentOrders)
+    // A transfer that paid several bills has a payment, and an entry, for each.
+    const entries = new Set((await tx.select({ entryId: billPayments.journalEntryId }).from(vendorPaymentOrders)
       .innerJoin(billPayments, eq(billPayments.id, vendorPaymentOrders.billPaymentId))
-      .where(eq(vendorPaymentOrders.externalId, `wise:${transfer[1]}`)).limit(1)
-    if (!order) return false
-    const mine = open.filter(l => l.entryId === order.entryId && !l.in)
+      .where(eq(vendorPaymentOrders.externalId, `wise:${transfer[1]}`))).map(o => o.entryId))
+    if (!entries.size) return false
+    const mine = open.filter(l => entries.has(l.entryId) && !l.in)
     if (!mine.length || mine.reduce((n, l) => n + l.amountCents, 0) !== total) return false
     await matchToBooks(tx, lineId, mine.map(l => l.lineId))
     return true

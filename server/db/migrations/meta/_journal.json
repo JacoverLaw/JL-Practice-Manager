@@ -309,6 +309,13 @@
       "when": 1796915447217,
       "tag": "0043_wise",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797353889243,
+      "tag": "0044_pay_several_bills",
+      "breakpoints": true
     }
   ]
 }

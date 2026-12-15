@@ -896,10 +896,16 @@ export const billPayments = pgTable('bill_payments', {
   method: text('method'),
   /** The bank's or BILL's charge for sending it, on top of the amount. Entered on its own bank line in the same entry. */
   feeCents: integer('fee_cents').notNull().default(0),
+  /**
+   * Payments of several bills made with one payment (one check, one wire, one
+   * BILL or Wise payment) share this, so the single bank line finds them all.
+   */
+  paymentGroup: uuid('payment_group'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
   index('bill_payments_bill_idx').on(t.billId),
+  index('bill_payments_group_idx').on(t.paymentGroup),
   check('bill_payments_amount_positive', sql`${t.amountCents} > 0`),
   check('bill_payments_fee_sane', sql`${t.feeCents} >= 0`)
 ])
@@ -912,8 +918,10 @@ export const vendorPaymentOrders = pgTable('vendor_payment_orders', {
   id: uuid('id').primaryKey().defaultRandom(),
   billId: uuid('bill_id').notNull().references(() => bills.id),
   provider: text('provider').notNull().default('bill'),
-  /** BILL's payment id. */
-  externalId: text('external_id').notNull().unique(),
+  /** BILL's payment id, or wise:<transfer id>. One payment covering several bills has an order for each bill. */
+  externalId: text('external_id').notNull(),
+  /** Shared by the orders of one payment that covers several bills, and passed on to their bill payments. */
+  paymentGroup: uuid('payment_group'),
   amountCents: integer('amount_cents').notNull(),
   feeCents: integer('fee_cents').notNull().default(0),
   method: text('method').notNull(),
@@ -936,6 +944,7 @@ export const vendorPaymentOrders = pgTable('vendor_payment_orders', {
   checkedAt: timestamp('checked_at', { withTimezone: true })
 }, t => [
   index('vendor_payment_orders_bill_idx').on(t.billId),
+  uniqueIndex('vendor_payment_orders_external_bill_uq').on(t.externalId, t.billId),
   index('vendor_payment_orders_status_idx').on(t.status),
   check('vendor_payment_orders_amount_positive', sql`${t.amountCents} > 0`),
   check('vendor_payment_orders_status', sql`${t.status} in ('scheduled', 'processing', 'paid', 'failed', 'canceled')`)

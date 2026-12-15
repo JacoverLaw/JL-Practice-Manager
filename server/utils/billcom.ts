@@ -1,6 +1,8 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { billLines, bills, contacts, integrations, vendorPaymentOrders } from '../db/schema'
-import { BillSettings, billPaymentState, feeFor, type BillPayInput, type PayMethod } from '#shared/vendorPayments'
+import { randomUUID } from 'node:crypto'
+import { BillSettings, billPaymentState, feeFor, type BillPayInput, type BillPayManyInput, type PayMethod } from '#shared/vendorPayments'
+import { splitByWeight } from '#shared/bills'
 import { decryptSecret, encryptSecret } from './crypto'
 import { getSetting, putSetting, deleteSetting } from './settings'
 import { firmToday, ledgerFail } from './ledger'
@@ -325,6 +327,83 @@ export async function sendBillPayment(db: Db, c: BillConnection, billId: string,
   return order!
 }
 
+/** BILL's answer to a bulk payment: its payments, each with the bills it pays. */
+function bulkPayments(made: any): any[] {
+  if (Array.isArray(made)) return made
+  return Array.isArray(made?.payments) ? made.payments : made?.id ? [made] : []
+}
+
+/** The bills one BILL payment pays, with what it pays on each. */
+function partsOf(p: any): { billId: string, amount: number }[] {
+  return Array.isArray(p?.billPayments) && p.billPayments.length
+    ? p.billPayments.map((x: any) => ({ billId: String(x.billId), amount: Number(x.amount) }))
+    : p?.billId ? [{ billId: String(p.billId), amount: Number(p.amount) }] : []
+}
+
+/**
+ * Keeps one BILL payment as an order for each bill it pays. The fee BILL
+ * charges for the payment is divided across them by amount, and a payment of
+ * several bills gets a group so its one withdrawal finds them all.
+ */
+async function keepOrders(db: Db | Tx, p: any, billIdOf: (externalBillId: string) => string | undefined, fallbackMethod: PayMethod, processOn: string, userId: string | null) {
+  const parts = partsOf(p).map(x => ({ ...x, ours: billIdOf(x.billId), amountCents: Math.round(x.amount * 100) })).filter(x => x.ours && x.amountCents > 0)
+  if (!parts.length) return []
+  const method = methodOf(p.disbursementType) === 'other' ? fallbackMethod : methodOf(p.disbursementType)
+  const total = parts.reduce((n, x) => n + x.amountCents, 0)
+  const fees = splitByWeight(method === 'other' ? 0 : feeFor((await loadPaymentFees(db)).bill[method], total), parts.map(x => x.amountCents))
+  const paymentGroup = parts.length > 1 ? randomUUID() : null
+  return await db.insert(vendorPaymentOrders).values(parts.map((x, i) => ({
+    billId: x.ours!, provider: 'bill', externalId: String(p.id), amountCents: x.amountCents, feeCents: fees[i]!, method, paymentGroup,
+    processOn: String(p.processDate ?? processOn).slice(0, 10), status: 'scheduled' as const,
+    providerStatus: p.singleStatus ?? p.status ?? null, createdBy: userId
+  }))).onConflictDoNothing().returning()
+}
+
+/**
+ * Asks BILL to pay several bills at once. BILL pays each vendor's bills in
+ * one payment when the vendor is set at BILL to combine payments (up to 35
+ * bills each); otherwise it makes one payment per bill. Either way nothing
+ * is posted until BILL takes the money, as for a single bill.
+ */
+export async function sendBillPayments(db: Db, c: BillConnection, input: BillPayManyInput, userId: string | null, session?: { api: BillApi, trusted: boolean }) {
+  if (!billComReady(c)) throw fail(409, 'Finish setting up BILL under Settings, Integrations first.')
+  if (new Set(input.bills.map(b => b.billId)).size !== input.bills.length) throw fail(400, 'The same expense was chosen twice.')
+  if (input.processOn < firmToday()) throw fail(400, 'Choose today or a later date.')
+  const rows = await db.select({ bill: bills, billVendorId: contacts.billVendorId, vendor: contacts.displayName })
+    .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(inArray(bills.id, input.bills.map(b => b.billId)))
+  if (rows.length !== input.bills.length) throw fail(404, 'One of the expenses is no longer there.')
+  const byId = new Map(rows.map(r => [r.bill.id, r]))
+  for (const part of input.bills) {
+    const r = byId.get(part.billId)!
+    const name = `${r.vendor}${r.bill.number ? ` No. ${r.bill.number}` : ''}`
+    if (r.bill.status !== 'open') throw fail(409, `${name} is ${r.bill.status === 'void' ? 'deleted' : 'already paid'}.`)
+    if (!r.billVendorId) throw fail(409, `Link ${r.vendor} to a vendor at BILL first: open one of its expenses and choose Pay with BILL.`)
+    const owed = r.bill.totalCents - r.bill.paidCents - await openOrderCents(db, r.bill.id)
+    if (part.amountCents > owed) throw fail(400, `That is more than is left to pay on ${name}.`)
+  }
+
+  const { api, trusted } = session ?? await billComSession(c, { trusted: true })
+  if (!trusted && c.settings.environment === 'production') throw fail(409, 'BILL needs a code from your phone before it will pay. Use "Trust this computer" under Settings, Integrations.')
+  const vendorIds = [...new Set(rows.map(r => r.billVendorId!))]
+  for (const id of vendorIds) {
+    const v = await getBillVendor(api, id)
+    if (v.currency !== 'USD') throw fail(409, `${rows.find(r => r.billVendorId === id)!.vendor} is set up at BILL to be paid in ${v.currency}. Pay those in BILL and record them from the bank line.`)
+  }
+  const external = new Map<string, string>()
+  for (const part of input.bills) external.set(await billAtBill(db, api, part.billId, byId.get(part.billId)!.billVendorId!), part.billId)
+  const ours = new Map([...external].map(([ext, id]) => [id, ext]))
+  const made = await api<any>('POST', '/v3/payments/bulk', {
+    processDate: input.processOn,
+    // Naming the vendor lets BILL combine their bills into one payment.
+    fundingAccount: { type: 'BANK_ACCOUNT', id: c.settings.fundingAccountId, ...(vendorIds.length === 1 ? { vendorId: vendorIds[0] } : {}) },
+    payments: input.bills.map(b => ({ billId: ours.get(b.billId)!, amount: dollars(b.amountCents) }))
+  })
+  const orders = []
+  for (const p of bulkPayments(made)) orders.push(...await keepOrders(db, p, ext => external.get(ext), input.method, input.processOn, userId))
+  if (!orders.length) throw fail(502, 'BILL accepted the payment but did not say which bills it pays. Press Check now on one of the expenses in a few minutes.')
+  return orders
+}
+
 /** What is already on its way through BILL for a bill, so it is not paid twice. */
 async function openOrderCents(db: Db | Tx, billId: string) {
   const [r] = await db.select({ cents: sql<number>`coalesce(sum(${vendorPaymentOrders.amountCents}), 0)::int` }).from(vendorPaymentOrders)
@@ -338,8 +417,10 @@ export async function cancelBillPayment(db: Db, c: BillConnection, orderId: stri
   if (order.status !== 'scheduled') throw fail(409, 'Only a payment BILL has not started can be cancelled here.')
   const { api } = await billComSession(c, { trusted: true })
   await api('POST', `/v3/payments/${encodeURIComponent(order.externalId)}/cancel`, {})
-  const [after] = await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'CANCELED', updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, orderId)).returning()
-  return after!
+  // A payment of several bills is cancelled for all of them.
+  const all = await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'CANCELED', updatedAt: new Date() })
+    .where(and(eq(vendorPaymentOrders.provider, 'bill'), eq(vendorPaymentOrders.externalId, order.externalId), eq(vendorPaymentOrders.status, 'scheduled'))).returning()
+  return all.find(o => o.id === orderId) ?? all[0]!
 }
 
 // ── Keeping BILL in step with changes here ─────────────────────────────────
@@ -412,28 +493,21 @@ export async function discoverBillPayments(db: Db, api: BillApi) {
       const status = String(p.singleStatus ?? p.status ?? '')
       const state = billPaymentState(status)
       if (state === 'canceled' || state === 'failed') continue
-      const parts: { billId: string, amount: number }[] = Array.isArray(p.billPayments) && p.billPayments.length
-        ? p.billPayments.map((x: any) => ({ billId: String(x.billId), amount: Number(x.amount) }))
-        : p.billId ? [{ billId: String(p.billId), amount: Number(p.amount) }] : []
-      for (const part of parts) {
+      let ok = true
+      for (const part of partsOf(p)) {
         const bill = byExternal.get(part.billId)
         if (!bill || !(part.amount > 0)) continue
-        const amountCents = Math.round(part.amount * 100)
         const owed = bill.totalCents - bill.paidCents - await openOrderCents(db, bill.id)
-        if (amountCents > owed) {
+        if (Math.round(part.amount * 100) > owed) {
           problems.push(`BILL has a payment of ${part.amount.toFixed(2)} for a bill with ${(owed / 100).toFixed(2)} left to pay here; record it from the Bank tab.`)
-          continue
+          ok = false
         }
-        const method = methodOf(p.disbursementType)
-        const [order] = await db.insert(vendorPaymentOrders).values({
-          billId: bill.id, provider: 'bill', externalId: String(p.id), amountCents,
-          feeCents: method === 'other' ? 0 : feeFor(fees.bill[method], amountCents), method,
-          processOn: String(p.processDate ?? firmToday()).slice(0, 10), status: 'scheduled',
-          providerStatus: status || null, createdBy: null
-        }).onConflictDoNothing().returning()
-        if (order) found.push(order.id)
-        known.add(String(p.id))
       }
+      if (ok) {
+        const made = await keepOrders(db, p, ext => byExternal.get(ext)?.id, 'other', firmToday(), null)
+        found.push(...made.map(o => o.id))
+      }
+      known.add(String(p.id))
     }
   }
   return { found, problems }
@@ -451,12 +525,15 @@ export async function syncVendorPayments(db: Db, api: BillApi, settings: BillSet
   const recorded: string[] = []
   const problems: string[] = []
   const today = firmToday()
+  // One BILL payment can pay several bills; it is asked about once.
+  const asked = new Map<string, any>()
   for (const order of open) {
     // A payment already recorded only needs watching until it clears or bounces.
     if (order.status === 'paid' && ['CLEARED', 'DELIVERED'].includes(order.providerStatus ?? '')) continue
     let p: any
     try {
-      p = await api('GET', `/v3/payments/${encodeURIComponent(order.externalId)}`)
+      p = asked.get(order.externalId) ?? await api('GET', `/v3/payments/${encodeURIComponent(order.externalId)}`)
+      asked.set(order.externalId, p)
     }
     catch (e: any) {
       problems.push(`Payment ${order.externalId}: ${e?.statusMessage ?? e?.message}`)
@@ -472,7 +549,15 @@ export async function syncVendorPayments(db: Db, api: BillApi, settings: BillSet
       const patch: Partial<typeof vendorPaymentOrders.$inferInsert> = { providerStatus: status || null, checkedAt: new Date(), updatedAt: new Date(), method }
       // BILL may name the kind of payment only once it is under way; the fee follows it.
       if (locked.method !== method && !locked.billPaymentId && method !== 'other') {
-        patch.feeCents = feeFor((await loadPaymentFees(tx)).bill[method], locked.amountCents)
+        const rule = (await loadPaymentFees(tx)).bill[method]
+        if (locked.paymentGroup) {
+          // A payment of several bills has one fee, shared across them by amount.
+          const group = await tx.select({ id: vendorPaymentOrders.id, amountCents: vendorPaymentOrders.amountCents }).from(vendorPaymentOrders)
+            .where(eq(vendorPaymentOrders.paymentGroup, locked.paymentGroup)).orderBy(asc(vendorPaymentOrders.id))
+          const shares = splitByWeight(feeFor(rule, group.reduce((n, o) => n + o.amountCents, 0)), group.map(o => o.amountCents))
+          patch.feeCents = shares[group.findIndex(o => o.id === locked.id)] ?? 0
+        }
+        else patch.feeCents = feeFor(rule, locked.amountCents)
         locked.feeCents = patch.feeCents
       }
       if (state === 'out' && !locked.billPaymentId && locked.status !== 'paid') {
@@ -480,7 +565,7 @@ export async function syncVendorPayments(db: Db, api: BillApi, settings: BillSet
         const paidOn = processOn > today ? today : processOn
         const done = await payBill(tx, locked.billId, {
           paidOn, amountCents: locked.amountCents, bankAccountId: settings.bankAccountId!,
-          reference: `BILL ${p.confirmationNumber ?? locked.externalId}`.slice(0, 120), method, feeCents: locked.feeCents
+          reference: `BILL ${p.confirmationNumber ?? locked.externalId}`.slice(0, 120), method, feeCents: locked.feeCents, paymentGroup: locked.paymentGroup
         }, locked.createdBy)
         Object.assign(patch, { status: 'paid', billPaymentId: done.payment.id })
         recorded.push(locked.id)

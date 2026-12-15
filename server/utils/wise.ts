@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { bankAccounts, bankRules, billLines, bills, contacts, integrations, ledgerAccounts, vendorPaymentOrders } from '../db/schema'
-import { WiseSettings, rescaleLines, wiseTransferState, type WisePayInput, type WiseQuoteInput } from '#shared/vendorPayments'
+import { WiseSettings, rescaleLines, wiseReference, wiseTransferState, type WisePayInput, type WiseQuoteInput } from '#shared/vendorPayments'
+import { splitByWeight } from '#shared/bills'
 import { decryptSecret, encryptSecret } from './crypto'
 import { getSetting, putSetting, deleteSetting } from './settings'
 import { firmToday, ledgerFail } from './ledger'
@@ -330,18 +331,40 @@ async function matchBillTo(tx: Tx, billId: string, totalCents: number, userId: s
  * bill is changed to match first, when the person asked for that.
  */
 export async function sendWisePayment(db: Db, c: WiseConnection, billId: string, input: WisePayInput, userId: string | null, session?: ReturnType<typeof wiseSession>) {
+  const orders = await sendWiseTransfer(db, c, [billId], input, userId, session)
+  return orders[0]!
+}
+
+/**
+ * Pays several bills of one vendor with one Wise transfer, at the quote the
+ * person saw for their total. Each bill gets its share of the dollars and of
+ * Wise's fee, and the payments share a group so the one line on the Wise
+ * statement finds them all. Paid in another currency, the dollars rarely
+ * equal what is owed; then each bill is changed to its share in proportion,
+ * when the person asked for that.
+ */
+export async function sendWiseTransfer(db: Db, c: WiseConnection, billIds: string[], input: WisePayInput, userId: string | null, session?: ReturnType<typeof wiseSession>) {
   if (!wiseReady(c)) throw fail(409, 'Finish setting up Wise under Settings, Integrations first.')
+  if (!billIds.length) throw fail(400, 'Choose the expenses to pay.')
+  if (new Set(billIds).size !== billIds.length) throw fail(400, 'The same expense was chosen twice.')
   const { api, paths } = session ?? wiseSession(c)
   const profileId = c.settings.profileId!
-  const [row] = await db.select({ bill: bills, recipientId: contacts.wiseRecipientId, vendor: contacts.displayName })
-    .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(eq(bills.id, billId)).limit(1)
-  if (!row) throw fail(404, 'Bill not found')
-  if (row.bill.status !== 'open') throw fail(409, row.bill.status === 'void' ? 'This bill is void.' : 'This bill is already paid.')
-  if (!row.recipientId) throw fail(409, `Link ${row.vendor} to a recipient at Wise first.`)
+  const found = await db.select({ bill: bills, recipientId: contacts.wiseRecipientId, vendor: contacts.displayName })
+    .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(inArray(bills.id, billIds))
+  if (found.length !== billIds.length) throw fail(404, billIds.length === 1 ? 'Bill not found' : 'One of the expenses is no longer there.')
+  const rows = billIds.map(id => found.find(r => r.bill.id === id)!)
+  const many = rows.length > 1
+  if (new Set(rows.map(r => r.bill.vendorId)).size > 1) throw fail(400, 'One Wise transfer goes to one vendor. Choose expenses from the same vendor.')
+  for (const row of rows) {
+    const name = many ? `${row.vendor}${row.bill.number ? ` No. ${row.bill.number}` : ''} is` : 'This bill is'
+    if (row.bill.status !== 'open') throw fail(409, `${name} ${row.bill.status === 'void' ? 'void' : 'already paid'}.`)
+  }
+  const first = rows[0]!
+  if (!first.recipientId) throw fail(409, `Link ${first.vendor} to a recipient at Wise first.`)
 
   // The quote decides the dollars; read it back rather than trust what the screen sent.
   const q = await api<any>('GET', `${paths.quotes(profileId)}/${encodeURIComponent(input.quoteId)}`)
-  const recipient = await getWiseRecipient(api, paths, row.recipientId)
+  const recipient = await getWiseRecipient(api, paths, first.recipientId)
   const option = (q?.paymentOptions ?? []).find((o: any) => o.payIn === 'BALANCE' && !o.disabled)
   if (!option) throw fail(409, 'That quote can no longer be paid from the balance. Get a new quote.')
   if (q.status && String(q.status).toUpperCase() === 'EXPIRED') throw fail(409, 'That quote has expired. Get a new quote.')
@@ -350,26 +373,44 @@ export async function sendWisePayment(db: Db, c: WiseConnection, billId: string,
   const amountCents = Math.round(Number(option.sourceAmount ?? q.sourceAmount) * 100) - feeCents
   if (!(amountCents > 0)) throw fail(400, 'That quote has no amount to pay.')
 
-  const pending = await openOrderCents(db, billId)
-  let owed = row.bill.totalCents - row.bill.paidCents - pending
-  if (amountCents !== owed && recipient.currency !== 'USD' && input.matchBill && !pending) {
-    await db.transaction(tx => matchBillTo(tx, billId, amountCents, userId))
-    owed = amountCents
+  const pending = await Promise.all(rows.map(r => openOrderCents(db, r.bill.id)))
+  let owed = rows.map((r, i) => r.bill.totalCents - r.bill.paidCents - pending[i]!)
+  let owedAll = owed.reduce((n, v) => n + v, 0)
+  const nothingYet = pending.every(p => !p) && rows.every(r => r.bill.paidCents === 0)
+  if (amountCents !== owedAll && recipient.currency !== 'USD' && input.matchBill && (many ? nothingYet : !pending[0])) {
+    const shares = many ? splitByWeight(amountCents, owed) : [amountCents]
+    if (shares.some(v => v <= 0)) throw fail(400, 'One of the expenses would be changed to nothing. Pay it on its own.')
+    await db.transaction(async (tx) => {
+      for (const [i, r] of rows.entries()) if (shares[i] !== owed[i]) await matchBillTo(tx, r.bill.id, shares[i]!, userId)
+    })
+    owed = shares
+    owedAll = amountCents
   }
-  if (amountCents > owed) throw fail(400, `Wise would pay $${(amountCents / 100).toFixed(2)}, more than the $${(owed / 100).toFixed(2)} left on this bill. Tick "Change the bill to match" or change the bill first.`)
+  if (many && amountCents !== owedAll) {
+    throw fail(400, `Wise would pay $${(amountCents / 100).toFixed(2)}, but $${(owedAll / 100).toFixed(2)} is owed on these expenses. ${recipient.currency !== 'USD' ? 'Tick "Change the expenses to match", or pay' : 'Pay'} them one at a time.`)
+  }
+  if (amountCents > owedAll) throw fail(400, `Wise would pay $${(amountCents / 100).toFixed(2)}, more than the $${(owedAll / 100).toFixed(2)} left on this bill. Tick "Change the bill to match" or change the bill first.`)
+  const amounts = many ? owed : [amountCents]
+  const fees = splitByWeight(feeCents, amounts)
 
   const transfer = await api<any>('POST', paths.transfers(), {
     targetAccount: Number(recipient.id),
     quoteUuid: String(q.id),
     customerTransactionId: randomUUID(),
-    details: { reference: (row.bill.number ? `Inv ${row.bill.number}` : 'Payment').replace(/[^A-Za-z0-9 \-]/g, '').slice(0, 18) }
+    details: { reference: wiseReference(rows.map(r => r.bill.number)) }
   })
   const transferId = String(transfer.id)
-  const [order] = await db.insert(vendorPaymentOrders).values({
-    billId, provider: 'wise', externalId: `wise:${transferId}`, amountCents, feeCents, method: 'wise', processOn: firmToday(), status: 'scheduled',
+  const externalId = `wise:${transferId}`
+  const target = Number(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? 0)
+  const targets = many ? splitByWeight(Math.round(target * 100), amounts).map(v => (v / 100).toFixed(2)) : [String(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? '')]
+  const paymentGroup = many ? randomUUID() : null
+  const orders = await db.insert(vendorPaymentOrders).values(rows.map((r, i) => ({
+    billId: r.bill.id, provider: 'wise', externalId, paymentGroup, amountCents: amounts[i]!, feeCents: fees[i]!, method: 'wise', processOn: firmToday(), status: 'scheduled' as const,
     providerStatus: String(transfer.status ?? 'incoming_payment_waiting'), createdBy: userId,
-    targetCurrency: recipient.currency, targetAmount: String(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? ''), rate: String(q.rate ?? transfer.rate ?? 1)
-  }).returning()
+    targetCurrency: recipient.currency, targetAmount: targets[i]!, rate: String(q.rate ?? transfer.rate ?? 1)
+  }))).returning()
+  const note = (problem: string, status?: Partial<typeof vendorPaymentOrders.$inferInsert>) =>
+    db.update(vendorPaymentOrders).set({ problem, ...status, updatedAt: new Date() }).where(eq(vendorPaymentOrders.externalId, externalId))
 
   let funded: any
   try {
@@ -377,7 +418,7 @@ export async function sendWisePayment(db: Db, c: WiseConnection, billId: string,
   }
   catch (e: any) {
     // Not known whether Wise took the money: the next check reads the transfer and records it if so.
-    await db.update(vendorPaymentOrders).set({ problem: `Paying it from the balance did not finish: ${e?.statusMessage ?? e?.message}. The next check with Wise sorts it out.`, updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, order!.id))
+    await note(`Paying it from the balance did not finish: ${e?.statusMessage ?? e?.message}. The next check with Wise sorts it out.`)
     throw e
   }
   if (String(funded?.status).toUpperCase() === 'REJECTED') {
@@ -385,35 +426,39 @@ export async function sendWisePayment(db: Db, c: WiseConnection, billId: string,
     const why = funded.errorCode === 'balance.insufficient-funds'
       ? 'There is not enough in the Wise USD balance. Top it up from Chase and try again.'
       : `Wise would not pay it from the balance (${funded.errorCode ?? 'no reason given'}).`
-    await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'cancelled', problem: why, updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, order!.id))
+    await note(why, { status: 'canceled', providerStatus: 'cancelled' })
     throw fail(409, why)
   }
   try {
     // Paid from the balance: Wise is now processing it, whatever the transfer said when it was made.
-    return await recordWiseOrder(db, c, order!.id, 'processing')
+    await recordWiseOrder(db, c, orders[0]!.id, 'processing')
   }
   catch (e: any) {
     // The money has left the balance; keep the transfer and say why it is not on the bill yet.
-    const why = `Wise has sent this, but it could not be recorded on the bill: ${e?.statusMessage ?? e?.message}. Record it by hand from the Wise balance, or press Check now once the bill is fixed.`
-    const [after] = await db.update(vendorPaymentOrders).set({ problem: why, updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, order!.id)).returning()
-    return after!
+    await note(`Wise has sent this, but it could not be recorded on the ${many ? 'expenses' : 'bill'}: ${e?.statusMessage ?? e?.message}. Record it by hand from the Wise balance, or press Check now once the ${many ? 'expenses are' : 'bill is'} fixed.`)
   }
+  return await db.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.externalId, externalId)).orderBy(asc(vendorPaymentOrders.createdAt))
 }
 
-/** Records a funded transfer on its bill, from the Wise balance, once. */
+/** Records a funded transfer on its bill (or on each bill it pays), from the Wise balance, once. */
 async function recordWiseOrder(db: Db, c: WiseConnection, orderId: string, providerStatus: string) {
   return await db.transaction(async (tx) => {
-    const [locked] = await tx.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, orderId)).for('update').limit(1)
-    if (!locked) throw fail(404, 'Payment not found')
-    if (locked.billPaymentId) return locked
-    const transferId = locked.externalId.replace(/^wise:/, '')
-    const done = await payBill(tx, locked.billId, {
-      paidOn: firmToday(), amountCents: locked.amountCents, bankAccountId: c.settings.bankAccountId!,
-      reference: `Wise ${transferId}${locked.targetCurrency && locked.targetCurrency !== 'USD' ? ` (${Number(locked.targetAmount).toFixed(2)} ${locked.targetCurrency})` : ''}`.slice(0, 120),
-      method: 'wise', feeCents: locked.feeCents
-    }, locked.createdBy)
-    const [after] = await tx.update(vendorPaymentOrders).set({ status: 'paid', billPaymentId: done.payment.id, providerStatus, problem: null, checkedAt: new Date(), updatedAt: new Date() })
-      .where(eq(vendorPaymentOrders.id, orderId)).returning()
+    const [order] = await tx.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, orderId)).limit(1)
+    if (!order) throw fail(404, 'Payment not found')
+    const all = await tx.select().from(vendorPaymentOrders).where(and(eq(vendorPaymentOrders.provider, 'wise'), eq(vendorPaymentOrders.externalId, order.externalId)))
+      .orderBy(asc(vendorPaymentOrders.createdAt), asc(vendorPaymentOrders.id)).for('update')
+    const transferId = order.externalId.replace(/^wise:/, '')
+    for (const locked of all) {
+      if (locked.billPaymentId || locked.status === 'canceled') continue
+      const done = await payBill(tx, locked.billId, {
+        paidOn: firmToday(), amountCents: locked.amountCents, bankAccountId: c.settings.bankAccountId!,
+        reference: `Wise ${transferId}${locked.targetCurrency && locked.targetCurrency !== 'USD' ? ` (${Number(locked.targetAmount).toFixed(2)} ${locked.targetCurrency})` : ''}`.slice(0, 120),
+        method: 'wise', feeCents: locked.feeCents, paymentGroup: locked.paymentGroup
+      }, locked.createdBy)
+      await tx.update(vendorPaymentOrders).set({ status: 'paid', billPaymentId: done.payment.id, providerStatus, problem: null, checkedAt: new Date(), updatedAt: new Date() })
+        .where(eq(vendorPaymentOrders.id, locked.id))
+    }
+    const [after] = await tx.select().from(vendorPaymentOrders).where(eq(vendorPaymentOrders.id, orderId)).limit(1)
     return after!
   })
 }
@@ -425,8 +470,10 @@ export async function cancelWisePayment(db: Db, c: WiseConnection, orderId: stri
   if (order.status !== 'scheduled') throw fail(409, 'Only a Wise transfer that has not been paid yet can be cancelled here.')
   const { api, paths } = wiseSession(c)
   await api('PUT', paths.cancel(order.externalId.replace(/^wise:/, '')))
-  const [after] = await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'cancelled', updatedAt: new Date() }).where(eq(vendorPaymentOrders.id, orderId)).returning()
-  return after!
+  // A transfer for several bills is cancelled for all of them.
+  const all = await db.update(vendorPaymentOrders).set({ status: 'canceled', providerStatus: 'cancelled', updatedAt: new Date() })
+    .where(and(eq(vendorPaymentOrders.provider, 'wise'), eq(vendorPaymentOrders.externalId, order.externalId), eq(vendorPaymentOrders.status, 'scheduled'))).returning()
+  return all.find(o => o.id === orderId) ?? all[0]!
 }
 
 // ── Checking on transfers ──────────────────────────────────────────────────
@@ -448,10 +495,15 @@ export async function syncWisePayments(db: Db, c: WiseConnection, session?: Retu
   const problems: string[] = []
   if (!open.length) return { checked: 0, recorded, problems }
   const { api, paths } = session ?? wiseSession(c)
+  // One transfer can pay several bills: it is asked about once, and recorded for all of them at once.
+  const asked = new Map<string, any>()
+  const done = new Set<string>()
   for (const order of open) {
+    if (done.has(order.externalId)) continue
     let t: any
     try {
-      t = await api('GET', paths.transfer(order.externalId.replace(/^wise:/, '')))
+      t = asked.get(order.externalId) ?? await api('GET', paths.transfer(order.externalId.replace(/^wise:/, '')))
+      asked.set(order.externalId, t)
     }
     catch (e: any) {
       problems.push(`Wise transfer ${order.externalId}: ${e?.statusMessage ?? e?.message}`)
@@ -463,6 +515,7 @@ export async function syncWisePayments(db: Db, c: WiseConnection, session?: Retu
       if (state === 'out' && order.status !== 'paid' && !order.billPaymentId) {
         await recordWiseOrder(db, c, order.id, status)
         recorded.push(order.id)
+        done.add(order.externalId)
         continue
       }
       const patch: Partial<typeof vendorPaymentOrders.$inferInsert> = { providerStatus: status || null, checkedAt: new Date(), updatedAt: new Date() }

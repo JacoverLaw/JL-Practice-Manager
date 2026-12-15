@@ -48,6 +48,41 @@ export const BillPaymentInput = z.object({
 })
 export type BillPaymentInput = z.infer<typeof BillPaymentInput>
 
+/** One payment that covers several bills, recorded from the Accounts payable tab. */
+export const PayBillsInput = BillPaymentInput.omit({ amountCents: true }).extend({
+  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose the expenses this pays').max(50)
+})
+export type PayBillsInput = z.infer<typeof PayBillsInput>
+
+/** Several bills said to be paid with one payment that has not reached the bank feed yet. */
+export const MarkBillsPaidInput = z.object({
+  billIds: z.array(z.string().uuid()).min(1, 'Choose the expenses').max(50),
+  on: isoDate,
+  /** The operating account or card it was paid from. */
+  from: z.string().uuid('Choose what it was paid from')
+})
+export type MarkBillsPaidInput = z.infer<typeof MarkBillsPaidInput>
+
+/**
+ * Divides an amount (a fee for one payment of several bills) in proportion
+ * to the weights, in whole cents that always add up to the amount.
+ */
+export function splitByWeight(totalCents: number, weights: number[]): number[] {
+  const sum = weights.reduce((n, w) => n + w, 0)
+  if (!weights.length) return []
+  if (sum <= 0) return weights.map((_, i) => i === 0 ? totalCents : 0)
+  const raw = weights.map(w => totalCents * w / sum)
+  const out = raw.map(Math.floor)
+  let left = totalCents - out.reduce((n, v) => n + v, 0)
+  const order = raw.map((r, i) => ({ i, frac: r - Math.floor(r) })).sort((a, b) => b.frac - a.frac || a.i - b.i)
+  for (const { i } of order) {
+    if (left <= 0) break
+    out[i]!++
+    left--
+  }
+  return out
+}
+
 export const BankBillPaymentInput = z.object({
   bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose a bill').max(50)
 })
@@ -59,7 +94,7 @@ export const BillListQuery = z.object({
   vendorId: z.string().uuid().optional()
 })
 
-export interface OpenBill { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number, markedPaidOn?: string | null }
+export interface OpenBill { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number, markedPaidOn?: string | null, markedPaidFrom?: string | null }
 
 const FILLER = ['inc', 'llc', 'corp', 'company', 'group', 'the', 'and', 'services', 'service']
 
@@ -79,6 +114,66 @@ export function billSuggestions(line: { amountCents: number, description: string
   return open.filter(b => b.balanceCents === -line.amountCents)
     .sort((a, b) => Number(!!b.markedPaidOn) - Number(!!a.markedPaidOn) || named(b) - named(a) || (a.dueOn ?? a.billedOn).localeCompare(b.dueOn ?? b.billedOn))
     .slice(0, 5)
+}
+
+/** Most bills of one vendor looked at when searching for a set that adds up to a payment. */
+const SET_SEARCH_MAX = 16
+
+/**
+ * Several unpaid bills one withdrawal or card charge could be paying all
+ * together: first bills marked paid on the same day from this account, then
+ * bills of one vendor (named in the bank's description first) whose balances
+ * add up to the amount, oldest due first. Null when one bill alone fits, or
+ * nothing does.
+ */
+export function billSetSuggestion(line: { amountCents: number, description: string, bankAccountId?: string }, open: OpenBill[]): OpenBill[] | null {
+  if (line.amountCents >= 0) return null
+  const total = -line.amountCents
+  if (open.some(b => b.balanceCents === total)) return null
+  const due = (b: OpenBill) => b.dueOn ?? b.billedOn
+  const byDue = (a: OpenBill, b: OpenBill) => due(a).localeCompare(due(b))
+
+  // Marked paid together: one day, one account.
+  const marked = new Map<string, OpenBill[]>()
+  for (const b of open) {
+    if (!b.markedPaidOn || (line.bankAccountId && b.markedPaidFrom && b.markedPaidFrom !== line.bankAccountId)) continue
+    const key = `${b.markedPaidOn}|${b.markedPaidFrom ?? ''}`
+    marked.set(key, [...(marked.get(key) ?? []), b])
+  }
+  for (const set of marked.values()) {
+    if (set.length > 1 && set.reduce((n, b) => n + b.balanceCents, 0) === total) return [...set].sort(byDue)
+  }
+
+  // One vendor's bills that add up.
+  const text = line.description.toLowerCase()
+  const named = (vendor: string) => vendor.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !FILLER.includes(w)).some(w => text.includes(w))
+  const vendors = new Map<string, OpenBill[]>()
+  for (const b of open) vendors.set(b.vendorId, [...(vendors.get(b.vendorId) ?? []), b])
+  const ranked = [...vendors.values()]
+    .filter(bs => bs.length > 1 && bs.reduce((n, b) => n + b.balanceCents, 0) >= total)
+    .sort((a, b) => Number(named(b[0]!.vendor)) - Number(named(a[0]!.vendor)))
+  for (const bs of ranked) {
+    const sorted = [...bs].sort(byDue).slice(0, SET_SEARCH_MAX)
+    const found = subsetAddingTo(sorted.map(b => b.balanceCents), total)
+    if (found && found.length > 1) return found.map(i => sorted[i]!)
+  }
+  return null
+}
+
+/** Positions of the first set of amounts, taken earliest first, that add up to the total exactly. */
+function subsetAddingTo(amounts: number[], total: number): number[] | null {
+  const pick: number[] = []
+  const walk = (from: number, left: number): boolean => {
+    if (left === 0) return true
+    for (let i = from; i < amounts.length; i++) {
+      if (amounts[i]! > left) continue
+      pick.push(i)
+      if (walk(i + 1, left - amounts[i]!)) return true
+      pick.pop()
+    }
+    return false
+  }
+  return walk(0, total) ? pick : null
 }
 
 /** A hard cost on a matter that no payment is tied to yet, such as one brought over from Clio. */

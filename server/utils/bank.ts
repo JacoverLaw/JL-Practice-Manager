@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type BankRuleInput, type OpenInvoice, type ReconcileItem } from '#shared/bank'
-import { billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
+import { billSetSuggestion, billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
 import { pairSameDay } from '#shared/bankFeed'
 import { lockInvoice, recalcInvoice } from './billing'
 import { openBills, payBill, removeBillPayment } from './bills'
@@ -273,11 +273,14 @@ export async function unmatchedBookLines(db: Db | Tx, ledgerAccountId: string): 
     source: journalEntries.source,
     debitCents: journalLines.debitCents,
     creditCents: journalLines.creditCents,
-    depositId: payments.onlineDepositId
+    depositId: payments.onlineDepositId,
+    billGroup: billPayments.paymentGroup,
+    billCents: billPayments.amountCents
   }).from(journalLines)
     .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
     .leftJoin(bankMatches, eq(bankMatches.journalLineId, journalLines.id))
     .leftJoin(payments, eq(payments.journalEntryId, journalEntries.id))
+    .leftJoin(billPayments, eq(billPayments.journalEntryId, journalEntries.id))
     .where(and(
       eq(journalLines.accountId, ledgerAccountId),
       isNull(bankMatches.journalLineId),
@@ -289,7 +292,11 @@ export async function unmatchedBookLines(db: Db | Tx, ledgerAccountId: string): 
     ))
     .orderBy(desc(journalEntries.date))
     .limit(5000)
-  return rows.map(r => ({ lineId: r.lineId, entryId: r.entryId, date: r.date, memo: r.memo, source: r.source, in: r.debitCents > 0, amountCents: r.debitCents || r.creditCents, group: r.depositId ? `deposit:${r.depositId}` : null }))
+  // Bills paid with one payment go out in one bank line, and their fee shares in another.
+  const groupOf = (r: typeof rows[number]) => r.depositId
+    ? `deposit:${r.depositId}`
+    : r.billGroup ? `${(r.debitCents || r.creditCents) === r.billCents ? 'billpay' : 'billfee'}:${r.billGroup}` : null
+  return rows.map(r => ({ lineId: r.lineId, entryId: r.entryId, date: r.date, memo: r.memo, source: r.source, in: r.debitCents > 0, amountCents: r.debitCents || r.creditCents, group: groupOf(r) }))
 }
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000)
@@ -421,7 +428,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     const out = account.kind !== 'trust' && rows.some(r => r.amountCents < 0)
     const owed = out ? await openBills(db) : []
     const costs = out ? await unpaidCosts(db) : []
-    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), costs: costSuggestions(r, costs), postedTo: [] as string[] }))
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), billSet: billSetSuggestion(r, owed), costs: costSuggestions(r, costs), postedTo: [] as string[] }))
   }
   const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
   const posted = entryIds.length
@@ -439,6 +446,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     candidates: [] as ReturnType<typeof candidatesFor>,
     invoices: [] as OpenInvoice[],
     bills: [] as OpenBill[],
+    billSet: null as OpenBill[] | null,
     costs: [] as UnpaidCost[],
     postedTo: r.status === 'matched'
       ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
@@ -603,8 +611,9 @@ export async function payBillsFromBank(tx: Tx, id: string, input: { bills: { bil
   if (input.bills.reduce((n, b) => n + b.amountCents, 0) !== -row.amountCents) throw ledgerFail(400, 'The bill amounts do not add up to the transaction.')
   const entryIds: string[] = []
   const paid: { billId: string, amountCents: number, paymentId: string, vendorId: string }[] = []
+  const paymentGroup = input.bills.length > 1 ? randomUUID() : null
   for (const part of input.bills) {
-    const done = await payBill(tx, part.billId, { paidOn: row.postedOn, amountCents: part.amountCents, bankAccountId: account.id, reference: row.checkNumber ?? null }, userId, id)
+    const done = await payBill(tx, part.billId, { paidOn: row.postedOn, amountCents: part.amountCents, bankAccountId: account.id, reference: row.checkNumber ?? null, paymentGroup }, userId, id)
     entryIds.push(done.journalEntryId)
     paid.push({ billId: part.billId, amountCents: part.amountCents, paymentId: done.payment.id, vendorId: done.bill.vendorId })
   }
