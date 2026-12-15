@@ -515,6 +515,8 @@ export const invoiceCredits = pgTable('invoice_credits', {
   reason: text('reason').notNull().default(''),
   /** Clio's id for the credit (its allocation to this bill). Rows with one are replaced when the bill is imported again. */
   clioId: bigint('clio_id', { mode: 'number' }).unique(),
+  /** The bank deposit that paid the rest of the invoice, when the shortfall was written off there; undoing that deposit takes the write-off back too. */
+  bankTransactionId: uuid('bank_transaction_id').references((): AnyPgColumn => bankTransactions.id, { onDelete: 'set null' }),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [

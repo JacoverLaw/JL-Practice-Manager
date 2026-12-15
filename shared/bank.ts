@@ -258,10 +258,14 @@ export interface BankReconcileView {
 export const BankInvoicePaymentInput = z.object({
   invoices: z.array(z.object({
     invoiceId: z.string().uuid(),
-    amountCents: z.number().int().min(1).max(100_000_000)
+    amountCents: z.number().int().min(1).max(100_000_000),
+    /** What is left owing on the invoice after this payment, to be written off. It must be the whole rest of the balance. */
+    writeOffCents: z.number().int().min(1).max(100_000_000).nullish()
   })).min(1, 'Choose an invoice').max(50),
   method: z.enum(['check', 'ach', 'card', 'wire', 'other']),
-  reference: z.string().trim().max(120).nullish()
+  reference: z.string().trim().max(120).nullish(),
+  /** Why the shortfall is written off, kept on each write-off. */
+  writeOffReason: z.string().trim().max(500).nullish()
 })
 
 /** How a deposit most likely arrived, read from what the bank calls it. */

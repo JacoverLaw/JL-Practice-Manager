@@ -85,10 +85,36 @@ function toggleInvoice(i: OpenInvoice) {
   if (i.id in invoiceAmounts) delete invoiceAmounts[i.id]
   else invoiceAmounts[i.id] = (Math.max(0, Math.min(i.balanceCents, invoiceLeft.value)) / 100).toFixed(2)
 }
+/** Every invoice that could be ticked, by id, for its balance. */
+const invoicesById = computed(() => new Map([...(props.openInvoices ?? []), ...(props.line?.invoices ?? [])].map(i => [i.id, i])))
+/** Ticked invoices this deposit pays only part of, with what would still be owed. */
+const shortInvoices = computed(() => Object.entries(invoiceAmounts).flatMap(([id, v]) => {
+  const inv = invoicesById.value.get(id)
+  const paying = cents(v)
+  return inv && paying > 0 && paying < inv.balanceCents ? [{ ...inv, payingCents: paying, shortCents: inv.balanceCents - paying }] : []
+}))
+const shortTotal = computed(() => shortInvoices.value.reduce((n, i) => n + i.shortCents, 0))
+/** The question asked when the deposit is less than what the invoices owe. */
+const askWriteOff = ref(false)
+const writeOffReason = ref('')
 function payInvoices() {
   const parts = Object.entries(invoiceAmounts).map(([invoiceId, v]) => ({ invoiceId, amountCents: cents(v) }))
   if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each invoice ticked')
-  run('invoice-payment', { invoices: parts, method: method.value }, parts.length === 1 ? 'Payment recorded on the invoice' : `Payments recorded on ${parts.length} invoices`)
+  if (shortInvoices.value.length) {
+    writeOffReason.value = ''
+    askWriteOff.value = true
+    return
+  }
+  recordInvoicePayment(false)
+}
+/** Records the payment, writing off what is left owing on short-paid invoices when asked to. */
+function recordInvoicePayment(writeOff: boolean) {
+  askWriteOff.value = false
+  const short = new Map(shortInvoices.value.map(i => [i.id, i.shortCents]))
+  const parts = Object.entries(invoiceAmounts).map(([invoiceId, v]) => ({ invoiceId, amountCents: cents(v), writeOffCents: writeOff ? short.get(invoiceId) ?? null : null }))
+  const message = parts.length === 1 ? 'Payment recorded on the invoice' : `Payments recorded on ${parts.length} invoices`
+  run('invoice-payment', { invoices: parts, method: method.value, writeOffReason: writeOff ? writeOffReason.value.trim() || null : null },
+    writeOff ? `${message}, ${formatCents(shortTotal.value)} written off` : message)
 }
 
 // Paying unpaid vendor bills with this withdrawal or card charge.
@@ -140,6 +166,7 @@ watch(() => [props.line?.id, props.start], () => {
   withSimilar.value = true
   mode.value = props.trust ? 'match' : props.start ?? 'split'
   invoiceSearch.value = ''
+  askWriteOff.value = false
   for (const k of Object.keys(invoiceAmounts)) delete invoiceAmounts[k]
   const first = props.line.invoices[0]
   if (first) invoiceAmounts[first.id] = (first.balanceCents / 100).toFixed(2)
@@ -309,6 +336,10 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <p v-else class="text-sm">
             No unpaid invoices match.
           </p>
+          <p v-if="shortInvoices.length" class="text-sm text-warning">
+            {{ shortInvoices.length === 1 ? `This leaves ${formatCents(shortTotal)} owing on invoice ${shortInvoices[0]!.number ?? ''}.` : `This leaves ${formatCents(shortTotal)} owing on ${shortInvoices.length} invoices.` }}
+            You'll be asked whether to write it off.
+          </p>
           <UFormField label="How it was paid" class="w-48">
             <USelect v-model="method" :items="METHODS" class="w-full" />
           </UFormField>
@@ -404,5 +435,30 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
       </div>
     </div>
     <BankItemPreview v-model:target="preview" />
+    <UModal v-model:open="askWriteOff" title="Write off the difference?" :description="`The deposit is ${formatCents(shortTotal)} less than what ${shortInvoices.length === 1 ? 'the invoice owes' : 'the invoices owe'}.`">
+      <template #body>
+        <form class="space-y-4" @submit.prevent="recordInvoicePayment(true)">
+          <ul class="divide-y divide-default rounded-md border border-default text-sm">
+            <li v-for="i in shortInvoices" :key="i.id" class="flex items-baseline gap-3 px-3 py-2">
+              <span class="font-mono text-muted">{{ i.number }}</span>
+              <span class="flex-1 min-w-0 truncate">{{ i.client }}</span>
+              <span class="tabular-nums text-muted whitespace-nowrap">{{ formatCents(i.payingCents) }} paid of {{ formatCents(i.balanceCents) }}</span>
+              <span class="tabular-nums font-medium whitespace-nowrap">{{ formatCents(i.shortCents) }} short</span>
+            </li>
+          </ul>
+          <p class="text-sm text-muted">
+            Writing it off settles {{ shortInvoices.length === 1 ? 'the invoice' : 'these invoices' }}, so the client no longer owes the rest. Nothing extra goes in the books: on a cash basis, money that never came in was never income. Undoing this deposit takes the write-off back too.
+          </p>
+          <UFormField label="Reason (optional)">
+            <UInput v-model="writeOffReason" class="w-full" placeholder="Paid short; the difference was written off" autofocus />
+          </UFormField>
+          <div class="flex flex-wrap justify-end gap-2">
+            <UButton color="neutral" variant="ghost" label="Cancel" @click="askWriteOff = false" />
+            <UButton color="neutral" variant="outline" :label="`No, leave ${formatCents(shortTotal)} owing`" @click="recordInvoicePayment(false)" />
+            <UButton type="submit" :label="`Write off ${formatCents(shortTotal)}`" :loading="busy" />
+          </div>
+        </form>
+      </template>
+    </UModal>
   </aside>
 </template>

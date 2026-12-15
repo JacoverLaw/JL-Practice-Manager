@@ -1,5 +1,5 @@
 {
-  "id": "434e3692-4abc-4393-8931-7036b76087dd",
+  "id": "1fbc1d35-9ffb-43be-9e14-96f047a3eab6",
   "prevId": "8a5bd3c9-4c9b-4e21-9105-22e59e0c27dc",
   "version": "7",
   "dialect": "postgresql",
@@ -1094,12 +1094,6 @@
           "notNull": true,
           "default": 0
         },
-        "payment_group": {
-          "name": "payment_group",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -1120,21 +1114,6 @@
           "columns": [
             {
               "expression": "bill_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "bill_payments_group_idx": {
-          "name": "bill_payments_group_idx",
-          "columns": [
-            {
-              "expression": "payment_group",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3152,6 +3131,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "bank_transaction_id": {
+          "name": "bank_transaction_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -3195,6 +3180,19 @@
             "id"
           ],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "invoice_credits_bank_transaction_id_bank_transactions_id_fk": {
+          "name": "invoice_credits_bank_transaction_id_bank_transactions_id_fk",
+          "tableFrom": "invoice_credits",
+          "tableTo": "bank_transactions",
+          "columnsFrom": [
+            "bank_transaction_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "invoice_credits_created_by_users_id_fk": {
@@ -6750,12 +6748,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "payment_group": {
-          "name": "payment_group",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "amount_cents": {
           "name": "amount_cents",
           "type": "integer",
@@ -6867,27 +6859,6 @@
           "method": "btree",
           "with": {}
         },
-        "vendor_payment_orders_external_bill_uq": {
-          "name": "vendor_payment_orders_external_bill_uq",
-          "columns": [
-            {
-              "expression": "external_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "bill_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "vendor_payment_orders_status_idx": {
           "name": "vendor_payment_orders_status_idx",
           "columns": [
@@ -6946,7 +6917,15 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "vendor_payment_orders_external_id_unique": {
+          "name": "vendor_payment_orders_external_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "external_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "vendor_payment_orders_amount_positive": {
