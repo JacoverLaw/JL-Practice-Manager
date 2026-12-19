@@ -105,8 +105,8 @@ export default defineEventHandler(async (event): Promise<IntegrationStatus[]> =>
   // Receipt scanning
   const scanner = await loadScanner(db)
   const scannerStatus: IntegrationStatus = !scanner.apiKey
-    ? { key: 'anthropic', state: 'off', label: 'Not set up', detail: 'Fill in an expense from its receipt or invoice' }
-    : { key: 'anthropic', state: 'ok', label: 'Ready', detail: 'Reads a document only when you press Scan' }
+    ? { key: 'anthropic', state: 'off', label: 'Not set up', detail: 'Fill in expenses from receipts, and ask questions about the books' }
+    : { key: 'anthropic', state: 'ok', label: 'Ready', detail: 'Used only when you press Scan or ask a question' }
 
   return [plaidStatus, confidoStatus, billStatus, wiseStatus, googleStatus, driveStatus, notionStatus, scannerStatus, clioStatus]
 })

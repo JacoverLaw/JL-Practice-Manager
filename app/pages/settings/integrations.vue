@@ -18,7 +18,7 @@ const GROUPS = [
   { title: 'Capturing time', items: [{ key: 'google', name: 'Gmail and Calendar', by: 'Google', icon: 'i-lucide-mail-search' }] },
   { title: 'Client folders', items: [{ key: 'drive', name: 'Client and matter folders', by: 'Google Drive', icon: 'i-lucide-folder-tree' }] },
   { title: 'Notes and tasks', items: [{ key: 'notion', name: 'Notes and tasks', by: 'Notion', icon: 'i-lucide-notebook-pen' }] },
-  { title: 'Receipts', items: [{ key: 'anthropic', name: 'Receipt scanning', by: 'Claude', icon: 'i-lucide-scan-text' }] },
+  { title: 'Claude', items: [{ key: 'anthropic', name: 'Receipt scanning and Ask your books', by: 'Claude', icon: 'i-lucide-sparkles' }] },
   { title: 'Moving from Clio', items: [{ key: 'clio', name: 'Clio import', by: 'Clio', icon: 'i-lucide-import' }] }
 ] as const
 type Key = typeof GROUPS[number]['items'][number]['key']
