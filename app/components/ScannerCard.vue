@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Receipt scanning: the Anthropic API key Claude reads receipts and vendor invoices with. */
+/** The Anthropic API key Claude reads receipts and vendor invoices with, and answers Ask your books questions with. */
 const toast = useToast()
 const { data, refresh } = await useFetch('/api/integrations/anthropic')
 const apiKey = ref('')
@@ -16,7 +16,7 @@ async function save() {
     editing.value = false
     await refresh()
     await refreshNuxtData('integrations')
-    toast.add({ title: 'Receipt scanning is ready', color: 'success' })
+    toast.add({ title: 'Claude is ready', color: 'success' })
   }
   catch (e: any) {
     error.value = e?.data?.data?.issues?.[0]?.message || e?.data?.statusMessage || 'Could not save'
@@ -34,7 +34,7 @@ async function disconnect() {
     confirmRemove.value = false
     await refresh()
     await refreshNuxtData('integrations')
-    toast.add({ title: 'Receipt scanning turned off', color: 'success' })
+    toast.add({ title: 'Claude turned off', color: 'success' })
   }
   finally {
     busy.value = false
@@ -49,10 +49,12 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
       <div class="flex items-center justify-between gap-3">
         <div>
           <h2 class="font-semibold">
-            Receipt scanning
+            Claude: receipt scanning and Ask your books
           </h2>
           <p class="text-sm text-muted">
-            On an expense, attach a receipt or vendor invoice and press Scan: Claude reads it and fills in the date, amount, vendor, description and category for you to check. A document is sent to Anthropic only when you press Scan. Anthropic does not train on what is sent through its API.
+            On an expense, attach a receipt or vendor invoice and press Scan: Claude reads it and fills in the date, amount, vendor, description and category for you to check.
+            Under Ask your books, type a question such as "what did we spend on USPTO fees this year?" and Claude looks it up, read only.
+            Data goes to Anthropic only when you press Scan or ask a question, and Anthropic does not train on what is sent through its API.
           </p>
         </div>
         <UBadge v-if="data!.connected" color="success" variant="subtle" label="Ready" />
@@ -65,7 +67,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
         <ol class="text-sm text-muted list-decimal ml-4 space-y-1">
           <li>
             Sign in at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener" class="text-primary hover:underline">platform.claude.com</a>
-            (a Claude Console account, separate from your claude.ai plan) and add a little credit under Billing. A scan costs about a cent or two.
+            (a Claude Console account, separate from your claude.ai plan) and add a little credit under Billing. A scan costs about a cent or two; a question usually costs a few cents.
           </li>
           <li>Under API keys, create a key named "JL Practice Manager" and paste it here.</li>
         </ol>
