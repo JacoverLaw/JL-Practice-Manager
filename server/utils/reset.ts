@@ -63,7 +63,7 @@ export const WIPED: [label: string, table: PgTable][] = [
 export const KEPT: PgTable[] = [
   s.users, s.auditLog, s.matterStatuses, s.tags, s.matterTemplates, s.matterCounters, s.invoiceCounters,
   s.ledgerAccounts, s.bankAccounts, s.bankRules, s.plaidItems, s.plaidAccounts, s.plaidTransactions,
-  s.integrations, s.appSettings, s.emailTemplates, s.resetCarryover
+  s.integrations, s.appSettings, s.emailTemplates, s.resetCarryover, s.historyPl
 ]
 
 /** Rows the database refuses to delete one by one; the guard is lifted only for the reset. */

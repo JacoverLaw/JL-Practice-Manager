@@ -7,9 +7,23 @@ const report = defineModel<AccountingReport>('report', { default: 'profit-and-lo
 const { period, customFrom, customTo, range, periods } = useReportPeriod('this_year')
 // A balance sheet or trial balance is as of a day; a future period end means "as of today".
 const asOf = computed(() => range.value.to > today() ? today() : range.value.to)
-const query = computed(() => report.value === 'profit-and-loss' ? { from: range.value.from, to: range.value.to } : { to: asOf.value })
+const query = computed<Record<string, string | undefined>>(() => report.value === 'profit-and-loss' ? { from: range.value.from, to: range.value.to, compare: compare.value ? 'prior_year' : undefined } : { to: asOf.value })
 
-const { data: pl } = await useFetch('/api/accounting/reports/profit-and-loss', { query: computed(() => ({ from: range.value.from, to: range.value.to })), transform: r => r as Exclude<typeof r, string> })
+// "Compare with a year earlier" adds last year's figures, from these books and any history brought in from Clio Accounting.
+const compare = useCookie<boolean>('pl-compare', { default: () => false })
+interface PlRow { id: string, code: string, name: string, balanceCents: number, priorCents?: number, fromClio?: boolean }
+interface PlReport {
+  from?: string
+  to: string
+  income: PlRow[]
+  expenses: PlRow[]
+  incomeCents: number
+  expenseCents: number
+  netCents: number
+  prior?: { from?: string, to: string, incomeCents: number, expenseCents: number, netCents: number, usesHistory: boolean }
+}
+const plQuery = computed(() => ({ from: range.value.from, to: range.value.to, ...(compare.value ? { compare: 'prior_year' } : {}) }))
+const { data: pl } = await useFetch('/api/accounting/reports/profit-and-loss', { query: plQuery, transform: r => r as unknown as PlReport })
 const { data: bs } = await useFetch('/api/accounting/reports/balance-sheet', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 // Receivables and payables are not in the cash-basis books; they come from invoices and bills.
 const { data: ar } = await useFetch('/api/accounting/reports/receivables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
@@ -41,6 +55,17 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 
 const date = (d?: string) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 'the start'
 /** Negative amounts in parentheses, the way statements show them. */
 const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : formatCents(cents)
+const shortDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const periodLabel = (from: string | undefined, to: string) => from && from.slice(5) === '01-01' && to.slice(5) === '12-31' && from.slice(0, 4) === to.slice(0, 4)
+  ? from.slice(0, 4)
+  : `${from ? shortDay.format(new Date(`${from}T00:00:00Z`)) : 'Start'} to ${shortDay.format(new Date(`${to}T00:00:00Z`))}`
+/** The difference, with a sign, and the percentage when there was something to compare with. */
+const change = (now: number, before: number) => {
+  const d = now - before
+  const sign = d > 0 ? '+' : d < 0 ? '−' : ''
+  const pct = before !== 0 ? ` (${sign}${Math.round(Math.abs(d / before) * 100)}%)` : ''
+  return `${sign}${formatCents(Math.abs(d))}${pct}`
+}
 const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, query: report.value === 'profit-and-loss' ? { from: range.value.from, to: range.value.to } : { to: asOf.value } })
 </script>
 
@@ -52,6 +77,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
         <UInput v-if="report === 'profit-and-loss'" v-model="customFrom" type="date" aria-label="From" />
         <UInput v-model="customTo" type="date" aria-label="To" />
       </template>
+      <UCheckbox v-if="report === 'profit-and-loss'" v-model="compare" label="Compare with a year earlier" class="self-center" />
       <span class="flex-1" />
       <UButton color="neutral" variant="ghost" icon="i-lucide-list" label="Journal" :to="journalUrl" external title="Every entry in the period, for your accountant" />
       <UButton color="neutral" variant="outline" icon="i-lucide-download" label="Export" :to="exportUrl" external />
@@ -67,49 +93,61 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
         </p>
       </template>
       <table class="w-full text-sm" data-testid="report-pl">
+        <thead v-if="pl.prior">
+          <tr class="text-xs text-muted">
+            <th />
+            <th class="px-4 py-2 text-right font-medium">
+              {{ periodLabel(pl.from, pl.to) }}
+            </th>
+            <th class="px-4 py-2 text-right font-medium">
+              {{ periodLabel(pl.prior.from, pl.prior.to) }}
+            </th>
+            <th class="px-4 py-2 text-right font-medium">
+              Change
+            </th>
+          </tr>
+        </thead>
         <tbody>
-          <tr class="bg-elevated/50">
-            <th colspan="2" class="px-4 py-2 text-left font-medium">
-              Income
-            </th>
-          </tr>
-          <tr v-for="a in pl.income" :key="a.id" class="border-t border-default">
-            <td class="px-4 py-2">
-              <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
-            </td>
-            <td class="px-4 py-2 text-right tabular-nums">
-              {{ money(a.balanceCents) }}
-            </td>
-          </tr>
-          <tr class="border-t border-default font-medium">
-            <td class="px-4 py-2">
-              Total income
-            </td>
-            <td class="px-4 py-2 text-right tabular-nums">
-              {{ money(pl.incomeCents) }}
-            </td>
-          </tr>
-          <tr class="bg-elevated/50 border-t border-default">
-            <th colspan="2" class="px-4 py-2 text-left font-medium">
-              Expenses
-            </th>
-          </tr>
-          <tr v-for="a in pl.expenses" :key="a.id" class="border-t border-default">
-            <td class="px-4 py-2">
-              <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
-            </td>
-            <td class="px-4 py-2 text-right tabular-nums">
-              {{ money(a.balanceCents) }}
-            </td>
-          </tr>
-          <tr class="border-t border-default font-medium">
-            <td class="px-4 py-2">
-              Total expenses
-            </td>
-            <td class="px-4 py-2 text-right tabular-nums">
-              {{ money(pl.expenseCents) }}
-            </td>
-          </tr>
+          <template v-for="section in [{ title: 'Income', rows: pl.income, total: pl.incomeCents, prior: pl.prior?.incomeCents }, { title: 'Expenses', rows: pl.expenses, total: pl.expenseCents, prior: pl.prior?.expenseCents }]" :key="section.title">
+            <tr class="bg-elevated/50 border-t border-default first:border-t-0">
+              <th :colspan="pl.prior ? 4 : 2" class="px-4 py-2 text-left font-medium">
+                {{ section.title }}
+              </th>
+            </tr>
+            <tr v-for="a in section.rows" :key="a.id" class="border-t border-default">
+              <td class="px-4 py-2">
+                <span v-if="a.fromClio" title="A line from Clio Accounting that matches no account here">{{ a.name }} <span class="text-xs text-muted">from Clio</span></span>
+                <NuxtLink v-else :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
+              </td>
+              <td class="px-4 py-2 text-right tabular-nums">
+                {{ money(a.balanceCents) }}
+              </td>
+              <template v-if="pl.prior">
+                <td class="px-4 py-2 text-right tabular-nums text-muted">
+                  {{ money(a.priorCents ?? 0) }}
+                </td>
+                <td class="px-4 py-2 text-right tabular-nums">
+                  {{ change(a.balanceCents, a.priorCents ?? 0) }}
+                </td>
+              </template>
+            </tr>
+            <tr class="border-t border-default font-medium">
+              <td class="px-4 py-2">
+                Total {{ section.title.toLowerCase() }}
+              </td>
+              <td class="px-4 py-2 text-right tabular-nums">
+                {{ money(section.total) }}
+              </td>
+              <template v-if="pl.prior">
+                <td class="px-4 py-2 text-right tabular-nums text-muted">
+                  {{ money(section.prior ?? 0) }}
+                </td>
+                <td class="px-4 py-2 text-right tabular-nums">
+                  {{ change(section.total, section.prior ?? 0) }}
+                </td>
+              </template>
+            </tr>
+          </template>
           <tr class="border-t-2 border-default font-semibold text-base">
             <td class="px-4 py-3">
               Net income
@@ -117,9 +155,23 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
             <td class="px-4 py-3 text-right tabular-nums" :class="pl.netCents < 0 ? 'text-error' : ''" data-testid="net-income">
               {{ money(pl.netCents) }}
             </td>
+            <template v-if="pl.prior">
+              <td class="px-4 py-3 text-right tabular-nums text-muted" data-testid="prior-net-income">
+                {{ money(pl.prior.netCents) }}
+              </td>
+              <td class="px-4 py-3 text-right tabular-nums">
+                {{ change(pl.netCents, pl.prior.netCents) }}
+              </td>
+            </template>
           </tr>
         </tbody>
       </table>
+      <p v-if="pl.prior?.usesHistory" class="px-4 py-3 text-xs text-muted border-t border-default">
+        The earlier figures include the profit and loss brought in from Clio Accounting, counted by whole month. They are for comparison and are not in these books.
+      </p>
+      <p v-else-if="pl.prior" class="px-4 py-3 text-xs text-muted border-t border-default">
+        No figures from Clio Accounting cover the earlier period. You can bring in 2026 under Settings > Switch off Clio.
+      </p>
     </UCard>
 
     <UCard v-else-if="report === 'balance-sheet' && bs" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">

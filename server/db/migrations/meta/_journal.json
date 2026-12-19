@@ -323,6 +323,13 @@
       "when": 1797359732732,
       "tag": "0045_pay_several_bills",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797692202526,
+      "tag": "0046_history_pl",
+      "breakpoints": true
     }
   ]
 }
