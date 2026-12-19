@@ -6,7 +6,7 @@ The app and its database run in Docker on the Mac Mini and listen only on that m
 
 ## 1. One-time setup
 
-1. Install [OrbStack](https://orbstack.dev) (runs Docker on macOS) and set it to start at login.
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) and set it to start at login. (The Mac Mini runs Docker Desktop.) Nightly backups only work while Docker is running.
 2. Install the command-line tools used by backups: `brew install age rclone`.
 3. Install [Tailscale](https://tailscale.com/download) on the Mac Mini and on each device you will use, signed in to the same account.
 4. Clone this repository on the Mac Mini.
@@ -67,29 +67,38 @@ Tailscale prints an address like `https://mac-mini.your-tailnet.ts.net`. It work
 
 ## 5. Backups
 
-Create a backup key once. The public key goes in `deploy/.env`; the private key file must be stored somewhere other than the Mac Mini, such as your password manager.
+Backups are `pg_dump` files encrypted with [age](https://age-encryption.org) before they touch disk. They are kept for 30 days in `~/jlpm-backups` and, when `RCLONE_DEST` is set, copied off the machine.
+
+**Key.** Create a backup key once. The public key goes in `deploy/.env`. The private key is the only way to open a backup, so a copy of it must live somewhere other than the Mac Mini, such as your password manager. If the Mini is lost and the key was only on the Mini, every backup is lost with it.
 
 ```sh
 age-keygen -o ~/jlpm-backup.key     # prints the public key
+chmod 600 ~/jlpm-backup.key
 ```
 
-Set `AGE_RECIPIENT` in `deploy/.env` to the public key. For off-site copies, configure an rclone remote (for example Backblaze B2) with `rclone config` and set `RCLONE_DEST`.
+Set `AGE_RECIPIENT` in `deploy/.env` to the public key, then save the whole contents of `~/jlpm-backup.key` as a secure note in your password manager.
 
-Run a backup and prove it restores:
+**Off-site copy.** Set `RCLONE_DEST` in `deploy/.env`. Any rclone destination works, including a plain folder path, because the files are already encrypted:
+
+- iCloud Drive (no extra account): `RCLONE_DEST="$HOME/Library/Mobile Documents/com~apple~CloudDocs/JLPM Backups"`. macOS syncs that folder to iCloud. Delete old files there by hand now and then; local pruning does not reach it.
+- Backblaze B2 or similar: run `rclone config` to add a remote, then for example `RCLONE_DEST=b2:my-bucket/jlpm`, and set a lifecycle rule on the bucket for retention.
+
+**Run a backup and prove it restores.** The restore test restores into a throwaway Postgres container, never the live database, compares the row count of every table with the live database, and removes the container:
 
 ```sh
 ./deploy/backup.sh
 AGE_KEY_FILE=~/jlpm-backup.key ./deploy/restore-test.sh
 ```
 
-Schedule it nightly at 2:15 AM: edit `deploy/com.jacoverlaw.jlpm-backup.plist` to replace `REPLACE_WITH_REPO_PATH`, then
+**Schedule it nightly at 2:15 AM:**
 
 ```sh
-cp deploy/com.jacoverlaw.jlpm-backup.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.jacoverlaw.jlpm-backup.plist
+./deploy/install-backup-schedule.sh
 ```
 
-**Not yet in place:** continuous backup that allows restoring to any minute, and an automatic weekly restore test with alerts. Both are added before trust and ledger data goes in (Phase 3). Until then the nightly backup means up to one day of work could be lost in a failure.
+Run it again after pulling changes to the plist. Each run appends to `~/Library/Logs/jlpm-backup.log`. A failed run exits with an error, leaves no partial file, and shows a macOS notification. To check on it: `tail ~/Library/Logs/jlpm-backup.log` and `ls -lt ~/jlpm-backups | head`. To run the scheduled job now: `launchctl kickstart gui/$(id -u)/com.jacoverlaw.jlpm-backup`.
+
+**Not yet in place:** continuous backup that allows restoring to any minute, and an automatic weekly restore test with alerts. Both are added before trust and ledger data goes in (Phase 3). Until then the nightly backup means up to one day of work could be lost in a failure. Run the restore test by hand after any change to the database setup, and at least monthly.
 
 ## 6. Protecting the machine
 
@@ -108,7 +117,7 @@ docker compose -f deploy/compose.yml up -d --build
 
 1. Set up a replacement Mac (steps 1 and 2), using the same `NUXT_SECRETS_KEY`.
 2. Start only the database: `docker compose -f deploy/compose.yml up -d db`
-3. Restore: `age -d -i ~/jlpm-backup.key BACKUP_FILE | docker compose -f deploy/compose.yml exec -T db pg_restore -U jlpm -d jlpm --no-owner`
+3. Copy the newest backup from the off-site destination and the private key from your password manager, then restore: `age -d -i ~/jlpm-backup.key BACKUP_FILE | docker compose -f deploy/compose.yml exec -T db pg_restore -U jlpm -d jlpm --no-owner`
 4. Start the app: `docker compose -f deploy/compose.yml up -d --build`
 
 ## Bank feed (Plaid)
