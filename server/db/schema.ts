@@ -1123,3 +1123,24 @@ export const resetCarryover = pgTable('reset_carryover', {
   data: jsonb('data').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [primaryKey({ columns: [t.kind, t.clioId] })])
+
+/**
+ * A past year's profit and loss by month, brought in from Clio Accounting for
+ * comparisons only. Never part of the books: no entry, no balance, nothing
+ * that a closed period or a reset touches. A line keeps the name it had in the
+ * file and, where it lines up, the account it is shown under here.
+ */
+export const historyPl = pgTable('history_pl', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  year: integer('year').notNull(),
+  month: integer('month').notNull(),
+  name: text('name').notNull(),
+  /** income | expense */
+  kind: text('kind').notNull(),
+  accountId: uuid('account_id').references(() => ledgerAccounts.id, { onDelete: 'set null' }),
+  amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+  /** The file it came from, as uploaded. */
+  source: text('source').notNull().default(''),
+  importedBy: uuid('imported_by').references(() => users.id),
+  importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow()
+}, t => [uniqueIndex('history_pl_line_uq').on(t.year, t.month, t.kind, t.name)])

@@ -174,6 +174,10 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
             </template>
           </CutoverStep>
         </UCard>
+
+        <UCard>
+          <HistoryPlCard :n="8" />
+        </UCard>
       </div>
     </template>
   </UDashboardPanel>
