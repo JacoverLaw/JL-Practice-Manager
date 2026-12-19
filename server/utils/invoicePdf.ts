@@ -41,6 +41,13 @@ const longDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 
 const shortDay = new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const at = (d: string | null, f = longDay) => d ? f.format(new Date(`${d}T00:00:00Z`)) : ''
 
+/** What the "Matter" line beside the dates says, or null to leave it off. */
+export function matterLine(inv: Pick<PdfInvoice, 'matterNumber' | 'matterTitle'>, layout: Pick<InvoiceSettings['layout'], 'showMatterNumber' | 'matterShows'>): string | null {
+  if (!layout.showMatterNumber) return null
+  const value = layout.matterShows === 'name' ? inv.matterTitle : inv.matterNumber
+  return value?.trim() || null
+}
+
 /** The file name a client sees on the attachment. */
 export function invoiceFileName(inv: { number: string | null }, firmName: string) {
   const firm = firmName.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'Invoice'
@@ -179,7 +186,8 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
   const meta: [string, string][] = []
   if (inv.issuedOn) meta.push(['Date', at(inv.issuedOn)])
   if (inv.dueOn) meta.push(['Due', at(inv.dueOn)])
-  if (layout.showMatterNumber && inv.matterNumber) meta.push(['Matter', inv.matterNumber])
+  const matterValue = matterLine(inv, layout)
+  if (matterValue) meta.push(['Matter', matterValue])
   let my = y
   for (const [label, value] of meta) {
     put(label, right - metaW, my, 60, { color: GREY })
@@ -187,7 +195,8 @@ export function renderInvoicePdf(inv: PdfInvoice, settings: InvoiceSettings, fon
   }
   y = Math.max(by, my) + 16
 
-  if (layout.showMatterTitle && inv.matterTitle) {
+  // The "Re:" line would only repeat the name when the Matter line already shows it.
+  if (layout.showMatterTitle && inv.matterTitle && matterValue !== inv.matterTitle) {
     y = put(`Re: ${inv.matterTitle}`, left, y, WIDTH, { size: 10.5, bold: true }) + 10
   }
   if (text.intro) {
