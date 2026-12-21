@@ -7,7 +7,7 @@ import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
 import { billForExpense, expenseBill, markBillsPaid, payBills, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
-import { createDraft, issueInvoice } from '../server/utils/billing'
+import { createDraft, issueInvoice, loadInvoice } from '../server/utils/billing'
 import { postPaymentEntry } from '../server/utils/trust'
 import { putSetting } from '../server/utils/settings'
 import { BillInput, billSetSuggestion, billState, billSuggestions, splitBillPayment, splitByWeight } from '../shared/bills'
@@ -456,5 +456,21 @@ suite('bills', () => {
     expect(Number(after.rate)).toBeCloseTo(568.4 / 83600, 8)
     const [cost] = await db.select().from(expenses).where(eq(expenses.id, after.lines[0]!.expenseId!))
     expect(cost!.amountCents).toBe(56840)
+  })
+
+  it('a draft invoice lists its costs whose vendor is not paid yet, flagging an estimate in another currency', async () => {
+    const [status] = await db.select().from(matterStatuses).limit(1)
+    const [client] = await db.select().from(contacts).where(eq(contacts.displayName, 'Halcyon Robotics, Inc.'))
+    const [m] = await db.insert(matters).values({ clientId: client!.id, statusId: status!.id, openedOn: '2026-12-01', number: '0099', title: 'Japan renewal', billingMode: 'hourly', hourlyRateCents: 40000 }).returning()
+    const [sugimura] = await db.select().from(contacts).where(eq(contacts.displayName, 'Sugimura & Partners'))
+    const yen = (await db.transaction(tx => saveBill(tx, null, BillInput.parse({
+      vendorId: sugimura!.id, billedOn: '2026-12-05', number: 'JP-9', currency: 'JPY', rate: 0.0066,
+      lines: [{ accountId: acct['1300']!, description: 'Renewal fees', amountCents: 1, foreignAmount: 10000, matterId: m!.id }]
+    }), userId))).bill
+    const usd = (await save(null, { number: 'D-9', lines: [{ accountId: acct['1300']!, description: 'Courier', amountCents: 2500, matterId: m!.id }] })).bill
+    await pay(usd.id, 2500, checking, '2026-12-05')
+    const draft = await db.transaction(tx => createDraft(tx, { matterId: m!.id }, userId))
+    const { unpaidCosts } = await loadInvoice(db, draft.id)
+    expect(unpaidCosts).toEqual([expect.objectContaining({ billId: yen.id, vendor: 'Sugimura & Partners', number: 'JP-9', amountCents: 6600, currency: 'JPY', foreignAmount: 10000, estimated: true, markedPaidOn: null })])
   })
 })

@@ -2,6 +2,7 @@
 import { formatCents, parseDollars } from '#shared/practice'
 import { formatHours, parseDuration } from '#shared/time'
 import { PAYMENT_METHODS, invoiceState } from '#shared/billing'
+import { formatForeign } from '#shared/currency'
 import type { EmailKind } from '#shared/invoiceSettings'
 
 definePageMeta({ area: 'billing' })
@@ -113,7 +114,25 @@ async function saveAdd() {
 }
 
 // Issue, discard, void
-const issue = () => act(() => $fetch(`${base.value}/issue`, { method: 'POST', body: { today: today() } }), 'Invoice issued')
+const issueNow = () => act(() => $fetch(`${base.value}/issue`, { method: 'POST', body: { today: today() } }), 'Invoice issued')
+// Costs whose vendor is not paid yet are checked before the invoice goes out.
+const unpaid = computed(() => data.value?.unpaidCosts ?? [])
+const anyEstimated = computed(() => unpaid.value.some(c => c.estimated))
+const confirmIssue = ref(false)
+function issue() {
+  if (unpaid.value.length) confirmIssue.value = true
+  else issueNow()
+}
+const vendorBill = ref<string | null>(null)
+const vendorBillOpen = ref(false)
+function openVendorBill(id: string) {
+  vendorBill.value = id
+  vendorBillOpen.value = true
+}
+async function issueAnyway() {
+  confirmIssue.value = false
+  await issueNow()
+}
 const confirmDiscard = ref(false)
 async function discard() {
   busy.value = true
@@ -256,6 +275,26 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
     <template #body>
       <div class="grid gap-6 lg:grid-cols-3">
         <div class="lg:col-span-2 space-y-6">
+          <UAlert
+            v-if="unpaid.length && inv.status !== 'void'" color="warning" variant="subtle" icon="i-lucide-triangle-alert"
+            :title="unpaid.length === 1 ? 'A cost on this invoice is from a vendor not paid yet' : `${unpaid.length} costs on this invoice are from vendors not paid yet`"
+          >
+            <template #description>
+              <ul class="space-y-0.5 mt-1">
+                <li v-for="c in unpaid" :key="c.lineId">
+                  <button type="button" class="underline underline-offset-2 hover:text-highlighted" @click="openVendorBill(c.billId)">
+                    {{ c.vendor }}{{ c.number ? ` No. ${c.number}` : '' }}
+                  </button>: {{ c.description || 'cost' }}, {{ formatCents(c.amountCents) }}<template v-if="c.estimated && c.foreignAmount != null">, estimated from {{ formatForeign(c.foreignAmount, c.currency) }}</template><template v-if="c.markedPaidOn"> (marked paid, waiting for the bank)</template>
+                </li>
+              </ul>
+              <p v-if="anyEstimated" class="mt-1.5">
+                A cost in another currency is only an estimate until it is paid. Once it is on an issued invoice, paying it can no longer change it to what it actually cost. Pay it first, or take it off this invoice{{ isDraft ? ' and bill it next time' : '' }}.
+              </p>
+              <p v-else-if="isDraft" class="mt-1.5">
+                Check the amounts match the vendors' invoices before issuing.
+              </p>
+            </template>
+          </UAlert>
           <UAlert v-if="inv.status === 'void'" color="neutral" variant="subtle" icon="i-lucide-ban" title="This invoice was voided" :description="inv.voidReason ?? undefined" />
 
           <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -669,6 +708,31 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           </form>
         </template>
       </UModal>
+      <UModal v-model:open="confirmIssue" title="Issue with costs not paid yet?" :description="`${unpaid.length === 1 ? 'One cost' : `${unpaid.length} costs`} on this invoice ${unpaid.length === 1 ? 'is' : 'are'} owed to a vendor that has not been paid.`">
+        <template #body>
+          <ul class="text-sm space-y-1">
+            <li v-for="c in unpaid" :key="c.lineId" class="flex gap-3">
+              <span class="flex-1 min-w-0 truncate">{{ c.vendor }}{{ c.number ? ` No. ${c.number}` : '' }} · {{ c.description || 'cost' }}</span>
+              <span class="tabular-nums whitespace-nowrap">{{ c.estimated && c.foreignAmount != null ? `${formatForeign(c.foreignAmount, c.currency)}, about ` : '' }}{{ formatCents(c.amountCents) }}</span>
+            </li>
+          </ul>
+          <p class="text-sm text-muted mt-3">
+            <template v-if="anyEstimated">
+              The dollars for a cost in another currency are an estimate. After issuing, paying it will not change the client's cost to what it actually came to.
+            </template>
+            <template v-else>
+              Check each amount matches the vendor's invoice.
+            </template>
+          </p>
+        </template>
+        <template #footer>
+          <div class="flex justify-end gap-2 w-full">
+            <UButton color="neutral" variant="ghost" label="Go back and check" @click="confirmIssue = false" />
+            <UButton icon="i-lucide-check" label="Issue anyway" :loading="busy" @click="issueAnyway" />
+          </div>
+        </template>
+      </UModal>
+      <ExpenseModal v-model:open="vendorBillOpen" :bill-id="vendorBill" @done="refresh()" />
     </template>
   </UDashboardPanel>
 </template>

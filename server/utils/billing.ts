@@ -307,5 +307,29 @@ export async function loadInvoice(db: Db | Tx, id: string) {
   const [paymentLink] = await db.select().from(paymentLinks).where(eq(paymentLinks.invoiceId, id))
     .orderBy(sql`case ${paymentLinks.status} when 'open' then 0 else 1 end`, desc(paymentLinks.createdAt)).limit(1)
   const credits = await db.select().from(invoiceCredits).where(eq(invoiceCredits.invoiceId, id)).orderBy(asc(invoiceCredits.creditedOn), asc(invoiceCredits.createdAt))
-  return { ...row, lines, payments: paid, credits, emails, paymentLink: paymentLink ?? null }
+  return { ...row, lines, payments: paid, credits, emails, paymentLink: paymentLink ?? null, unpaidCosts: await unpaidVendorCosts(db, id) }
+}
+
+/**
+ * Costs on an invoice whose vendor has not been paid yet: the client would be
+ * billed before the firm knows what it cost. One in another currency is only
+ * an estimate until it is paid, and once it is invoiced it can no longer be
+ * changed to what the payment actually cost.
+ */
+export async function unpaidVendorCosts(db: Db | Tx, invoiceId: string) {
+  const rows = [...await db.execute<{ line_id: string, bill_id: string, vendor: string, number: string | null, description: string, amount_cents: number, currency: string, foreign_amount: string | null, paid_cents: number, marked_paid_on: string | null }>(sql`
+    select il.id as line_id, b.id as bill_id, c.display_name as vendor, b.number, il.description, il.amount_cents, b.currency, bl.foreign_amount, b.paid_cents, b.marked_paid_on::text
+    from invoice_lines il
+    join bill_lines bl on bl.expense_id = il.expense_id
+    join bills b on b.id = bl.bill_id
+    join contacts c on c.id = b.vendor_id
+    where il.invoice_id = ${invoiceId} and il.expense_id is not null and b.status = 'open'
+    order by il.date, il.created_at`)]
+  return rows.map(r => ({
+    lineId: r.line_id, billId: r.bill_id, vendor: r.vendor, number: r.number, description: r.description, amountCents: Number(r.amount_cents),
+    currency: r.currency, foreignAmount: r.foreign_amount == null ? null : Number(r.foreign_amount),
+    /** In another currency with nothing paid: the dollars on the invoice are a guess. */
+    estimated: r.currency !== 'USD' && Number(r.paid_cents) === 0,
+    markedPaidOn: r.marked_paid_on
+  }))
 }
