@@ -960,7 +960,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           </p>
           <template v-else-if="wp.info && !wp.info.recipient">
             <p class="text-sm">
-              {{ bill.vendor }} is not linked to a recipient at Wise yet. Pick their bank account from the recipients saved in Wise. To add a new one, add the recipient in Wise first (their bank details stay there, never here), then search again.
+              {{ bill.vendor }} is not linked to a recipient at Wise yet. Pick their bank account from the recipients saved in Wise; the one you pick is used for their payments from now on. To add a new one, add the recipient in Wise first (their bank details stay there, never here), then search again.
             </p>
             <form class="flex gap-2" @submit.prevent="searchRecipients">
               <UInput v-model="wp.search" placeholder="Recipient name at Wise" class="flex-1" />
@@ -976,6 +976,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <form v-else-if="wp.info?.recipient" class="space-y-3" @submit.prevent="wp.quote ? sendWise() : getQuote()">
             <p class="text-sm">
               To <strong>{{ wp.info.recipient.name }}</strong> at Wise<span class="text-muted"> · {{ [wp.info.recipient.currency, wp.info.recipient.summary].filter(Boolean).join(' · ') }}</span>
+              <UButton color="neutral" variant="link" size="xs" label="Change recipient" class="ml-1 px-0" @click="otherRecipient" />
             </p>
             <p v-if="bill.currency !== 'USD' && wp.info.recipient.currency !== bill.currency" class="text-sm text-error">
               This expense is in {{ bill.currency }}, but this recipient is paid in {{ wp.info.recipient.currency }}. Choose their {{ bill.currency }} bank account instead (add it as a recipient in Wise first if it is not there).
