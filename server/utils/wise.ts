@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
-import { bankAccounts, bankRules, billLines, bills, contacts, integrations, ledgerAccounts, vendorPaymentOrders } from '../db/schema'
-import { WiseSettings, rescaleLines, wiseReference, wiseTransferState, type WisePayInput, type WiseQuoteInput } from '#shared/vendorPayments'
+import { bankAccounts, bankRules, bills, contacts, integrations, ledgerAccounts, vendorPaymentOrders } from '../db/schema'
+import { WiseSettings, wiseReference, wiseTransferState, type WisePayInput, type WiseQuoteInput } from '#shared/vendorPayments'
 import { splitByWeight } from '#shared/bills'
 import { decryptSecret, encryptSecret } from './crypto'
 import { getSetting, putSetting, deleteSetting } from './settings'
 import { firmToday, ledgerFail } from './ledger'
-import { payBill, saveBill } from './bills'
+import { changeBillTo, payBill } from './bills'
 
 type Db = ReturnType<typeof import('./db').createDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -299,6 +299,21 @@ export async function wiseQuote(api: WiseApi, paths: ReturnType<typeof wisePaths
   }
 }
 
+/**
+ * Wise's current mid-market rate: dollars for one unit of the currency. Used
+ * to estimate a foreign invoice in dollars until it is paid.
+ */
+export async function wiseRate(api: WiseApi, currency: string): Promise<{ rate: number, at: string | null }> {
+  const code = currency.toUpperCase()
+  if (!/^[A-Z]{3}$/.test(code)) throw fail(400, 'Choose a currency.')
+  if (code === 'USD') return { rate: 1, at: null }
+  const r = await api<any>('GET', `/v1/rates?source=${code}&target=USD`)
+  const row = Array.isArray(r) ? r[0] : r
+  const rate = Number(row?.rate)
+  if (!(rate > 0)) throw fail(502, `Wise did not give a rate for ${code}.`)
+  return { rate, at: row?.time ?? null }
+}
+
 // ── Paying ─────────────────────────────────────────────────────────────────
 
 /** What is already on its way for a bill through any service, so it is not paid twice. */
@@ -306,21 +321,6 @@ async function openOrderCents(db: Db | Tx, billId: string) {
   const [r] = await db.select({ cents: sql<number>`coalesce(sum(${vendorPaymentOrders.amountCents}), 0)::int` }).from(vendorPaymentOrders)
     .where(and(eq(vendorPaymentOrders.billId, billId), inArray(vendorPaymentOrders.status, ['scheduled', 'processing'])))
   return Number(r?.cents ?? 0)
-}
-
-/** Changes an unpaid bill's lines to a new total in proportion, keeping each line's matter cost. */
-async function matchBillTo(tx: Tx, billId: string, totalCents: number, userId: string | null) {
-  const [bill] = await tx.select().from(bills).where(eq(bills.id, billId)).for('update').limit(1)
-  if (!bill) throw fail(404, 'Bill not found')
-  if (bill.paidCents > 0) throw fail(409, 'This bill already has a payment on it, so its amount cannot be changed to match.')
-  if (bill.billExternalId) throw fail(409, 'This bill is also at BILL. Remove it there before paying it through Wise.')
-  const lines = await tx.select().from(billLines).where(eq(billLines.billId, billId)).orderBy(asc(billLines.position))
-  const amounts = rescaleLines(lines.map(l => l.amountCents), totalCents)
-  if (amounts.some(a => a <= 0)) throw fail(400, 'Changing the bill to that amount would leave a line at zero. Change the bill by hand.')
-  await saveBill(tx, billId, {
-    vendorId: bill.vendorId, number: bill.number, billedOn: bill.billedOn, dueOn: bill.dueOn, memo: bill.memo, paid: null, fileIds: [],
-    lines: lines.map((l, i) => ({ accountId: l.accountId, description: l.description, amountCents: amounts[i]!, matterId: l.matterId, billable: undefined, category: undefined }))
-  }, userId ?? bill.createdBy)
 }
 
 /**
@@ -361,6 +361,8 @@ export async function sendWiseTransfer(db: Db, c: WiseConnection, billIds: strin
   }
   const first = rows[0]!
   if (!first.recipientId) throw fail(409, `Link ${first.vendor} to a recipient at Wise first.`)
+  const currencies = new Set(rows.map(r => r.bill.currency))
+  if (currencies.size > 1) throw fail(400, 'These expenses are in different currencies. Pay each currency with its own transfer.')
 
   // The quote decides the dollars; read it back rather than trust what the screen sent.
   const q = await api<any>('GET', `${paths.quotes(profileId)}/${encodeURIComponent(input.quoteId)}`)
@@ -373,15 +375,26 @@ export async function sendWiseTransfer(db: Db, c: WiseConnection, billIds: strin
   const amountCents = Math.round(Number(option.sourceAmount ?? q.sourceAmount) * 100) - feeCents
   if (!(amountCents > 0)) throw fail(400, 'That quote has no amount to pay.')
 
+  // A bill entered in another currency is paid in that currency, to the recipient's account in it.
+  const billCurrency = first.bill.currency
+  if (billCurrency !== 'USD' && recipient.currency !== billCurrency) {
+    throw fail(409, `${many ? 'These expenses are' : 'This expense is'} in ${billCurrency}, but ${first.vendor}'s recipient at Wise is paid in ${recipient.currency}. Link the vendor to their ${billCurrency} account at Wise.`)
+  }
   const pending = await Promise.all(rows.map(r => openOrderCents(db, r.bill.id)))
   let owed = rows.map((r, i) => r.bill.totalCents - r.bill.paidCents - pending[i]!)
   let owedAll = owed.reduce((n, v) => n + v, 0)
   const nothingYet = pending.every(p => !p) && rows.every(r => r.bill.paidCents === 0)
-  if (amountCents !== owedAll && recipient.currency !== 'USD' && input.matchBill && (many ? nothingYet : !pending[0])) {
-    const shares = many ? splitByWeight(amountCents, owed) : [amountCents]
+  const target = Number(option.targetAmount ?? q.targetAmount ?? 0)
+  // Paying the whole of a foreign invoice in its own currency settles what it cost in dollars, without asking.
+  const foreignTotal = rows.reduce((n, r) => n + Number(r.bill.foreignTotal ?? 0), 0)
+  const settles = billCurrency !== 'USD' && nothingYet && Math.abs(target - foreignTotal) < 0.005
+  if ((settles || (amountCents !== owedAll && recipient.currency !== 'USD' && input.matchBill)) && (many ? nothingYet : !pending[0] && first.bill.paidCents === 0)) {
+    // Each bill's share follows its amount in its own currency when it has one, so the rates come out alike.
+    const weights = billCurrency !== 'USD' ? rows.map(r => Math.round(Number(r.bill.foreignTotal) * 100)) : owed
+    const shares = many ? splitByWeight(amountCents, weights) : [amountCents]
     if (shares.some(v => v <= 0)) throw fail(400, 'One of the expenses would be changed to nothing. Pay it on its own.')
     await db.transaction(async (tx) => {
-      for (const [i, r] of rows.entries()) if (shares[i] !== owed[i]) await matchBillTo(tx, r.bill.id, shares[i]!, userId)
+      for (const [i, r] of rows.entries()) await changeBillTo(tx, r.bill.id, shares[i]!, userId)
     })
     owed = shares
     owedAll = amountCents
@@ -401,8 +414,8 @@ export async function sendWiseTransfer(db: Db, c: WiseConnection, billIds: strin
   })
   const transferId = String(transfer.id)
   const externalId = `wise:${transferId}`
-  const target = Number(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? 0)
-  const targets = many ? splitByWeight(Math.round(target * 100), amounts).map(v => (v / 100).toFixed(2)) : [String(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? '')]
+  const sentTarget = Number(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? 0)
+  const targets = many ? splitByWeight(Math.round(sentTarget * 100), amounts).map(v => (v / 100).toFixed(2)) : [String(option.targetAmount ?? q.targetAmount ?? transfer.targetValue ?? '')]
   const paymentGroup = many ? randomUUID() : null
   const orders = await db.insert(vendorPaymentOrders).values(rows.map((r, i) => ({
     billId: r.bill.id, provider: 'wise', externalId, paymentGroup, amountCents: amounts[i]!, feeCents: fees[i]!, method: 'wise', processOn: firmToday(), status: 'scheduled' as const,

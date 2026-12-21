@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatCents } from '#shared/practice'
 import { billState, WAITING_DAYS } from '#shared/bills'
+import { formatForeign } from '#shared/currency'
 
 /** Accounts payable: expenses not paid yet, ones marked paid that the bank has not shown, and what each vendor has been paid. */
 const emit = defineEmits<{ changed: [] }>()
@@ -194,7 +195,8 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
                 <UBadge :color="billState(r, now).color" variant="subtle" size="sm" :label="billState(r, now).label" />
               </td>
               <td class="py-2.5 pr-4 text-right tabular-nums">
-                {{ formatCents(r.totalCents) }}
+                {{ r.currency !== 'USD' && r.paidCents === 0 && r.status === 'open' ? '≈ ' : '' }}{{ formatCents(r.totalCents) }}
+                <span v-if="r.currency !== 'USD' && r.foreignTotal" class="block text-xs text-muted" :title="r.rate ? `1 ${r.currency} = $${Number(r.rate)}` : undefined">{{ formatForeign(r.foreignTotal, r.currency) }}</span>
               </td>
               <td class="py-2.5 pr-4 text-right tabular-nums" :class="r.status === 'open' ? 'font-medium text-highlighted' : ''">
                 {{ r.status === 'open' ? formatCents(r.totalCents - r.paidCents) : '' }}

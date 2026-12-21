@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatCents, parseDollars } from '#shared/practice'
 import { BILL_METHODS, PAY_METHOD_LABELS, PAY_METHODS, feeFor, type PaymentFees } from '#shared/vendorPayments'
+import { formatForeign } from '#shared/currency'
 
 /**
  * Pays several expenses with one payment: one check, wire or ACH recorded
@@ -12,7 +13,9 @@ const props = defineProps<{ billIds: string[] }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ done: [message: string] }>()
 
-interface Item { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, markedPaidOn: string | null, onMatter: boolean, owedCents: number, unsentCents: number, scheduled: boolean }
+interface Item { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, markedPaidOn: string | null, onMatter: boolean, owedCents: number, unsentCents: number, scheduled: boolean
+  /** In another currency; `estimated` while nothing is paid, so its dollars are a guess until a payment settles them. */
+  currency: string, foreignTotal: number | null, estimated: boolean }
 interface WiseRecipient { id: string, name: string, currency: string, country: string | null, summary: string | null }
 interface Info {
   today: string, sources: { id: string, name: string, kind: string }[], bills: Item[], oneVendor: { id: string, name: string } | null
@@ -29,7 +32,7 @@ const error = ref('')
 const how = ref<'record' | 'mark' | 'bill' | 'wise'>('record')
 const amounts = reactive<Record<string, string>>({})
 const PERSONAL = 'personal'
-const pay = reactive({ paidOn: '', bankAccountId: undefined as string | undefined, reference: '', method: 'ach' as (typeof PAY_METHODS)[number], fee: '0.00', feeTouched: false })
+const pay = reactive({ paidOn: '', bankAccountId: undefined as string | undefined, reference: '', method: 'ach' as (typeof PAY_METHODS)[number], fee: '0.00', feeTouched: false, settle: true })
 const bp = reactive({ processOn: '', method: 'ach' as (typeof BILL_METHODS)[number] })
 const wp = reactive({ amount: '', quote: null as WiseQuote | null, quoting: false, matchBill: true })
 
@@ -47,6 +50,10 @@ const markFromItems = computed(() => sources.value.map(s => ({ label: s.name, va
 const methodItems = PAY_METHODS.map(m => ({ label: PAY_METHOD_LABELS[m], value: m }))
 const billMethodItems = BILL_METHODS.map(m => ({ label: PAY_METHOD_LABELS[m], value: m }))
 const wiseForeign = computed(() => !!info.value?.wise.recipient && info.value.wise.recipient.currency !== 'USD')
+const anyEstimated = computed(() => items.value.some(b => b.estimated))
+const currencies = computed(() => [...new Set(items.value.map(b => b.currency))])
+/** The invoices' own total, when they are all in one foreign currency. */
+const foreignTotal = computed(() => currencies.value.length === 1 && currencies.value[0] !== 'USD' ? items.value.reduce((n, b) => n + (b.foreignTotal ?? 0), 0) : null)
 
 const howItems = computed(() => [
   { label: 'Record a payment', value: 'record' },
@@ -75,9 +82,10 @@ watch(open, async (on) => {
   try {
     info.value = await $fetch<Info>('/api/bills/pay-several', { query: { ids: props.billIds.join(',') } })
     for (const b of info.value.bills) amounts[b.id] = (b.unsentCents / 100).toFixed(2)
-    Object.assign(pay, { paidOn: info.value.today, bankAccountId: info.value.sources[0]?.id, reference: '', method: 'ach', feeTouched: false })
+    Object.assign(pay, { paidOn: info.value.today, bankAccountId: info.value.sources[0]?.id, reference: '', method: 'ach', feeTouched: false, settle: true })
     Object.assign(bp, { processOn: info.value.today, method: 'ach' })
-    Object.assign(wp, { amount: wiseForeign.value ? '' : (owedTotal.value / 100).toFixed(2), quote: null, matchBill: true })
+    const sameCurrency = foreignTotal.value != null && currencies.value[0] === info.value.wise.recipient?.currency && items.value.every(b => b.estimated)
+    Object.assign(wp, { amount: wiseForeign.value ? (sameCurrency ? String(foreignTotal.value) : '') : (owedTotal.value / 100).toFixed(2), quote: null, matchBill: true })
     suggestFee()
   }
   catch (e) {
@@ -104,7 +112,7 @@ async function run(work: () => Promise<unknown>, message: string) {
     busy.value = false
   }
 }
-const parts = () => items.value.map(b => ({ billId: b.id, amountCents: cents(amounts[b.id] ?? '') })).filter(p => p.amountCents > 0)
+const parts = () => items.value.map(b => ({ billId: b.id, amountCents: cents(amounts[b.id] ?? ''), settle: b.estimated && pay.settle })).filter(p => p.amountCents > 0)
 const n = (k: number) => k === 1 ? '1 expense' : `${k} expenses`
 
 function record() {
@@ -122,7 +130,7 @@ function mark() {
     `${n(items.value.length)} marked paid, waiting for the bank`)
 }
 function sendToBill() {
-  run(() => $fetch('/api/bills/bill-pay-many', { method: 'POST', body: { bills: parts(), processOn: bp.processOn, method: bp.method } }), `Sent to BILL: ${formatCents(total.value)} for ${n(parts().length)}`)
+  run(() => $fetch('/api/bills/bill-pay-many', { method: 'POST', body: { bills: parts().map(({ settle: _, ...p }) => p), processOn: bp.processOn, method: bp.method } }), `Sent to BILL: ${formatCents(total.value)} for ${n(parts().length)}`)
 }
 const typed = (v: string) => Number(String(v).replace(/[^0-9.]/g, ''))
 async function getQuote() {
@@ -158,6 +166,7 @@ const blocked = computed(() => {
   if (!i) return null
   if (how.value === 'mark' && anyScheduled.value) return 'One of these has a payment on its way through BILL or Wise.'
   if (how.value === 'bill') {
+    if (currencies.value.some(c => c !== 'USD')) return 'BILL is only used here for dollar payments. Pay expenses in another currency with Wise, or record the payment.'
     if (!i.bill.ready) return 'Finish setting up BILL under Settings, Integrations: choose the bank account it pays from.'
     if (i.bill.unlinked?.length) return `${i.bill.unlinked.join(', ')} ${i.bill.unlinked.length === 1 ? 'is' : 'are'} not linked to a vendor at BILL yet. Open one of their expenses and choose Pay with BILL to link them, then come back.`
   }
@@ -166,6 +175,8 @@ const blocked = computed(() => {
     if (!i.wise.ready) return 'Finish setting up Wise under Settings, Integrations.'
     if (!i.wise.recipient) return `${i.oneVendor?.name ?? 'This vendor'} is not linked to a recipient at Wise yet. Open one of their expenses and choose Pay with Wise to link them, then come back.`
     if (anyScheduled.value) return 'One of these has a payment on its way already. Pay the rest one at a time.'
+    if (currencies.value.length > 1) return 'These expenses are in different currencies. Pay each currency with its own transfer.'
+    if (currencies.value[0] !== 'USD' && currencies.value[0] !== i.wise.recipient.currency) return `These expenses are in ${currencies.value[0]}, but ${i.oneVendor?.name ?? 'the vendor'}'s recipient at Wise is paid in ${i.wise.recipient.currency}. Open one of the expenses and choose another recipient under Pay with Wise.`
   }
   return null
 })
@@ -186,7 +197,9 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               {{ b.vendor }}<span v-if="b.number" class="text-muted"> · No. {{ b.number }}</span><span v-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span>
               <span v-if="b.scheduled" class="text-warning"> · {{ formatCents(b.owedCents - b.unsentCents) }} already on its way</span>
             </span>
-            <span class="tabular-nums text-muted whitespace-nowrap">owed {{ formatCents(b.owedCents) }}</span>
+            <span class="tabular-nums text-muted whitespace-nowrap">
+              <template v-if="b.currency !== 'USD' && b.foreignTotal">{{ formatForeign(b.foreignTotal, b.currency) }}, {{ b.estimated ? 'about ' : '' }}</template>owed {{ formatCents(b.owedCents) }}
+            </span>
             <UInput v-if="how === 'record' || how === 'bill'" v-model="amounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for ${b.vendor} ${b.number ?? ''}`" />
           </li>
         </ul>
@@ -217,6 +230,11 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               <UInput v-model="pay.fee" inputmode="decimal" class="w-full" :ui="{ base: 'text-right' }" @input="pay.feeTouched = true" />
             </UFormField>
           </div>
+          <UCheckbox
+            v-if="anyEstimated" v-model="pay.settle"
+            label="This pays the invoices in other currencies in full: change each to the dollars entered for it"
+            description="Their amounts above are estimates. Enter what each actually cost."
+          />
           <p class="text-xs text-muted">
             <template v-if="pay.bankAccountId === PERSONAL">
               You paid them yourself: they go into the books now as owed back to you.

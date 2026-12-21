@@ -856,6 +856,15 @@ export const bills = pgTable('bills', {
   markedPaidOn: date('marked_paid_on'),
   /** The account it was said to be paid from, to find its bank line. */
   markedPaidFrom: uuid('marked_paid_from').references(() => bankAccounts.id),
+  /**
+   * The currency on the vendor's invoice. In another currency than USD,
+   * `foreignTotal` is what the invoice says and `rate` the dollars for one
+   * unit of it: an estimate until it is paid, then what it actually cost.
+   * The books stay in dollars, so `totalCents` is always the USD amount.
+   */
+  currency: text('currency').notNull().default('USD'),
+  foreignTotal: numeric('foreign_total', { precision: 18, scale: 2 }),
+  rate: numeric('rate', { precision: 18, scale: 8 }),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -863,7 +872,8 @@ export const bills = pgTable('bills', {
   index('bills_vendor_idx').on(t.vendorId),
   index('bills_status_idx').on(t.status, t.dueOn),
   check('bills_amounts_sane', sql`${t.totalCents} > 0 and ${t.paidCents} >= 0 and ${t.paidCents} <= ${t.totalCents}`),
-  check('bills_status', sql`${t.status} in ('open', 'paid', 'void')`)
+  check('bills_status', sql`${t.status} in ('open', 'paid', 'void')`),
+  check('bills_currency', sql`${t.currency} ~ '^[A-Z]{3}$' and (${t.currency} = 'USD') = (${t.foreignTotal} is null) and (${t.foreignTotal} is null or (${t.foreignTotal} > 0 and ${t.rate} > 0))`)
 ])
 
 /** What a bill is for. A line on a matter also puts a billable cost on that matter. */
@@ -875,7 +885,9 @@ export const billLines = pgTable('bill_lines', {
   description: text('description').notNull().default(''),
   amountCents: integer('amount_cents').notNull(),
   matterId: uuid('matter_id').references(() => matters.id),
-  expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' })
+  expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+  /** On a bill in another currency: this line in that currency, as on the vendor's invoice. */
+  foreignAmount: numeric('foreign_amount', { precision: 18, scale: 2 })
 }, t => [
   index('bill_lines_bill_idx').on(t.billId),
   check('bill_lines_amount_positive', sql`${t.amountCents} > 0`)

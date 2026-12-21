@@ -5,6 +5,7 @@ import { billState } from '#shared/bills'
 import { BILL_STATUS_WORDS, PAY_METHOD_LABELS, PAY_METHODS, WISE_STATUS_WORDS, feeFor, type PaymentFees, type PayMethod } from '#shared/vendorPayments'
 import type { ExpenseFileMeta, ExpenseScan } from '#shared/expenseFiles'
 import { COUNTRY_ITEMS, VendorAddress, guessAddress } from '#shared/vendorAddress'
+import { CURRENCY_ITEMS, formatForeign, parseForeign, toUsdCents } from '#shared/currency'
 
 /**
  * One expense, wherever it is entered: a cost for a client's matter (hard or
@@ -50,8 +51,9 @@ function addTo(key: 'matters' | 'payees' | 'accounts', item: Pick) {
 interface Loaded {
   id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, memo: string | null
   totalCents: number, paidCents: number, status: string, billExternalId: string | null, markedPaidOn: string | null, markedPaidFrom: string | null
+  currency: string, foreignTotal: string | null, rate: string | null
   files: ExpenseFileMeta[]
-  lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, billable: boolean, category: string | null }[]
+  lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, billable: boolean, category: string | null, foreignAmount: string | null }[]
   payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, paidPersonally: boolean, bankTransactionId: string | null, matched: boolean
     together: { vendor: string, number: string | null }[] | null, groupCents: number | null }[]
   orders: { id: string, provider: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null, targetCurrency: string | null, targetAmount: string | null, rate: string | null }[]
@@ -77,11 +79,15 @@ const form = reactive({
   paidOn: '',
   paidFrom: undefined as string | undefined,
   split: false,
-  lines: [] as Line[]
+  lines: [] as Line[],
+  /** The currency of the vendor's invoice; the amounts are typed in it. */
+  currency: 'USD',
+  /** Dollars for one unit of it, while it is unpaid an estimate. */
+  rate: ''
 })
 const files = ref<ExpenseFileMeta[]>([])
 const accountChosen = ref(false)
-const pay = reactive({ show: false, paidOn: '', amount: '', bankAccountId: undefined as string | undefined, reference: '', method: 'ach' as PayMethod, fee: '0.00', feeTouched: false })
+const pay = reactive({ show: false, paidOn: '', amount: '', bankAccountId: undefined as string | undefined, reference: '', method: 'ach' as PayMethod, fee: '0.00', feeTouched: false, settle: false })
 const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -93,7 +99,9 @@ const cents = (v: string) => parseDollars(v) ?? 0
 const blankLine = (client = form.kind === 'client'): Line => ({ client, matterId: form.matterId, accountId: undefined, amount: '', description: '', category: undefined })
 function startPay() {
   if (!bill.value) return
-  Object.assign(pay, { show: true, paidOn: bill.value.markedPaidOn ?? now.value, amount: ((bill.value.totalCents - bill.value.paidCents) / 100).toFixed(2), bankAccountId: bill.value.markedPaidFrom ?? sources.value[0]?.id, reference: '', method: 'ach', feeTouched: false })
+  const est = bill.value.currency !== 'USD' && bill.value.paidCents === 0
+  // In another currency the dollars it cost are not known until the bank says: start empty, paying it in full.
+  Object.assign(pay, { show: true, paidOn: bill.value.markedPaidOn ?? now.value, amount: est ? '' : ((bill.value.totalCents - bill.value.paidCents) / 100).toFixed(2), bankAccountId: bill.value.markedPaidFrom ?? sources.value[0]?.id, reference: '', method: est ? 'intl_wire' : 'ach', feeTouched: false, settle: est })
   suggestFee()
 }
 
@@ -117,15 +125,57 @@ function startSplit() {
 function endSplit() {
   const first = form.lines[0]
   form.split = false
-  if (first) Object.assign(form, { kind: first.client ? 'client' : 'firm', matterId: first.matterId, accountId: first.accountId, amount: (total.value / 100).toFixed(2), description: first.description, category: first.category })
+  if (first) Object.assign(form, { kind: first.client ? 'client' : 'firm', matterId: first.matterId, accountId: first.accountId, amount: foreign.value ? String(foreignSum.value) : (total.value / 100).toFixed(2), description: first.description, category: first.category })
 }
-const total = computed(() => form.split ? form.lines.reduce((n, l) => n + cents(l.amount), 0) : cents(form.amount))
 const soft = computed(() => !form.split && form.kind === 'client' && form.cost === 'soft')
+// ── Another currency ─────────────────────────────────────────────────────
+/** Entered in the vendor's own currency: the books get dollars at the rate, set for real when it is paid. */
+const foreign = computed(() => !soft.value && form.currency !== 'USD')
+const rateNum = computed(() => Number(String(form.rate).replace(/[^0-9.]/g, '')) || 0)
+/** An amount as typed, in dollar cents (in another currency, at the rate). */
+const usdOf = (v: string) => foreign.value ? toUsdCents(parseForeign(v, form.currency) ?? 0, rateNum.value) : cents(v)
+const total = computed(() => form.split ? form.lines.reduce((n, l) => n + usdOf(l.amount), 0) : usdOf(form.amount))
+const foreignSum = computed(() => (form.split ? form.lines.map(l => l.amount) : [form.amount]).reduce((n, v) => n + (parseForeign(v, form.currency) ?? 0), 0))
+const rate = reactive({ loading: false, source: '' as string, at: '' as string })
+/** Fills in today's rate from Wise, when Wise is connected; otherwise it is typed. */
+async function fetchRate() {
+  if (form.currency === 'USD') return
+  rate.loading = true
+  try {
+    const r = await $fetch<{ rate: number | null, at: string | null, source: string | null }>('/api/wise/rate', { query: { currency: form.currency } })
+    if (r.rate) {
+      form.rate = String(r.rate)
+      Object.assign(rate, { source: r.source ?? '', at: r.at ?? '' })
+    }
+    else Object.assign(rate, { source: '', at: '' })
+  }
+  catch {
+    rate.source = ''
+  }
+  finally {
+    rate.loading = false
+  }
+}
+/** Switching currency keeps the amounts as typed, and asks for the new rate. */
+function changeCurrency(code: string | undefined) {
+  form.currency = code || 'USD'
+  form.rate = ''
+  rate.source = ''
+  if (form.currency !== 'USD') fetchRate()
+}
+const fmtForeign = (v: number | string | null | undefined, code = bill.value?.currency ?? form.currency) => formatForeign(v, code)
+/** The bill's dollars are still an estimate: in another currency with nothing paid on it. */
+const estimate = computed(() => !!bill.value && bill.value.currency !== 'USD' && bill.value.paidCents === 0 && bill.value.status === 'open')
 
 function applyScan(r: ExpenseScan) {
   const notes: string[] = []
   if (r.incurredOn) form.date = r.incurredOn
   if (r.amountCents && !form.split) form.amount = (r.amountCents / 100).toFixed(2)
+  if (r.foreignCurrency && r.foreignAmount && !form.split && /^[A-Z]{3}$/.test(r.foreignCurrency)) {
+    changeCurrency(r.foreignCurrency)
+    form.amount = String(r.foreignAmount)
+    notes.push(`The invoice is in ${r.foreignCurrency}: ${formatForeign(r.foreignAmount, r.foreignCurrency)}. The dollars are an estimate at the exchange rate until it is paid; paying it sets what it cost.`)
+  }
   if (r.description && !form.split) form.description = r.description
   if (r.category && !form.split) form.category = r.category
   if (r.vendorId) form.vendorId = r.vendorId
@@ -277,6 +327,8 @@ async function loadWisePay() {
   try {
     wp.info = await $fetch<WisePayInfo>(`/api/bills/${bill.value.id}/wise-pay`)
     if (wp.info.recipient && !wiseForeign.value) wp.amount = (unsent.value / 100).toFixed(2)
+    // Entered in the recipient's currency and nothing paid yet: pay what the invoice says.
+    else if (wp.info.recipient && bill.value.currency === wp.info.recipient.currency && bill.value.foreignTotal && estimate.value) wp.amount = String(Number(bill.value.foreignTotal))
   }
   catch (e) {
     fail(e)
@@ -298,6 +350,13 @@ async function searchRecipients() {
   catch (e) {
     fail(e)
   }
+}
+/** Picks another of the vendor's Wise recipients, such as their account in the invoice's currency. */
+async function otherRecipient() {
+  if (!wp.info) return
+  wp.info = { ...wp.info, recipient: null }
+  wp.search = bill.value?.vendor ?? ''
+  await searchRecipients()
 }
 async function linkRecipient(recipientId: string) {
   busy.value = true
@@ -347,7 +406,7 @@ function fill(b: Loaded) {
   const advance = lists.value?.advanceAccountId
   const asLine = (l: Loaded['lines'][number]): Line => ({
     client: !!l.matterId && l.billable && l.accountId === advance, matterId: l.matterId ?? undefined,
-    accountId: l.billable && l.accountId === advance ? undefined : l.accountId, amount: (l.amountCents / 100).toFixed(2), description: l.description, category: l.category ?? undefined
+    accountId: l.billable && l.accountId === advance ? undefined : l.accountId, amount: b.currency !== 'USD' && l.foreignAmount != null ? String(Number(l.foreignAmount)) : (l.amountCents / 100).toFixed(2), description: l.description, category: l.category ?? undefined
   })
   const first = single ? asLine(single) : null
   Object.assign(form, {
@@ -355,8 +414,9 @@ function fill(b: Loaded) {
     matterId: first?.matterId, vendorId: b.vendorId, date: b.billedOn, amount: first?.amount ?? '', category: first?.category, description: first?.description ?? '',
     accountId: first?.accountId, number: b.number ?? '', dueOn: b.dueOn ?? '', memo: b.memo ?? '',
     paid: b.markedPaidOn ? 'paid' : 'unpaid', paidOn: b.markedPaidOn ?? now.value, paidFrom: b.markedPaidFrom ?? sources.value[0]?.id,
-    split: !single, lines: single ? [] : b.lines.map(asLine)
+    split: !single, lines: single ? [] : b.lines.map(asLine), currency: b.currency, rate: b.rate == null ? '' : String(Number(b.rate))
   })
+  Object.assign(rate, { source: '', at: '' })
   files.value = [...b.files]
   accountChosen.value = true
 }
@@ -406,8 +466,9 @@ watch(open, async (on) => {
     Object.assign(form, {
       kind, cost: 'hard', matterId: props.matterId, vendorId: props.vendorId, date: now.value, amount: '', category: undefined, description: '',
       accountId: kind === 'firm' ? usualAccount(props.vendorId, !!props.matterId) : undefined, number: '', dueOn: '', memo: '',
-      paid: 'unpaid', paidOn: now.value, paidFrom: sources.value[0]?.id, split: false, lines: []
+      paid: 'unpaid', paidOn: now.value, paidFrom: sources.value[0]?.id, split: false, lines: [], currency: 'USD', rate: ''
     })
+    Object.assign(rate, { source: '', at: '' })
   }
 })
 
@@ -449,8 +510,8 @@ async function saveSoft() {
 function toLine(l: { client: boolean, matterId?: string, accountId?: string, amount: string, description: string, category?: string }) {
   const advance = lists.value?.advanceAccountId
   return l.client
-    ? { accountId: advance, matterId: l.matterId ?? null, billable: true, category: l.category ?? null, description: l.description, amountCents: cents(l.amount) }
-    : { accountId: l.accountId, matterId: l.matterId ?? null, billable: false, category: l.matterId ? l.category ?? null : null, description: l.description, amountCents: cents(l.amount) }
+    ? { accountId: advance, matterId: l.matterId ?? null, billable: true, category: l.category ?? null, description: l.description, amountCents: usdOf(l.amount), foreignAmount: foreign.value ? parseForeign(l.amount, form.currency) : null }
+    : { accountId: l.accountId, matterId: l.matterId ?? null, billable: false, category: l.matterId ? l.category ?? null : null, description: l.description, amountCents: usdOf(l.amount), foreignAmount: foreign.value ? parseForeign(l.amount, form.currency) : null }
 }
 
 async function save() {
@@ -462,7 +523,9 @@ async function save() {
   if (lines.some(l => !l.accountId)) return void (error.value = 'Choose an account for each firm expense')
   if (lines.some(l => l.amountCents <= 0)) return void (error.value = form.split ? 'Enter an amount for every part' : 'Enter an amount')
   if (form.paid === 'paid' && !form.paidFrom) return void (error.value = 'Choose what it was paid from')
+  if (foreign.value && !(rateNum.value > 0)) return void (error.value = `Enter the exchange rate: dollars for 1 ${form.currency}`)
   const body = {
+    currency: foreign.value ? form.currency : 'USD', rate: foreign.value ? rateNum.value : null,
     vendorId: form.vendorId, number: form.number || null, billedOn: form.date, dueOn: form.paid === 'unpaid' ? form.dueOn || null : null, memo: form.memo || null, lines,
     paid: form.paid === 'paid' ? { on: form.paidOn, from: form.paidFrom === PERSONAL ? null : form.paidFrom } : null,
     fileIds: bill.value ? [] : files.value.map(f => f.id)
@@ -478,9 +541,10 @@ async function save() {
 }
 async function recordPayment() {
   if (!pay.bankAccountId) return void (error.value = 'Choose what it was paid from')
+  if (!cents(pay.amount)) return void (error.value = estimate.value ? 'Enter the dollars that left the bank for it' : 'Enter the amount')
   const personal = pay.bankAccountId === PERSONAL
   if (await run(() => $fetch(`/api/bills/${bill.value!.id}/payments`, {
-    method: 'POST', body: { paidOn: pay.paidOn, amountCents: cents(pay.amount), bankAccountId: personal ? null : pay.bankAccountId, reference: pay.reference || null, method: personal ? null : pay.method, feeCents: personal ? 0 : cents(pay.fee) }
+    method: 'POST', body: { paidOn: pay.paidOn, amountCents: cents(pay.amount), bankAccountId: personal ? null : pay.bankAccountId, reference: pay.reference || null, method: personal ? null : pay.method, feeCents: personal ? 0 : cents(pay.fee), settle: estimate.value && pay.settle }
   }), 'Payment recorded')) pay.show = false
 }
 const removePayment = (id: string) => run(() => $fetch(`/api/bill-payments/${id}`, { method: 'DELETE' }), 'Payment removed')
@@ -531,12 +595,29 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <UFormField label="Date">
             <UInput v-model="form.date" type="date" class="w-full" />
           </UFormField>
-          <UFormField v-if="!form.split" label="Amount">
-            <UInput v-model="form.amount" inputmode="decimal" placeholder="0.00" class="w-full">
-              <template #leading>
-                <span class="text-muted">$</span>
-              </template>
-            </UInput>
+          <UFormField v-if="!form.split" :label="foreign ? `Amount in ${form.currency}` : 'Amount'" :help="foreign && total > 0 ? `About ${formatCents(total)} in the books until it is paid` : undefined">
+            <div class="flex gap-2">
+              <UInput v-if="foreign" v-model="form.amount" inputmode="decimal" placeholder="0" class="flex-1 min-w-0" />
+              <UInput v-else v-model="form.amount" inputmode="decimal" placeholder="0.00" class="flex-1 min-w-0">
+                <template #leading>
+                  <span class="text-muted">$</span>
+                </template>
+              </UInput>
+              <USelectMenu
+                v-if="!soft" :model-value="form.currency" :items="CURRENCY_ITEMS" value-key="value" :search-input="{ placeholder: 'Currency' }" class="w-24"
+                :ui="{ content: 'min-w-60' }" aria-label="Currency" @update:model-value="changeCurrency"
+              >
+                <template #default>
+                  {{ form.currency }}
+                </template>
+              </USelectMenu>
+            </div>
+          </UFormField>
+          <UFormField v-if="foreign" :label="`Exchange rate, dollars for 1 ${form.currency}`" :help="rate.source ? `Today's rate from ${rate.source}. Paying it sets what it actually cost.` : 'An estimate. Paying it sets what it actually cost.'">
+            <div class="flex gap-2">
+              <UInput v-model="form.rate" inputmode="decimal" placeholder="0.0066" class="flex-1 min-w-0" />
+              <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" :loading="rate.loading" title="Get today's rate from Wise" aria-label="Get today's rate from Wise" @click="fetchRate" />
+            </div>
           </UFormField>
           <UFormField v-if="!soft" label="Their invoice or receipt number" hint="Optional">
             <UInput v-model="form.number" class="w-full" />
@@ -553,15 +634,20 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
         </div>
 
         <div v-if="form.split" class="space-y-2">
-          <div class="flex items-center text-sm font-medium">
-            <span class="flex-1">Split into parts</span>
+          <div class="flex items-center gap-2 text-sm font-medium">
+            <span class="flex-1">Split into parts<span v-if="foreign" class="text-muted font-normal">, amounts in {{ form.currency }}</span></span>
+            <USelectMenu :model-value="form.currency" :items="CURRENCY_ITEMS" value-key="value" :search-input="{ placeholder: 'Currency' }" size="xs" class="w-20" :ui="{ content: 'min-w-60' }" aria-label="Currency" @update:model-value="changeCurrency">
+              <template #default>
+                {{ form.currency }}
+              </template>
+            </USelectMenu>
             <UButton color="neutral" variant="ghost" size="xs" label="One amount" :disabled="form.lines.length > 1" title="Remove parts until one is left" @click="endSplit" />
           </div>
           <div v-for="(l, i) in form.lines" :key="i" class="rounded-md border border-default p-2 space-y-2">
             <div class="grid grid-cols-[9rem_1fr_8rem_2rem] gap-2 items-center">
               <USelect v-model="l.client" :items="[{ label: 'Client cost', value: true }, { label: 'Firm expense', value: false }]" size="sm" :aria-label="`Kind, part ${i + 1}`" />
               <PickOrAdd v-model="l.matterId" kind="matter" :items="matters" @created="addTo('matters', $event)" :placeholder="l.client ? 'Choose the matter' : 'Matter (optional)'" icon="i-lucide-briefcase" size="sm" clear virtualize class="w-full" :aria-label="`Matter, part ${i + 1}`" @update:model-value="lineMatter(l)" />
-              <UInput v-model="l.amount" inputmode="decimal" placeholder="0.00" size="sm" :ui="{ base: 'text-right' }" :aria-label="`Amount, part ${i + 1}`" />
+              <UInput v-model="l.amount" inputmode="decimal" :placeholder="foreign ? form.currency : '0.00'" size="sm" :ui="{ base: 'text-right' }" :aria-label="`Amount, part ${i + 1}`" />
               <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :disabled="form.lines.length === 1" aria-label="Remove part" @click="form.lines.splice(i, 1)" />
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
@@ -574,7 +660,16 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-plus" label="Add a part" @click="form.lines.push(blankLine())" />
             <span class="flex-1" />
             <span class="text-muted">Total</span>
-            <span class="font-semibold tabular-nums">{{ formatCents(total) }}</span>
+            <span v-if="foreign" class="font-semibold tabular-nums">{{ fmtForeign(foreignSum) }} <span class="text-muted font-normal">about {{ formatCents(total) }}</span></span>
+            <span v-else class="font-semibold tabular-nums">{{ formatCents(total) }}</span>
+          </div>
+          <div v-if="foreign" class="grid sm:grid-cols-2 gap-3">
+            <UFormField :label="`Exchange rate, dollars for 1 ${form.currency}`" :help="rate.source ? `Today's rate from ${rate.source}. Paying it sets what it actually cost.` : 'An estimate. Paying it sets what it actually cost.'">
+              <div class="flex gap-2">
+                <UInput v-model="form.rate" inputmode="decimal" placeholder="0.0066" class="flex-1 min-w-0" />
+                <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" :loading="rate.loading" title="Get today's rate from Wise" aria-label="Get today's rate from Wise" @click="fetchRate" />
+              </div>
+            </UFormField>
           </div>
         </div>
         <UButton v-else-if="!soft" color="neutral" variant="link" size="xs" icon="i-lucide-split" label="Split across matters or accounts" class="px-0" @click="startSplit" />
@@ -612,7 +707,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
         </UFormField>
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />
         <div class="flex items-center justify-end gap-2">
-          <span v-if="form.split" class="text-sm text-muted mr-auto">Total {{ formatCents(total) }}</span>
+          <span v-if="form.split" class="text-sm text-muted mr-auto">Total {{ foreign ? `${fmtForeign(foreignSum)}, about ${formatCents(total)}` : formatCents(total) }}</span>
           <UButton color="neutral" variant="ghost" label="Cancel" @click="bill ? (editing = false, fill(bill)) : open = false" />
           <UButton type="submit" :label="bill ? 'Save changes' : 'Add expense'" :loading="busy" :disabled="total <= 0" />
         </div>
@@ -625,7 +720,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               Total
             </div>
             <div class="text-xl font-semibold tabular-nums">
-              {{ formatCents(bill.totalCents) }}
+              {{ bill.currency !== 'USD' && bill.foreignTotal ? fmtForeign(bill.foreignTotal) : formatCents(bill.totalCents) }}
+            </div>
+            <div v-if="bill.currency !== 'USD'" class="text-xs text-muted tabular-nums" :title="bill.rate ? `1 ${bill.currency} = $${Number(bill.rate)}` : undefined">
+              {{ estimate ? `About ${formatCents(bill.totalCents)} until paid` : `${formatCents(bill.totalCents)} in dollars` }}
             </div>
           </div>
           <div class="rounded-lg border border-default px-4 py-3">
@@ -641,7 +739,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               Still owed <UBadge v-if="state" :color="state.color" variant="subtle" size="sm" :label="state.label" />
             </div>
             <div class="text-xl font-semibold tabular-nums">
-              {{ formatCents(bill.status === 'void' ? 0 : balance) }}
+              {{ estimate ? '≈ ' : '' }}{{ formatCents(bill.status === 'void' ? 0 : balance) }}
             </div>
           </div>
         </div>
@@ -661,7 +759,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
                 {{ [l.matter ? `${l.billable ? 'Client cost on' : 'Firm cost on'} ${l.matter}${l.invoiced ? ' (invoiced to the client)' : ''}` : null, l.category, `${l.code} ${l.account}`].filter(Boolean).join(' · ') }}
               </div>
             </div>
-            <span class="tabular-nums">{{ formatCents(l.amountCents) }}</span>
+            <span class="tabular-nums text-right">
+              <template v-if="bill.currency !== 'USD' && l.foreignAmount != null">{{ fmtForeign(l.foreignAmount) }}<span class="block text-xs text-muted">{{ estimate ? 'about ' : '' }}{{ formatCents(l.amountCents) }}</span></template>
+              <template v-else>{{ formatCents(l.amountCents) }}</template>
+            </span>
           </li>
         </ul>
         <p v-if="bill.memo" class="text-sm whitespace-pre-line">
@@ -697,8 +798,8 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <UFormField label="Paid on">
               <UInput v-model="pay.paidOn" type="date" class="w-full" />
             </UFormField>
-            <UFormField label="Amount">
-              <UInput v-model="pay.amount" inputmode="decimal" class="w-full" :ui="{ base: 'text-right' }" />
+            <UFormField :label="estimate ? 'Dollars it cost' : 'Amount'" :help="estimate ? `Estimated ${formatCents(bill.totalCents)}` : undefined">
+              <UInput v-model="pay.amount" inputmode="decimal" :placeholder="estimate ? (bill.totalCents / 100).toFixed(2) : undefined" class="w-full" :ui="{ base: 'text-right' }" />
             </UFormField>
             <UFormField label="Paid from">
               <USelect v-model="pay.bankAccountId" :items="paidFromItems" class="w-full" />
@@ -713,6 +814,11 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
               <UInput v-model="pay.fee" inputmode="decimal" class="w-full" :ui="{ base: 'text-right' }" @input="pay.feeTouched = true" />
             </UFormField>
           </div>
+          <UCheckbox
+            v-if="estimate" v-model="pay.settle"
+            :label="`This pays the whole ${fmtForeign(bill.foreignTotal)}: change the expense to these dollars${cents(pay.amount) ? ` (${formatCents(cents(pay.amount))})` : ''}`"
+            :description="pay.settle ? 'The client cost follows, and the rate it came to is kept.' : 'Left unticked, it is a part payment against the estimate.'"
+          />
           <p v-if="pay.bankAccountId !== PERSONAL && cents(pay.fee) > 0" class="text-xs text-muted">
             The fee is entered on its own bank line, so the bank's separate fee charge matches it.
             <template v-if="onMatter && fees?.passThrough">
@@ -871,6 +977,13 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
             <p class="text-sm">
               To <strong>{{ wp.info.recipient.name }}</strong> at Wise<span class="text-muted"> · {{ [wp.info.recipient.currency, wp.info.recipient.summary].filter(Boolean).join(' · ') }}</span>
             </p>
+            <p v-if="bill.currency !== 'USD' && wp.info.recipient.currency !== bill.currency" class="text-sm text-error">
+              This expense is in {{ bill.currency }}, but this recipient is paid in {{ wp.info.recipient.currency }}. Choose their {{ bill.currency }} bank account instead (add it as a recipient in Wise first if it is not there).
+              <UButton color="neutral" variant="link" size="xs" label="Choose another recipient" class="px-0" @click="otherRecipient" />
+            </p>
+            <p v-else-if="estimate && wiseForeign" class="text-xs text-muted">
+              Paying the whole {{ fmtForeign(bill.foreignTotal) }} changes the expense to what Wise charges for it in dollars, and keeps the rate.
+            </p>
             <div class="grid sm:grid-cols-3 gap-3 items-end">
               <UFormField :label="wiseForeign ? `Amount in ${wp.info.recipient.currency}, from their invoice` : 'Amount'" class="sm:col-span-2">
                 <UInput v-model="wp.amount" inputmode="decimal" class="w-full" :ui="{ base: 'text-right' }" />
@@ -930,7 +1043,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <span class="flex-1" />
           <UButton color="neutral" variant="ghost" label="Close" @click="open = false" />
           <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && wiseConnected && unsent > 0 && !bp.show && !pay.show && !wp.show" color="neutral" variant="outline" icon="i-lucide-globe" label="Pay with Wise" @click="startWisePay" />
-          <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && billConnected && unsent > 0 && !bp.show && !pay.show && !wp.show" color="neutral" variant="outline" icon="i-lucide-send" label="Pay with BILL" @click="startBillPay" />
+          <UButton v-if="bill.status === 'open' && !bill.markedPaidOn && billConnected && bill.currency === 'USD' && unsent > 0 && !bp.show && !pay.show && !wp.show" color="neutral" variant="outline" icon="i-lucide-send" label="Pay with BILL" @click="startBillPay" />
           <UButton v-if="bill.status === 'open' && !pay.show && !bp.show && !wp.show" icon="i-lucide-banknote" label="Record payment" @click="startPay" />
         </div>
       </div>

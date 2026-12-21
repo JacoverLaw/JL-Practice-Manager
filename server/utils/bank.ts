@@ -605,7 +605,7 @@ export async function payeeTotals(db: Db | Tx, year: number) {
 }
 
 /** Bill payments found for a withdrawal or card charge are recorded, entered in the books and tied to the bank line in one step. */
-export async function payBillsFromBank(tx: Tx, id: string, input: { bills: { billId: string, amountCents: number }[] }, userId: string | null) {
+export async function payBillsFromBank(tx: Tx, id: string, input: { bills: { billId: string, amountCents: number, settle?: boolean }[] }, userId: string | null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
   if (account.kind === 'trust') throw ledgerFail(409, 'Firm bills are never paid from the trust account.')
@@ -616,7 +616,7 @@ export async function payBillsFromBank(tx: Tx, id: string, input: { bills: { bil
   const paid: { billId: string, amountCents: number, paymentId: string, vendorId: string }[] = []
   const paymentGroup = input.bills.length > 1 ? randomUUID() : null
   for (const part of input.bills) {
-    const done = await payBill(tx, part.billId, { paidOn: row.postedOn, amountCents: part.amountCents, bankAccountId: account.id, reference: row.checkNumber ?? null, paymentGroup }, userId, id)
+    const done = await payBill(tx, part.billId, { paidOn: row.postedOn, amountCents: part.amountCents, bankAccountId: account.id, reference: row.checkNumber ?? null, paymentGroup, settle: part.settle }, userId, id)
     entryIds.push(done.journalEntryId)
     paid.push({ billId: part.billId, amountCents: part.amountCents, paymentId: done.payment.id, vendorId: done.bill.vendorId })
   }

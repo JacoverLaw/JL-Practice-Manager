@@ -20,7 +20,7 @@ describe('reading a scan', () => {
   })
   it('keeps dollar amounts, leaves other currencies for a person, and drops bad dates', () => {
     expect(toExpenseScan({ ...blank, totalAmount: 1250, currency: 'USD', documentDate: '2026-11-30' }, null)).toMatchObject({ amountCents: 125000, incurredOn: '2026-11-30', foreignCurrency: null })
-    expect(toExpenseScan({ ...blank, totalAmount: 99.99, currency: 'eur', documentDate: '30/11/2026' }, null)).toMatchObject({ amountCents: null, foreignCurrency: 'EUR', incurredOn: null })
+    expect(toExpenseScan({ ...blank, totalAmount: 99.99, currency: 'eur', documentDate: '30/11/2026' }, null)).toMatchObject({ amountCents: null, foreignCurrency: 'EUR', foreignAmount: 99.99, incurredOn: null })
     expect(toExpenseScan({ ...blank, isExpenseDocument: false }, null).notAnExpense).toBe(true)
   })
   it('matches a vendor name to a contact, preferring vendors and refusing to guess between two', () => {

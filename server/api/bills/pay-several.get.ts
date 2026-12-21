@@ -15,14 +15,15 @@ export default defineEventHandler(async (event) => {
   const db = useDb()
   const rows = await db.select({
     id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn,
-    status: bills.status, totalCents: bills.totalCents, paidCents: bills.paidCents, markedPaidOn: bills.markedPaidOn,
+    status: bills.status, totalCents: bills.totalCents, paidCents: bills.paidCents, markedPaidOn: bills.markedPaidOn, currency: bills.currency, foreignTotal: bills.foreignTotal,
     billVendorId: contacts.billVendorId, wiseRecipientId: contacts.wiseRecipientId,
     pendingCents: sql<number>`(select coalesce(sum(o.amount_cents), 0)::int from ${vendorPaymentOrders} o where o.bill_id = ${bills.id} and o.status in ('scheduled', 'processing'))`.mapWith(Number),
     onMatter: sql<boolean>`exists (select 1 from ${billLines} l where l.bill_id = ${bills.id} and l.matter_id is not null)`
   }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(and(inArray(bills.id, ids), eq(bills.status, 'open')))
   const list = ids.map(id => rows.find(r => r.id === id)).filter(r => !!r).map(r => ({
     id: r.id, vendorId: r.vendorId, vendor: r.vendor, number: r.number, billedOn: r.billedOn, dueOn: r.dueOn, markedPaidOn: r.markedPaidOn, onMatter: r.onMatter,
-    owedCents: r.totalCents - r.paidCents, unsentCents: r.totalCents - r.paidCents - r.pendingCents, scheduled: r.pendingCents > 0
+    owedCents: r.totalCents - r.paidCents, unsentCents: r.totalCents - r.paidCents - r.pendingCents, scheduled: r.pendingCents > 0,
+    currency: r.currency, foreignTotal: r.foreignTotal == null ? null : Number(r.foreignTotal), estimated: r.currency !== 'USD' && r.paidCents === 0
   }))
   const oneVendor = new Set(rows.map(r => r.vendorId)).size === 1 ? rows[0] ?? null : null
 

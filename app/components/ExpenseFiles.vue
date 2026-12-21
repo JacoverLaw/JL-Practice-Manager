@@ -66,7 +66,7 @@ async function scan(f: ExpenseFileMeta) {
   try {
     const r = await $fetch<ExpenseScan>(`/api/expense-files/${f.id}/scan`, { method: 'POST' })
     const notes = r.notAnExpense ? ['This does not look like a receipt or an invoice, so check everything.'] : []
-    if (r.foreignCurrency) notes.push(`The total is in ${r.foreignCurrency}. Enter the dollar amount the firm was charged.`)
+    if (r.foreignCurrency && !r.foreignAmount) notes.push(`The total is in ${r.foreignCurrency}. Enter the dollar amount the firm was charged.`)
     notes.push(...props.apply(r))
     if (r.matterReference) notes.push(`Reference on the document: ${r.matterReference}. Check the matter.`)
     scanned.value = { fileName: f.fileName, notes }

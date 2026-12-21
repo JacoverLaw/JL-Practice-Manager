@@ -7,11 +7,11 @@ import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankRules, bills, contacts, expenses, ledgerAccounts, matterStatuses, matters, users, vendorPaymentOrders } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
-import { loadBill, saveBill } from '../server/utils/bills'
+import { changeBillTo, loadBill, payBill, saveBill } from '../server/utils/bills'
 import { releaseFromBill, loadBillCom } from '../server/utils/billcom'
 import {
   cancelWisePayment, ensureWiseBankAccount, findWiseRecipients, linkWiseRecipient, loadWise, saveWise, sendWisePayment, sendWiseTransfer,
-  syncWisePayments, wiseApi, wiseBalances, wisePaths, wiseProfiles, wiseQuote, wiseSession
+  syncWisePayments, wiseApi, wiseBalances, wisePaths, wiseProfiles, wiseQuote, wiseRate, wiseSession
 } from '../server/utils/wise'
 import { BillInput } from '../shared/bills'
 import { postManualEntry } from '../server/utils/accounting'
@@ -101,6 +101,10 @@ function standIn(opts: { dated: boolean }) {
       state.tokens.push(String(req.headers.authorization))
       if (req.headers.authorization !== 'Bearer tok-good') return send(401, { error: 'invalid_token' })
       const full = req.url ?? ''
+      if (full.startsWith('/v1/rates?')) {
+        const q = new URL(`http://x${full}`).searchParams
+        return send(200, [{ rate: q.get('source') === 'HKD' ? 0.1282 : 0.0066, source: q.get('source'), target: q.get('target'), time: '2026-12-21T12:00:00+0000' }])
+      }
       if (prefix && !full.startsWith(`${prefix}/`)) return send(404, { errors: [{ code: 'NOT_FOUND', message: 'No such path' }] })
       const path = full.slice(prefix.length)
       const legacy = (v: string, p: string) => opts.dated ? p : `/${v}${p}`
@@ -475,6 +479,83 @@ suite('Wise payments', () => {
     const r = await syncWiseFeed(db, c, (async () => statement) as any)
     expect(r).toMatchObject({ added: 1, matched: 1 })
     expect((await wiseLinesIn(db, wiseBank)).find(l => l.fingerprint === `wise:${ref}`)!.status).toBe('matched')
+  })
+
+  describe('invoices entered in their own currency', () => {
+    const enterIn = (vendorId: string, currency: string, rate: number, lines: { accountId: string, description: string, foreignAmount: number, matterId: string | null }[], number: string) =>
+      db.transaction(tx => saveBill(tx, null, BillInput.parse({ vendorId, billedOn: '2026-12-01', number, currency, rate, lines: lines.map(l => ({ ...l, amountCents: 1 })) }), userId)).then(r => r.bill)
+
+    it('estimates the dollars from Wise\'s rate', async () => {
+      const { api } = wiseSession(await loadWise(db))
+      expect(await wiseRate(api, 'hkd')).toEqual({ rate: 0.1282, at: '2026-12-21T12:00:00+0000' })
+      expect(await wiseRate(api, 'USD')).toEqual({ rate: 1, at: null })
+    })
+
+    it('keeps the HKD amounts and works out the dollars from the rate, ignoring dollars sent from the screen', async () => {
+      const b = await enterIn(hk, 'HKD', 0.128, [
+        { accountId: acct['1300']!, description: 'Filing', foreignAmount: 5000, matterId: matter },
+        { accountId: acct['6100']!, description: 'Search', foreignAmount: 2800, matterId: null }
+      ], 'HK-500')
+      expect(b).toMatchObject({ currency: 'HKD', foreignTotal: '7800.00', totalCents: 99840 })
+      const loaded = await loadBill(db, b.id)
+      expect(loaded.lines.map(l => [l.amountCents, Number(l.foreignAmount)])).toEqual([[64000, 5000], [35840, 2800]])
+      expect(BillInput.safeParse({ vendorId: hk, billedOn: '2026-12-01', currency: 'HKD', lines: [{ accountId: acct['6100']!, amountCents: 1, foreignAmount: 10 }] }).success).toBe(false)
+      expect(BillInput.safeParse({ vendorId: hk, billedOn: '2026-12-01', currency: 'HKD', rate: 0.13, lines: [{ accountId: acct['6100']!, amountCents: 1 }] }).success).toBe(false)
+      await db.transaction(tx => changeBillTo(tx, b.id, 99840, userId))
+    })
+
+    it('paying the whole HKD amount with Wise sets the dollars to what it cost, without being asked, keeping the HKD', async () => {
+      const c = await loadWise(db)
+      const { api, paths } = wiseSession(c)
+      const b = await enterIn(hk, 'HKD', 0.128, [{ accountId: acct['1300']!, description: 'Renewal by local counsel', foreignAmount: 7800, matterId: matter }], 'HK-600')
+      expect(b.totalCents).toBe(99840)
+      const recipient = (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!
+      const q = await wiseQuote(api, paths, '22', recipient, { targetAmount: 7800 })
+      const order = await sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: false }, userId)
+      expect(order).toMatchObject({ status: 'paid', amountCents: 100000, targetCurrency: 'HKD' })
+      const after = await loadBill(db, b.id)
+      expect(after).toMatchObject({ status: 'paid', currency: 'HKD', foreignTotal: '7800.00', totalCents: 100000, paidCents: 100000 })
+      expect(Number(after.rate)).toBeCloseTo(100000 / 100 / 7800, 8)
+      expect(Number(after.lines[0]!.foreignAmount)).toBe(7800)
+      const [cost] = await db.select().from(expenses).where(eq(expenses.id, after.lines[0]!.expenseId!))
+      expect(cost!.amountCents).toBe(100000)
+    })
+
+    it('refuses to pay a JPY invoice to a recipient paid in another currency', async () => {
+      const c = await loadWise(db)
+      const { api, paths } = wiseSession(c)
+      const b = await enterIn(hk, 'JPY', 0.0066, [{ accountId: acct['6100']!, description: 'Wrong vendor account', foreignAmount: 83600, matterId: null }], 'JP-1')
+      const recipient = (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!
+      const q = await wiseQuote(api, paths, '22', recipient, { targetAmount: 100 })
+      const before = wise.transfers.size
+      await expect(sendWisePayment(db, c, b.id, { quoteId: q.id, matchBill: true }, userId)).rejects.toThrow(/in JPY, but Chang Tsi & Partners's recipient at Wise is paid in HKD/)
+      expect(wise.transfers.size).toBe(before)
+    })
+
+    it('two HKD invoices paid together are split by their HKD amounts, so both come to the same rate', async () => {
+      const c = await loadWise(db)
+      const { api, paths } = wiseSession(c)
+      const a = await enterIn(hk, 'HKD', 0.13, [{ accountId: acct['6100']!, description: 'A', foreignAmount: 3900, matterId: null }], 'HK-701')
+      const b = await enterIn(hk, 'HKD', 0.12, [{ accountId: acct['6100']!, description: 'B', foreignAmount: 3900, matterId: null }], 'HK-702')
+      const recipient = (await findWiseRecipients(api, paths, '22', 'Chang'))[0]!
+      const q = await wiseQuote(api, paths, '22', recipient, { targetAmount: 7800 })
+      const orders = await sendWiseTransfer(db, c, [a.id, b.id], { quoteId: q.id, matchBill: false }, userId)
+      expect(orders.map(o => o.amountCents).sort()).toEqual([50000, 50000])
+      expect((await loadBill(db, a.id)).totalCents).toBe(50000)
+      expect((await loadBill(db, b.id)).totalCents).toBe(50000)
+    })
+
+    it('a dollar payment made elsewhere that pays it in full changes it to the dollars paid; a second one cannot', async () => {
+      const b = await enterIn(hk, 'HKD', 0.128, [{ accountId: acct['1300']!, description: 'Wired from Chase', foreignAmount: 7800, matterId: matter }], 'HK-800')
+      const chase = (await db.select().from(bankAccounts).where(eq(bankAccounts.name, 'Wise USD balance')))[0]!
+      await db.transaction(tx => payBill(tx, b.id, { paidOn: '2026-12-02', amountCents: 101525, bankAccountId: chase.id, reference: null, settle: true }, userId))
+      const after = await loadBill(db, b.id)
+      expect(after).toMatchObject({ status: 'paid', totalCents: 101525, paidCents: 101525, foreignTotal: '7800.00' })
+      expect(Number(after.rate)).toBeCloseTo(1015.25 / 7800, 8)
+      await expect(db.transaction(tx => payBill(tx, b.id, { paidOn: '2026-12-02', amountCents: 100, bankAccountId: chase.id, reference: null, settle: true }, userId))).rejects.toThrow(/already/)
+      const usd = await enter(de, [{ accountId: acct['6100']!, description: 'X', amountCents: 500, matterId: null }], 'M-50')
+      await expect(db.transaction(tx => payBill(tx, usd.id, { paidOn: '2026-12-02', amountCents: 600, bankAccountId: chase.id, reference: null, settle: true }, userId))).rejects.toThrow(/Only an expense in another currency/)
+    })
   })
 })
 

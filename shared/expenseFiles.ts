@@ -30,6 +30,8 @@ export interface ExpenseScan {
   amountCents: number | null
   /** Set when the amount is in another currency: the form then leaves the amount for a person to enter. */
   foreignCurrency: string | null
+  /** The total in that currency, so the form can enter it as a bill in that currency. */
+  foreignAmount: number | null
   description: string | null
   category: string | null
   vendorName: string | null
@@ -56,6 +58,7 @@ export function toExpenseScan(s: ScannedExpense, vendorId: string | null): Expen
     incurredOn: day(s.documentDate),
     amountCents,
     foreignCurrency: usd ? null : s.currency!.toUpperCase().slice(0, 8),
+    foreignAmount: !usd && s.totalAmount != null && s.totalAmount > 0 ? s.totalAmount : null,
     description: clean(s.description, 500),
     category: s.category,
     vendorName: clean(s.vendorName, 200),

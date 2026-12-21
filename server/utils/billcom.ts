@@ -279,6 +279,7 @@ export async function sendBillToBill(db: Db, c: BillConnection, billId: string, 
     .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(eq(bills.id, billId)).limit(1)
   if (!bill) throw fail(404, 'Bill not found')
   if (bill.bill.status !== 'open') throw fail(409, bill.bill.status === 'void' ? 'This bill is void.' : 'This bill is already paid.')
+  if (bill.bill.currency !== 'USD') throw fail(409, `This expense is in ${bill.bill.currency}. BILL is only used here for dollar payments: pay it with Wise, or pay it elsewhere and record the payment.`)
   if (!bill.billVendorId) throw fail(409, `Link ${bill.vendor} to a vendor at BILL first.`)
   if (bill.bill.billExternalId) return { billExternalId: bill.bill.billExternalId, already: true }
   const { api } = session ?? await billComSession(c)
@@ -296,6 +297,7 @@ export async function sendBillPayment(db: Db, c: BillConnection, billId: string,
     .from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId)).where(eq(bills.id, billId)).limit(1)
   if (!bill) throw fail(404, 'Bill not found')
   if (bill.bill.status !== 'open') throw fail(409, bill.bill.status === 'void' ? 'This bill is void.' : 'This bill is already paid.')
+  if (bill.bill.currency !== 'USD') throw fail(409, `This expense is in ${bill.bill.currency}. BILL is only used here for dollar payments: pay it with Wise, or pay it elsewhere and record the payment.`)
   if (!bill.billVendorId) throw fail(409, `Link ${bill.vendor} to a vendor at BILL first.`)
   const pending = await openOrderCents(db, billId)
   const owed = bill.bill.totalCents - bill.bill.paidCents - pending
@@ -377,6 +379,7 @@ export async function sendBillPayments(db: Db, c: BillConnection, input: BillPay
     const r = byId.get(part.billId)!
     const name = `${r.vendor}${r.bill.number ? ` No. ${r.bill.number}` : ''}`
     if (r.bill.status !== 'open') throw fail(409, `${name} is ${r.bill.status === 'void' ? 'deleted' : 'already paid'}.`)
+    if (r.bill.currency !== 'USD') throw fail(409, `${name} is in ${r.bill.currency}. BILL is only used here for dollar payments: pay it with Wise.`)
     if (!r.billVendorId) throw fail(409, `Link ${r.vendor} to a vendor at BILL first: open one of its expenses and choose Pay with BILL.`)
     const owed = r.bill.totalCents - r.bill.paidCents - await openOrderCents(db, r.bill.id)
     if (part.amountCents > owed) throw fail(400, `That is more than is left to pay on ${name}.`)
