@@ -355,6 +355,8 @@ async function searchRecipients() {
 async function otherRecipient() {
   if (!wp.info) return
   wp.info = { ...wp.info, recipient: null }
+  wp.quote = null
+  error.value = ''
   wp.search = bill.value?.vendor ?? ''
   await searchRecipients()
 }
@@ -976,10 +978,10 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
           <form v-else-if="wp.info?.recipient" class="space-y-3" @submit.prevent="wp.quote ? sendWise() : getQuote()">
             <p class="text-sm">
               To <strong>{{ wp.info.recipient.name }}</strong> at Wise<span class="text-muted"> · {{ [wp.info.recipient.currency, wp.info.recipient.summary].filter(Boolean).join(' · ') }}</span>
+              <UButton color="neutral" variant="link" size="xs" label="Choose another recipient" class="px-1" @click="otherRecipient" />
             </p>
             <p v-if="bill.currency !== 'USD' && wp.info.recipient.currency !== bill.currency" class="text-sm text-error">
-              This expense is in {{ bill.currency }}, but this recipient is paid in {{ wp.info.recipient.currency }}. Choose their {{ bill.currency }} bank account instead (add it as a recipient in Wise first if it is not there).
-              <UButton color="neutral" variant="link" size="xs" label="Choose another recipient" class="px-0" @click="otherRecipient" />
+              This expense is in {{ bill.currency }}, but this recipient is paid in {{ wp.info.recipient.currency }}. Choose their {{ bill.currency }} bank account instead with Choose another recipient (add it as a recipient in Wise first if it is not there).
             </p>
             <p v-else-if="estimate && wiseForeign" class="text-xs text-muted">
               Paying the whole {{ fmtForeign(bill.foreignTotal) }} changes the expense to what Wise charges for it in dollars, and keeps the rate.

@@ -282,7 +282,7 @@ export async function wiseQuote(api: WiseApi, paths: ReturnType<typeof wisePaths
   const options: any[] = q?.paymentOptions ?? []
   const option = options.find(o => o.payIn === 'BALANCE' && !o.disabled) ?? options.find(o => o.payIn === 'BALANCE')
   if (!option) throw fail(409, 'Wise did not offer to pay this from the balance.')
-  if (option.disabled) throw fail(409, `Wise cannot pay this from the balance: ${option.disabledReason?.message ?? 'no reason given'}.`)
+  if (option.disabled) throw fail(409, `Wise cannot pay this from the balance: ${String(option.disabledReason?.message ?? 'no reason given').replace(/\.+$/, '')}. To pay another of the vendor's bank accounts at Wise, use Choose another recipient.`)
   const fee = Number(option.price?.total?.value?.amount ?? option.fee?.total ?? 0)
   const source = Number(option.sourceAmount ?? q.sourceAmount)
   const feeCents = Math.round(fee * 100)
