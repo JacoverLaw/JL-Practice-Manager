@@ -330,6 +330,13 @@
       "when": 1797692202526,
       "tag": "0046_history_pl",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797877786149,
+      "tag": "0047_bill_currency",
+      "breakpoints": true
     }
   ]
 }

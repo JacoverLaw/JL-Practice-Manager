@@ -3,7 +3,8 @@ import { bankAccounts, bankTransactions, billLines, billPayments, bills, contact
 import { clientCostAccount } from '#shared/billing'
 import { randomUUID } from 'node:crypto'
 import { WAITING_DAYS, expenseBillBlock, splitBillPayment, splitByWeight, type BillInput, type BillPaymentInput, type MarkBillsPaidInput, type OpenBill, type PayBillsInput } from '#shared/bills'
-import { PaymentFees, allocateFee, feeDescription, type PayMethod } from '#shared/vendorPayments'
+import { PaymentFees, allocateFee, feeDescription, rescaleLines, type PayMethod } from '#shared/vendorPayments'
+import { rateFrom, usdLines } from '#shared/currency'
 import { getSetting } from './settings'
 import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
 
@@ -32,8 +33,19 @@ async function removeMatterCosts(tx: Tx, billId: string) {
  * a billable cost on that matter straight away, so it can go on the client's
  * next invoice.
  */
-export async function saveBill(tx: Tx, id: string | null, input: BillInput, userId: string | null) {
+export async function saveBill(tx: Tx, id: string | null, input: BillInput, userId: string | null, opts: { usdTotalCents?: number } = {}) {
   const before = id ? await lockBill(tx, id) : null
+  // In another currency the dollars come from the rate (or, once paid, from what it cost), never from the screen.
+  const currency = (input.currency ?? 'USD').toUpperCase()
+  const foreign = currency !== 'USD'
+  if (foreign) {
+    if (!input.rate || !(input.rate > 0)) throw ledgerFail(400, `Enter the exchange rate for ${currency}.`)
+    if (input.lines.some(l => !l.foreignAmount || !(l.foreignAmount > 0))) throw ledgerFail(400, `Enter every amount in ${currency}.`)
+    const usd = usdLines(input.lines.map(l => l.foreignAmount!), input.rate, opts.usdTotalCents)
+    if (usd.some(c => c <= 0)) throw ledgerFail(400, 'At that rate one of the amounts comes to less than a cent. Check the rate.')
+    input = { ...input, currency, lines: input.lines.map((l, i) => ({ ...l, amountCents: usd[i]! })) }
+  }
+  const foreignTotal = foreign ? input.lines.reduce((n, l) => n + l.foreignAmount!, 0) : null
   if (before && before.status === 'void') throw ledgerFail(409, 'This bill is void.')
   if (before && before.paidCents > 0) throw ledgerFail(409, 'This bill has payments on it. Remove them before changing it.')
 
@@ -56,7 +68,11 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
   if (matterIds.length && !userId) throw ledgerFail(400, 'A client cost needs a signed-in user.')
 
   const totalCents = input.lines.reduce((n, l) => n + l.amountCents, 0)
-  const values = { vendorId: input.vendorId, number: input.number, billedOn: input.billedOn, dueOn: input.dueOn, memo: input.memo, totalCents, updatedAt: new Date() }
+  const values = {
+    vendorId: input.vendorId, number: input.number, billedOn: input.billedOn, dueOn: input.dueOn, memo: input.memo, totalCents,
+    currency, foreignTotal: foreignTotal == null ? null : foreignTotal.toFixed(2), rate: foreign ? String(input.rate) : null, updatedAt: new Date()
+  }
+  if (foreign && before?.billExternalId) throw ledgerFail(409, 'This expense is also at BILL, which is paid in dollars here. Remove it from BILL before changing its currency.')
   let bill
   // On a change, a line that stays on the same matter keeps its cost, with the category and billable choice made for it.
   const kept = new Map<number, string>()
@@ -92,7 +108,10 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
       }).returning({ id: expenses.id })
       expenseId = expense!.id
     }
-    await tx.insert(billLines).values({ billId: bill!.id, position, accountId: line.accountId, description: line.description, amountCents: line.amountCents, matterId: line.matterId, expenseId })
+    await tx.insert(billLines).values({
+      billId: bill!.id, position, accountId: line.accountId, description: line.description, amountCents: line.amountCents, matterId: line.matterId, expenseId,
+      foreignAmount: foreign ? line.foreignAmount!.toFixed(2) : null
+    })
   }
   if (input.fileIds?.length) {
     const claimed = await tx.update(expenseFiles).set({ billId: bill!.id }).where(and(inArray(expenseFiles.id, input.fileIds), sql`${expenseFiles.expenseId} is null and ${expenseFiles.billId} is null`)).returning({ id: expenseFiles.id })
@@ -201,6 +220,46 @@ export async function loadPaymentFees(db: Db | Tx) {
 }
 
 /**
+ * Changes an unpaid bill to a new dollar total, keeping each line's matter
+ * cost. A bill in another currency keeps its amounts in that currency and
+ * takes the rate the dollars come to; a bill in dollars has its lines
+ * changed in proportion. Refuses once a cost from it is on a client's
+ * invoice, since the client was billed the old amount.
+ */
+export async function changeBillTo(tx: Tx, billId: string, totalCents: number, userId: string | null) {
+  const bill = await lockBill(tx, billId)
+  if (bill.status !== 'open') throw ledgerFail(409, bill.status === 'void' ? 'This expense is deleted.' : 'This expense is already paid.')
+  if (bill.paidCents > 0) throw ledgerFail(409, 'This expense already has a payment on it, so its amount cannot be changed to match.')
+  if (bill.billExternalId) throw ledgerFail(409, 'This expense is also at BILL. Remove it there first.')
+  const lines = await tx.select().from(billLines).where(eq(billLines.billId, billId)).orderBy(asc(billLines.position))
+  const foreign = bill.currency !== 'USD' && bill.foreignTotal != null
+  if (bill.totalCents === totalCents && !foreign) return bill
+  const rate = foreign ? rateFrom(totalCents, Number(bill.foreignTotal)) : null
+  if (bill.totalCents === totalCents && Number(bill.rate) === rate) return bill
+  const amounts = foreign ? lines.map(l => l.amountCents) : rescaleLines(lines.map(l => l.amountCents), totalCents)
+  if (!foreign && amounts.some(a => a <= 0)) throw ledgerFail(400, 'Changing the expense to that amount would leave a part at zero. Change it by hand.')
+  await saveBill(tx, billId, {
+    vendorId: bill.vendorId, number: bill.number, billedOn: bill.billedOn, dueOn: bill.dueOn, memo: bill.memo, paid: null, fileIds: [], currency: bill.currency, rate,
+    lines: lines.map((l, i) => ({ accountId: l.accountId, description: l.description, amountCents: amounts[i]!, matterId: l.matterId, billable: undefined, category: undefined, foreignAmount: l.foreignAmount == null ? null : Number(l.foreignAmount) }))
+  }, userId ?? bill.createdBy, foreign ? { usdTotalCents: totalCents } : {})
+  // Changing the amount is not a change of mind about how it was paid.
+  const [after] = await tx.update(bills).set({ markedPaidOn: bill.markedPaidOn, markedPaidFrom: bill.markedPaidFrom }).where(eq(bills.id, billId)).returning()
+  return after!
+}
+
+/**
+ * A payment in dollars that pays a bill in another currency in full: the
+ * bill is changed to the dollars paid, the rate it came to is kept, and its
+ * client costs follow. Only for a foreign bill with nothing paid yet.
+ */
+export async function settleForeignBill(tx: Tx, billId: string, usdCents: number, userId: string | null) {
+  const bill = await lockBill(tx, billId)
+  if (bill.currency === 'USD') throw ledgerFail(400, 'Only an expense in another currency is changed to what it cost in dollars.')
+  if (bill.paidCents > 0) throw ledgerFail(409, 'This expense already has a payment on it, so it is no longer changed to match a payment.')
+  return await changeBillTo(tx, billId, usdCents, userId)
+}
+
+/**
  * Records money paid toward a bill and enters it in the books: the bill's
  * accounts are charged and the bank or card it was paid from goes down (or,
  * for the card, what is owed on it goes up).
@@ -211,7 +270,8 @@ export async function loadPaymentFees(db: Db | Tx) {
  * matter, booked as a cost advanced, when the firm passes fees on; the rest is
  * the firm's bank fee.
  */
-export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInput, 'method' | 'feeCents'> & { method?: PayMethod | null, feeCents?: number, paymentGroup?: string | null }, userId: string | null, bankTransactionId: string | null = null) {
+export async function payBill(tx: Tx, billId: string, input: Omit<BillPaymentInput, 'method' | 'feeCents' | 'settle'> & { method?: PayMethod | null, feeCents?: number, paymentGroup?: string | null, settle?: boolean }, userId: string | null, bankTransactionId: string | null = null) {
+  if (input.settle) await settleForeignBill(tx, billId, input.amountCents, userId)
   const bill = await lockBill(tx, billId)
   if (bill.status === 'void') throw ledgerFail(409, 'This bill is void.')
   const balance = bill.totalCents - bill.paidCents
@@ -282,7 +342,7 @@ export async function payBills(tx: Tx, input: PayBillsInput, userId: string | nu
   for (const [i, part] of input.bills.entries()) {
     const r = await payBill(tx, part.billId, {
       paidOn: input.paidOn, amountCents: part.amountCents, bankAccountId: input.bankAccountId, reference: input.reference,
-      method: input.method, feeCents: fees[i]!, paymentGroup
+      method: input.method, feeCents: fees[i]!, paymentGroup, settle: part.settle
     }, userId)
     done.push({ billId: part.billId, payment: r.payment, bill: r.bill })
   }
@@ -329,7 +389,8 @@ const balance = sql<number>`${bills.totalCents} - ${bills.paidCents}`.mapWith(Nu
 /** Bills still owed, soonest due first. */
 export async function openBills(db: Db | Tx): Promise<OpenBill[]> {
   return await db.select({
-    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn, balanceCents: balance, markedPaidOn: bills.markedPaidOn, markedPaidFrom: bills.markedPaidFrom
+    id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn, balanceCents: balance, markedPaidOn: bills.markedPaidOn, markedPaidFrom: bills.markedPaidFrom,
+    currency: bills.currency, foreignTotal: bills.foreignTotal, paidCents: bills.paidCents
   }).from(bills).innerJoin(contacts, eq(contacts.id, bills.vendorId))
     .where(eq(bills.status, 'open'))
     .orderBy(sql`coalesce(${bills.dueOn}, ${bills.billedOn})`, asc(bills.createdAt)).limit(5000)
@@ -339,6 +400,7 @@ export async function listBills(db: Db | Tx, filter: { status: 'open' | 'waiting
   const rows = await db.select({
     id: bills.id, vendorId: bills.vendorId, vendor: contacts.displayName, number: bills.number, billedOn: bills.billedOn, dueOn: bills.dueOn,
     memo: bills.memo, totalCents: bills.totalCents, paidCents: bills.paidCents, status: bills.status, markedPaidOn: bills.markedPaidOn,
+    currency: bills.currency, foreignTotal: bills.foreignTotal, rate: bills.rate,
     descriptions: sql<string>`(select string_agg(nullif(l.description, ''), '; ' order by l.position) from bill_lines l where l.bill_id = ${bills.id})`,
     matters: sql<string | null>`(select string_agg(distinct m.title, ', ') from bill_lines l join matters m on m.id = l.matter_id where l.bill_id = ${bills.id})`,
     lastPaidOn: sql<string | null>`(select max(p.paid_on)::text from bill_payments p where p.bill_id = ${bills.id})`,
@@ -384,7 +446,7 @@ export async function loadBill(db: Db | Tx, id: string) {
   if (!bill) throw ledgerFail(404, 'Bill not found')
   const lines = await db.select({
     id: billLines.id, accountId: billLines.accountId, account: ledgerAccounts.name, code: ledgerAccounts.code, description: billLines.description,
-    amountCents: billLines.amountCents, matterId: billLines.matterId, matter: matters.title, expenseId: billLines.expenseId,
+    amountCents: billLines.amountCents, matterId: billLines.matterId, matter: matters.title, expenseId: billLines.expenseId, foreignAmount: billLines.foreignAmount,
     invoiced: sql<boolean>`exists (select 1 from expenses e where e.id = ${billLines.expenseId} and e.invoice_id is not null)`
   }).from(billLines).innerJoin(ledgerAccounts, eq(ledgerAccounts.id, billLines.accountId)).leftJoin(matters, eq(matters.id, billLines.matterId))
     .where(eq(billLines.billId, id)).orderBy(asc(billLines.position))

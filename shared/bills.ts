@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PAY_METHODS } from './vendorPayments'
+import { closeToEstimate } from './currency'
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2027-01-15')
 const cents = z.number().int().min(1, 'Enter an amount').max(100_000_000)
@@ -19,8 +20,14 @@ export const BillInput = z.object({
     /** A cost on a matter the client repays (the usual case), or one the firm absorbs. */
     billable: z.boolean().optional(),
     /** Left out when changing a line: the matter cost keeps its own. */
-    category: z.string().trim().max(100).nullish().transform(v => v === undefined ? undefined : v || null)
+    category: z.string().trim().max(100).nullish().transform(v => v === undefined ? undefined : v || null),
+    /** On a bill in another currency: the line in that currency. Its dollars are worked out from the rate. */
+    foreignAmount: z.number().positive().max(10_000_000_000).nullish().transform(v => v ?? null)
   })).min(1, 'Add at least one line').max(50),
+  /** The currency of the vendor's invoice. In anything but USD, each line gives its amount in it and `rate` turns it into dollars. */
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Choose a currency').default('USD'),
+  /** Dollars for one unit of that currency: an estimate until it is paid. */
+  rate: z.number().positive('Enter the exchange rate').max(100_000).nullish().transform(v => v ?? null),
   /**
    * Already paid: from a bank account or card (it then waits for that line on
    * the Bank tab, and posts nothing until matched), or by the owner personally
@@ -32,6 +39,10 @@ export const BillInput = z.object({
   }).nullish().transform(v => v ?? null),
   /** Receipts or invoices uploaded before it was saved. */
   fileIds: z.array(z.string().uuid()).max(20).default([])
+}).superRefine((v, ctx) => {
+  if (v.currency === 'USD') return
+  if (!v.rate) ctx.addIssue({ code: 'custom', path: ['rate'], message: `Enter the exchange rate for ${v.currency}` })
+  if (v.lines.some(l => !l.foreignAmount)) ctx.addIssue({ code: 'custom', path: ['lines'], message: `Enter every amount in ${v.currency}` })
 })
 export type BillInput = z.infer<typeof BillInput>
 
@@ -44,13 +55,18 @@ export const BillPaymentInput = z.object({
   /** How it was sent (ACH, wire, check...). Optional for payments found in the bank feed. */
   method: z.enum(PAY_METHODS).nullish().transform(v => v ?? null),
   /** The bank's charge for sending it, on top of the amount. */
-  feeCents: z.number().int().min(0).max(1_000_000).default(0)
+  feeCents: z.number().int().min(0).max(1_000_000).default(0),
+  /**
+   * A bill in another currency, paid in full: the dollars paid are what the
+   * invoice cost, so the bill is changed to that amount first.
+   */
+  settle: z.boolean().default(false)
 })
 export type BillPaymentInput = z.infer<typeof BillPaymentInput>
 
 /** One payment that covers several bills, recorded from the Accounts payable tab. */
-export const PayBillsInput = BillPaymentInput.omit({ amountCents: true }).extend({
-  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose the expenses this pays').max(50)
+export const PayBillsInput = BillPaymentInput.omit({ amountCents: true, settle: true }).extend({
+  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents, settle: z.boolean().default(false) })).min(1, 'Choose the expenses this pays').max(50)
 })
 export type PayBillsInput = z.infer<typeof PayBillsInput>
 
@@ -84,7 +100,8 @@ export function splitByWeight(totalCents: number, weights: number[]): number[] {
 }
 
 export const BankBillPaymentInput = z.object({
-  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents })).min(1, 'Choose a bill').max(50)
+  /** `settle`: a bill in another currency that this pays in full, changed to the dollars paid. */
+  bills: z.array(z.object({ billId: z.string().uuid(), amountCents: cents, settle: z.boolean().default(false) })).min(1, 'Choose a bill').max(50)
 })
 
 export const BillListQuery = z.object({
@@ -94,7 +111,16 @@ export const BillListQuery = z.object({
   vendorId: z.string().uuid().optional()
 })
 
-export interface OpenBill { id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number, markedPaidOn?: string | null, markedPaidFrom?: string | null }
+export interface OpenBill {
+  id: string, vendorId: string, vendor: string, number: string | null, billedOn: string, dueOn: string | null, balanceCents: number, markedPaidOn?: string | null, markedPaidFrom?: string | null
+  /** A bill in another currency with nothing paid yet: its dollars are an estimate, and the payment can differ. */
+  currency?: string, foreignTotal?: string | null, paidCents?: number
+}
+
+/** A foreign-currency bill whose dollar amount is still an estimate: whatever pays it in full sets its real cost. */
+export function estimated(b: { currency?: string, paidCents?: number }) {
+  return !!b.currency && b.currency !== 'USD' && !b.paidCents
+}
 
 const FILLER = ['inc', 'llc', 'corp', 'company', 'group', 'the', 'and', 'services', 'service']
 
@@ -111,8 +137,11 @@ export function billSuggestions(line: { amountCents: number, description: string
     return words.some(w => text.includes(w)) ? 1 : 0
   }
   // One already marked paid is most likely the very charge, so it comes first.
-  return open.filter(b => b.balanceCents === -line.amountCents)
-    .sort((a, b) => Number(!!b.markedPaidOn) - Number(!!a.markedPaidOn) || named(b) - named(a) || (a.dueOn ?? a.billedOn).localeCompare(b.dueOn ?? b.billedOn))
+  // A bill in another currency is close enough when the dollars are near its estimate
+  // and the line names its vendor or it was marked paid, so a stranger's charge is not offered.
+  const exact = (b: OpenBill) => b.balanceCents === -line.amountCents ? 1 : 0
+  return open.filter(b => exact(b) || (estimated(b) && (named(b) || b.markedPaidOn) && closeToEstimate(-line.amountCents, b.balanceCents)))
+    .sort((a, b) => exact(b) - exact(a) || Number(!!b.markedPaidOn) - Number(!!a.markedPaidOn) || named(b) - named(a) || (a.dueOn ?? a.billedOn).localeCompare(b.dueOn ?? b.billedOn))
     .slice(0, 5)
 }
 

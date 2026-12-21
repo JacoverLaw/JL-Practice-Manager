@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { formatCents, parseDollars } from '#shared/practice'
 import { bankDisplayName, guessPaymentMethod, ruleTextFrom, type OpenInvoice } from '#shared/bank'
-import type { OpenBill, UnpaidCost } from '#shared/bills'
+import { estimated, type OpenBill, type UnpaidCost } from '#shared/bills'
+import { formatForeign } from '#shared/currency'
 import type { BankRuleDraft } from '~/components/BankRuleModal.vue'
 
 /**
@@ -133,10 +134,13 @@ const billsListed = computed(() => {
 })
 function toggleBill(b: OpenBill) {
   if (b.id in billAmounts) delete billAmounts[b.id]
-  else billAmounts[b.id] = (Math.max(0, Math.min(b.balanceCents, billLeft.value)) / 100).toFixed(2)
+  // In another currency the dollars on the bank line are what it cost, so it takes what is left of the line.
+  else billAmounts[b.id] = (Math.max(0, estimated(b) ? billLeft.value : Math.min(b.balanceCents, billLeft.value)) / 100).toFixed(2)
 }
 function payBills() {
-  const parts = Object.entries(billAmounts).map(([billId, v]) => ({ billId, amountCents: cents(v) }))
+  const open = new Map((props.openBills ?? []).map(b => [b.id, b]))
+  // A bill in another currency is paid in full by what left the bank: it is changed to those dollars.
+  const parts = Object.entries(billAmounts).map(([billId, v]) => ({ billId, amountCents: cents(v), settle: estimated(open.get(billId) ?? {}) }))
   if (parts.some(p => p.amountCents <= 0)) return void (error.value = 'Enter an amount for each expense ticked')
   run('bill-payment', { bills: parts }, parts.length === 1 ? 'Payment recorded' : `Payments recorded on ${parts.length} expenses`)
 }
@@ -173,7 +177,7 @@ watch(() => [props.line?.id, props.start], () => {
   billSearch.value = ''
   for (const k of Object.keys(billAmounts)) delete billAmounts[k]
   const owed = props.line.bills[0]
-  if (owed) billAmounts[owed.id] = (owed.balanceCents / 100).toFixed(2)
+  if (owed) billAmounts[owed.id] = ((estimated(owed) ? total.value : owed.balanceCents) / 100).toFixed(2)
   else for (const b of props.line.billSet ?? []) billAmounts[b.id] = (b.balanceCents / 100).toFixed(2)
   costId.value = owed || props.line.billSet?.length ? undefined : props.line.costs?.[0]?.id
   method.value = guessPaymentMethod(props.line.description, props.line.bankType)
@@ -354,7 +358,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
 
         <div v-else-if="mode === 'bill'" class="space-y-3">
           <p class="text-sm text-muted">
-            Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first.
+            Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first. An expense in another currency is paid in full by the dollars given to it, and changed to that amount.
           </p>
           <p v-if="!line.bills.length && line.billSet?.length" class="flex items-start gap-2 rounded-md border border-info/40 bg-info/5 px-3 py-2 text-sm">
             <UIcon name="i-lucide-layers" class="size-4 mt-0.5 text-info shrink-0" />
@@ -365,7 +369,9 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <li v-for="b in billsListed" :key="b.id" class="flex items-center gap-3 px-3 py-2">
               <UCheckbox :model-value="b.id in billAmounts" :aria-label="`Expense from ${b.vendor}`" @update:model-value="toggleBill(b)" />
               <span class="flex-1 min-w-0 truncate">{{ b.vendor }} <span v-if="b.number" class="text-muted">· No. {{ b.number }}</span><span v-if="b.markedPaidOn" class="text-muted"> · marked paid {{ date(b.markedPaidOn) }}</span><span v-else-if="b.dueOn" class="text-muted"> · due {{ date(b.dueOn) }}</span></span>
-              <span class="tabular-nums text-muted whitespace-nowrap">owed {{ formatCents(b.balanceCents) }}</span>
+              <span class="tabular-nums text-muted whitespace-nowrap" :title="estimated(b) ? 'In another currency: the dollars are an estimate, and this payment sets what it cost' : undefined">
+                <template v-if="b.currency && b.currency !== 'USD' && b.foreignTotal">{{ formatForeign(b.foreignTotal, b.currency) }}, {{ estimated(b) ? 'about ' : '' }}</template>owed {{ formatCents(b.balanceCents) }}
+              </span>
               <UInput v-if="b.id in billAmounts" v-model="billAmounts[b.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for the expense from ${b.vendor}`" />
               <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="xs" :aria-label="`See the expense from ${b.vendor}`" title="See the expense" @click="preview = { kind: 'bill', id: b.id }" />
             </li>

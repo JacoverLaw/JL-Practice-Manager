@@ -30,6 +30,20 @@ describe('bill arithmetic', () => {
     expect(billSuggestions({ amountCents: -45000, description: 'ACH DEBIT' }, open).map(b => b.id)).toEqual(['b', 'a'])
     expect(billSuggestions({ amountCents: 45000, description: 'DEPOSIT' }, open)).toEqual([])
   })
+  it('offers a bill in another currency for a payment near its estimate, when the vendor is named or it was marked paid', () => {
+    const open = [
+      { id: 'jp', vendorId: 'v1', vendor: 'Sugimura & Partners', number: '2026-031838', billedOn: '2026-12-01', dueOn: null, balanceCents: 55000, currency: 'JPY', foreignTotal: '83600.00', paidCents: 0 },
+      { id: 'usd', vendorId: 'v2', vendor: 'Sugimura Travel', number: null, billedOn: '2026-12-01', dueOn: null, balanceCents: 55000, currency: 'USD', foreignTotal: null, paidCents: 0 },
+      { id: 'eu', vendorId: 'v3', vendor: 'Müller Patentanwälte', number: null, billedOn: '2026-12-01', dueOn: null, balanceCents: 54000, currency: 'EUR', foreignTotal: '470.00', paidCents: 0, markedPaidOn: '2026-12-02' }
+    ]
+    // 4% over the estimate, vendor named: the yen bill; the dollar bill needs the exact amount; the marked one fits too.
+    expect(billSuggestions({ amountCents: -57200, description: 'WIRE TO SUGIMURA' }, open).map(b => b.id)).toEqual(['eu', 'jp'])
+    expect(billSuggestions({ amountCents: -57200, description: 'ONLINE WIRE' }, open).map(b => b.id)).toEqual(['eu'])
+    expect(billSuggestions({ amountCents: -65000, description: 'WIRE TO SUGIMURA' }, open)).toEqual([])
+    expect(billSuggestions({ amountCents: -55000, description: 'WIRE TO SUGIMURA' }, open).map(b => b.id)).toEqual(['jp', 'usd', 'eu'])
+    // Once something has been paid on it, its dollars are no longer an estimate.
+    expect(billSuggestions({ amountCents: -57200, description: 'WIRE TO SUGIMURA' }, [{ ...open[0]!, paidCents: 100 }])).toEqual([])
+  })
   it('divides a fee across bills by amount, cent for cent', () => {
     expect(splitByWeight(4000, [30000, 10000])).toEqual([3000, 1000])
     expect(splitByWeight(100, [1, 1, 1])).toEqual([34, 33, 33])
@@ -421,5 +435,26 @@ suite('bills', () => {
     expect(exact.together).toHaveLength(2)
     await db.transaction(tx => matchToBooks(tx, l.id, exact.together))
     expect((await loadBill(db, two.id)).payments[0]).toMatchObject({ matched: true, together: [{ number: 'R-1' }] })
+  })
+
+  it('a wire for a yen invoice, a little off the estimate, pays it in full from the bank line and sets what it cost', async () => {
+    const [sugimura] = await db.insert(contacts).values({ type: 'company', displayName: 'Sugimura & Partners', companyName: 'Sugimura & Partners' }).returning()
+    const { bill } = await db.transaction(tx => saveBill(tx, null, BillInput.parse({
+      vendorId: sugimura!.id, billedOn: '2026-12-01', number: '2026-031838', currency: 'JPY', rate: 0.0066,
+      lines: [{ accountId: acct['1300']!, description: 'Trademark renewal, Japan', amountCents: 1, foreignAmount: 83600, matterId: matter }]
+    }), userId))
+    expect(bill).toMatchObject({ currency: 'JPY', totalCents: 55176, foreignTotal: '83600.00' })
+    expect((await listBills(db, { status: 'open' }, '2026-12-02')).rows.find(r => r.id === bill.id)).toMatchObject({ currency: 'JPY', foreignTotal: '83600.00' })
+    await bring(checking, 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,12/03/2026,WIRE TO SUGIMURA PARTNERS,-568.40,WIRE_OUTGOING,,\n')
+    const l = (await listBankTransactions(db, { bankAccountId: checking, status: 'new', limit: 50 }) as any[]).find(x => x.amountCents === -56840)
+    expect(l.bills.map((b: any) => b.id)).toEqual([bill.id])
+    // Without settling, $568.40 is more than the $551.76 estimate left on it.
+    await expect(db.transaction(tx => payBillsFromBank(tx, l.id, { bills: [{ billId: bill.id, amountCents: 56840 }] }, userId))).rejects.toThrow(/more than the balance/)
+    await db.transaction(tx => payBillsFromBank(tx, l.id, { bills: [{ billId: bill.id, amountCents: 56840, settle: true }] }, userId))
+    const after = await loadBill(db, bill.id)
+    expect(after).toMatchObject({ status: 'paid', totalCents: 56840, paidCents: 56840, currency: 'JPY', foreignTotal: '83600.00' })
+    expect(Number(after.rate)).toBeCloseTo(568.4 / 83600, 8)
+    const [cost] = await db.select().from(expenses).where(eq(expenses.id, after.lines[0]!.expenseId!))
+    expect(cost!.amountCents).toBe(56840)
   })
 })
