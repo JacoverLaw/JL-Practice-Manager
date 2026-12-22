@@ -49,6 +49,21 @@ function openBulk(kind: 'invoice' | 'reminder') {
   bulkKind.value = kind
   bulkOpen.value = true
 }
+// One LEDES file holding all the ticked invoices, for a client's billing portal
+const exporting = ref(false)
+async function exportLedes() {
+  exporting.value = true
+  try {
+    const file = await downloadLedes(pickedRows.value.map(r => r.id))
+    toast.add({ title: `Downloaded ${file.filename}`, description: file.warnings.length ? `Check before uploading: ${file.warnings.slice(0, 3).join(' ')}` : undefined, color: file.warnings.length ? 'warning' : 'success', duration: file.warnings.length ? 15000 : undefined })
+  }
+  catch (e: any) {
+    toast.add({ title: 'No file was made', description: e?.data?.statusMessage || 'Could not make the LEDES file', color: 'error', duration: 15000 })
+  }
+  finally {
+    exporting.value = false
+  }
+}
 async function bulkDone() {
   await refreshList()
   picked.value = []
@@ -154,10 +169,11 @@ const invoiceColumns: DataColumn<Row>[] = [
             <span class="font-medium">{{ picked.length }} selected</span>
             <UButton size="xs" icon="i-lucide-send" label="Email invoices" @click="openBulk('invoice')" />
             <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-bell" label="Send reminders" @click="openBulk('reminder')" />
+            <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-file-code" label="LEDES file" :loading="exporting" @click="exportLedes" />
             <UButton size="xs" color="neutral" variant="ghost" label="Clear" @click="picked = []" />
           </template>
           <template v-else>
-            <span class="text-muted">Tick invoices to email several at once, or choose:</span>
+            <span class="text-muted">Tick invoices to email or export several at once, or choose:</span>
             <UButton v-if="unsent.length" size="xs" color="neutral" variant="outline" :label="`Not yet emailed (${unsent.length})`" @click="pickOnly(unsent)" />
             <UButton v-if="overdue.length" size="xs" color="neutral" variant="outline" :label="`Overdue (${overdue.length})`" @click="pickOnly(overdue)" />
           </template>

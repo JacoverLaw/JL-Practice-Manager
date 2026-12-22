@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { customType, pgTable, pgEnum, uuid, text, boolean, timestamp, jsonb, bigserial, bigint, index, uniqueIndex, integer, numeric, date, primaryKey, check, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import type { LedesClient } from '../../shared/ledes'
 
 export const userRole = pgEnum('user_role', ['owner', 'accountant'])
 
@@ -76,6 +77,8 @@ export const contacts = pgTable('contacts', {
   wiseRecipientId: text('wise_recipient_id'),
   /** The client's folder in Google Drive, holding one folder per matter. Followed by id, so a rename in Drive keeps the tie. */
   driveFolderId: text('drive_folder_id'),
+  /** How this client takes LEDES e-billing files: format, client code. Null until one is set up. */
+  ledes: jsonb('ledes').$type<LedesClient>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -463,6 +466,10 @@ export const invoiceLines = pgTable('invoice_lines', {
   amountCents: integer('amount_cents').notNull(),
   /** The line that makes a copied Clio bill add up to Clio's total. Rebuilt on each import. */
   clioBalancing: boolean('clio_balancing').notNull().default(false),
+  /** UTBMS codes for LEDES files. They label the line for the client's portal, so they can still change once issued. */
+  taskCode: text('task_code'),
+  activityCode: text('activity_code'),
+  expenseCode: text('expense_code'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [index('invoice_lines_invoice_idx').on(t.invoiceId)])
 

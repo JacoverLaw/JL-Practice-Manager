@@ -54,10 +54,25 @@ const Text = z.object({
   footer: block(300).default('')
 })
 
+/** What LEDES e-billing files say about the firm and the people whose time is billed. */
+const Ledes = z.object({
+  /** The firm's federal tax ID. */
+  firmId: line(20).default(''),
+  /** Only people set up by hand; anyone else gets their initials. */
+  timekeepers: z.array(z.object({
+    userId: z.string().uuid(),
+    id: line(20),
+    lastName: line(30),
+    firstName: line(30),
+    classification: line(10)
+  })).max(50).default([])
+})
+
 export const InvoiceSettings = z.object({
   firm: Firm.prefault({}),
   layout: Layout.prefault({}),
   text: Text.prefault({}),
+  ledes: Ledes.prefault({}),
   /** Days from the invoice date to the due date on a new invoice. */
   termsDays: z.number().int().min(0).max(365).default(30)
 })
