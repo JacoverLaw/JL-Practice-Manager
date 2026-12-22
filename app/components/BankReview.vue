@@ -62,12 +62,12 @@ const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 's
 }
 function hintText(l: BankLine) {
   const k = kindOf(l)
-  if (k === 'match') return exact(l)!.memo
+  if (k === 'match') return `${exact(l)!.memo}${exact(l)!.feeCents ? ` · less a ${formatCents(exact(l)!.feeCents!)} Wise fee` : ''}`
   if (k === 'invoice') return `Invoice ${l.invoices[0]!.number ?? ''} · ${l.invoices[0]!.client}${l.invoices.length > 1 ? ` (and ${l.invoices.length - 1} more for this amount)` : ''}`
   if (k === 'bill' && !l.bills.length) return `${setVendors(l.billSet!)} · ${l.billSet!.length} expenses together (${l.billSet!.map(b => b.number ? `No. ${b.number}` : null).filter(Boolean).join(', ') || 'no numbers'})`
   if (k === 'bill') return `${l.bills[0]!.vendor}${l.bills[0]!.number ? ` · No. ${l.bills[0]!.number}` : ''}${estimated(l.bills[0]!) && l.bills[0]!.foreignTotal ? ` · ${formatForeign(l.bills[0]!.foreignTotal, l.bills[0]!.currency!)}, estimated ${formatCents(l.bills[0]!.balanceCents)}` : ''}${l.bills.length > 1 ? ` (and ${l.bills.length - 1} more for this amount)` : ''}`
   if (k === 'cost') return `${l.costs![0]!.matter}${l.costs![0]!.description ? ` · ${l.costs![0]!.description}` : ''}${l.costs!.length > 1 ? ` (and ${l.costs!.length - 1} more for this amount)` : ''}`
-  if (k === 'rule') return accountLabel(l.suggestedAccountId) ?? ''
+  if (k === 'rule') return `${accountLabel(l.suggestedAccountId) ?? ''}${l.topUp ? ` · ${formatCents(l.topUp.arrivedCents)}, plus a ${formatCents(l.topUp.feeCents)} Wise fee` : ''}`
   return ''
 }
 const setVendors = (bs: { vendor: string }[]) => { const v = [...new Set(bs.map(b => b.vendor))]; return v.length === 1 ? v[0]! : `${v.length} vendors` }

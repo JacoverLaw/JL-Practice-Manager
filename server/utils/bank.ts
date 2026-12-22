@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { bankAccounts, billPayments, bankImports, bankMatches, bankReconciliations, bankRules, bankTransactions, contacts, expenses, invoiceCredits, invoices, journalEntries, journalLines, ledgerAccounts, matters, payments, users } from '../db/schema'
+import { formatCents } from '#shared/practice'
 import { invoiceSuggestions, parseBankFile, type BankReconcileView, type BankRuleInput, type OpenInvoice, type ReconcileItem } from '#shared/bank'
 import { billSetSuggestion, billSuggestions, costSuggestions, type OpenBill, type UnpaidCost } from '#shared/bills'
 import { pairSameDay } from '#shared/bankFeed'
 import { lockInvoice, recalcInvoice, writeOffInvoice } from './billing'
 import { openBills, payBill, removeBillPayment } from './bills'
 import { postPaymentEntry, removePayment } from './trust'
-import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, postEntry, reverseEntry } from './ledger'
+import { TRUST_ONLY_ACCOUNTS, firmToday, ledgerFail, lockedThrough, postEntry, reverseEntry } from './ledger'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -227,8 +228,27 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     expenseId = expense!.id
     tag = { matterId: matter.id, clientId: matter.clientId }
   }
+  // Money sent to Wise often shows there before Chase does. Tie it to the deposit waiting there and,
+  // when the whole line was entered to Wise, split off what Wise kept as a fee.
+  let splits = input.splits
+  const arrived: Awaited<ReturnType<typeof waitingWiseDeposits>> = []
+  if (out && !expenseId) {
+    const deposits = await waitingWiseDeposits(tx)
+    for (const s of input.splits) {
+      const here = deposits.filter(d => d.ledgerAccountId === s.accountId)
+      if (!here.length || input.splits.filter(o => o.accountId === s.accountId).length > 1) continue
+      const d = arrivedAs({ postedOn: row.postedOn, amountCents: s.amountCents }, here, await unmatchedBookLines(tx, s.accountId))
+      if (!d) continue
+      if (d.amountCents !== s.amountCents) {
+        const fees = input.splits.length === 1 ? await feeAccount(tx) : undefined
+        if (!fees) continue
+        splits = [{ ...s, amountCents: d.amountCents }, { accountId: fees.id, amountCents: s.amountCents - d.amountCents }]
+      }
+      arrived.push(d)
+    }
+  }
   const bank = { account: { id: account.ledgerAccountId } }
-  const parts = input.splits.map(s => ({ account: costAccount ?? { id: s.accountId }, ...tag, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
+  const parts = splits.map(s => ({ account: costAccount ?? { id: s.accountId }, ...tag, ...(out ? { debitCents: s.amountCents } : { creditCents: s.amountCents }) }))
   const entryId = await postEntry(tx, {
     date: row.postedOn,
     memo: input.note ? `${row.description} (${input.note})` : row.description,
@@ -250,11 +270,68 @@ export async function categorize(tx: Tx, id: string, input: { splits: { accountI
     else await tx.insert(bankRules).values({ contains: input.remember.trim(), direction, bankAccountId: account.id, accountId: input.splits[0]!.accountId, payeeId: payeeId ?? null })
     await applyRules(tx, account.id)
   }
+  for (const d of arrived) {
+    const [side] = await tx.select({ id: journalLines.id }).from(journalLines).where(and(eq(journalLines.entryId, entryId), eq(journalLines.accountId, d.ledgerAccountId))).limit(1)
+    await matchToBooks(tx, d.id, [side!.id], userId)
+  }
   return after!
 }
 
 /** `group` is set on online payments: Confido's id for the deposit that carried them, so a deposit holding several is matched to all of them at once. */
 export interface MatchCandidate { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, group?: string | null }
+
+/** Lines from the Wise statement carry its reference in their fingerprint. */
+const isWiseDeposit = (row: { fingerprint: string, amountCents: number }) => row.amountCents > 0 && row.fingerprint.startsWith('wise:')
+/**
+ * The most Wise may keep from a top-up for it still to count as that top-up,
+ * the rest being Wise's fee: 1% of what was sent, at least $1 and at most $10.
+ * Wise kept about 0.17% on the ACH top-ups pulled from Chase in December 2026.
+ */
+export const topUpFeeAllowedCents = (sentCents: number) => Math.min(1000, Math.max(100, Math.floor(sentCents / 100)))
+type BookLine = MatchCandidate & { in: boolean }
+const withinWeek = (a: string, b: string) => Math.abs(daysBetween(a, b)) <= 7
+/** Top-ups in the books a little larger than a Wise deposit: Wise kept a fee. */
+const shortTopUps = (row: { postedOn: string, amountCents: number }, lines: BookLine[]) =>
+  lines.filter(l => l.in && l.amountCents > row.amountCents && l.amountCents - row.amountCents <= topUpFeeAllowedCents(l.amountCents) && withinWeek(l.date, row.postedOn))
+/** The one top-up a Wise deposit can be: the only one of its amount within a week or, failing that, the only one a little larger. */
+export function topUpFor(row: { postedOn: string, amountCents: number }, lines: BookLine[]) {
+  const same = lines.filter(l => l.in && l.amountCents === row.amountCents && withinWeek(l.date, row.postedOn))
+  const fits = same.length ? same : shortTopUps(row, lines)
+  return fits.length === 1 ? fits[0]! : null
+}
+
+/** Matches a Wise deposit to its top-up without being asked. A fee that would fall in closed books is left for review. */
+export async function matchTopUp(tx: Tx, id: string, topUp: BookLine, userId: string | null) {
+  const { row } = await lockTxn(tx, id)
+  if (topUp.amountCents !== row.amountCents) {
+    const lock = await lockedThrough(tx)
+    if ((lock && row.postedOn <= lock) || !await feeAccount(tx)) return false
+  }
+  await matchToBooks(tx, id, [topUp.lineId], userId)
+  return true
+}
+
+const feeAccount = async (tx: Db | Tx) => (await tx.select({ id: ledgerAccounts.id }).from(ledgerAccounts)
+  .where(and(eq(ledgerAccounts.code, '6050'), eq(ledgerAccounts.archived, false))).limit(1))[0]
+
+/** Deposits on accounts Wise feeds that still wait for review. */
+async function waitingWiseDeposits(db: Db | Tx) {
+  return await db.select({ id: bankTransactions.id, postedOn: bankTransactions.postedOn, amountCents: bankTransactions.amountCents, ledgerAccountId: bankAccounts.ledgerAccountId })
+    .from(bankTransactions).innerJoin(bankAccounts, eq(bankAccounts.id, bankTransactions.bankAccountId))
+    .where(and(eq(bankTransactions.status, 'new'), sql`${bankTransactions.amountCents} > 0 and ${bankTransactions.fingerprint} like 'wise:%'`))
+}
+/**
+ * The waiting deposit that money sent to Wise arrived as, if only one can be
+ * it: the same amount or, failing that, a little less, Wise having kept a fee.
+ * A deposit something already in the books could also be is left alone.
+ */
+function arrivedAs<T extends { postedOn: string, amountCents: number }>(sent: { postedOn: string, amountCents: number }, deposits: T[], open: BookLine[]) {
+  const line: BookLine = { lineId: 'this', entryId: 'this', date: sent.postedOn, memo: '', source: 'bank', amountCents: Math.abs(sent.amountCents), in: true }
+  const mine = deposits.filter(d => topUpFor(d, [...open, line]) === line)
+  const same = mine.filter(d => d.amountCents === line.amountCents)
+  const fits = same.length ? same : mine
+  return fits.length === 1 ? fits[0]! : null
+}
 
 /**
  * Lines already in the books that a bank line could be: on the same bank
@@ -307,7 +384,7 @@ const near = (bankDay: string, bookDay: string) => {
 }
 
 /** Candidates for one bank line: same direction and close in date. `exact` marks one whose amount is the whole line. */
-export function candidatesFor(row: { postedOn: string, amountCents: number }, lines: (MatchCandidate & { in: boolean })[]) {
+export function candidatesFor(row: { postedOn: string, amountCents: number, fingerprint?: string }, lines: (MatchCandidate & { in: boolean })[]) {
   const total = Math.abs(row.amountCents)
   const near_ = lines.filter(l => l.in === row.amountCents > 0 && l.amountCents <= total && near(row.postedOn, l.date))
   // Several book lines that together make up the whole amount: the lines of one entry, as when Gusto takes a
@@ -321,26 +398,54 @@ export function candidatesFor(row: { postedOn: string, amountCents: number }, li
       if (ls.length > 1 && ls.reduce((n, l) => n + l.amountCents, 0) === total) together.set(key, ls.map(l => l.lineId))
     }
   }
+  // A Wise deposit can also be a slightly larger top-up, less the fee Wise kept.
+  const short = isWiseDeposit({ fingerprint: '', ...row }) ? shortTopUps(row, lines) : []
+  const only = short.length === 1 && !together.size && !near_.some(l => l.amountCents === total)
+  const lessFee = short.map(({ in: _in, group: _group, ...l }) => ({ ...l, exact: only, together: null as string[] | null, feeCents: l.amountCents - total }))
   return near_
     .map(({ in: _in, group: _group, ...l }) => {
       const group = together.get(_group ?? l.entryId)
-      return { ...l, exact: l.amountCents === total || group?.[0] === l.lineId, together: group ?? null }
+      return { ...l, exact: l.amountCents === total || group?.[0] === l.lineId, together: group ?? null, feeCents: 0 }
     })
+    .concat(lessFee)
     .sort((a, b) => Number(b.exact) - Number(a.exact) || Number(!!b.together) - Number(!!a.together) || Math.abs(daysBetween(row.postedOn, a.date)) - Math.abs(daysBetween(row.postedOn, b.date)))
     .slice(0, 12)
 }
 
-/** Ties a bank line to one or more lines already in the books, which together must equal it. Nothing new is posted. */
-export async function matchToBooks(tx: Tx, id: string, lineIds: string[]) {
+/**
+ * Ties a bank line to one or more lines already in the books, which together
+ * must equal it. Nothing new is posted, except for a Wise deposit a little
+ * short of its top-up: the fee Wise kept is booked to 6050 from the Wise
+ * balance on the deposit's day, and matched along with the top-up. Undo
+ * reverses the fee and frees the top-up.
+ */
+export async function matchToBooks(tx: Tx, id: string, lineIds: string[], userId: string | null = null) {
   const { row, account } = await lockTxn(tx, id)
   mustBeNew(row)
   const unique = [...new Set(lineIds)]
   const open = (await unmatchedBookLines(tx, account.ledgerAccountId)).filter(l => unique.includes(l.lineId))
   if (open.length !== unique.length) throw ledgerFail(409, 'One of those entries is no longer available to match.')
   if (open.some(l => l.in !== row.amountCents > 0)) throw ledgerFail(400, 'That entry moves money the other way.')
-  if (open.reduce((n, l) => n + l.amountCents, 0) !== Math.abs(row.amountCents)) throw ledgerFail(400, 'The entries chosen do not add up to the transaction amount.')
+  let feeEntryId: string | null = null
+  if (open.reduce((n, l) => n + l.amountCents, 0) !== Math.abs(row.amountCents)) {
+    const topUp = open.length === 1 && isWiseDeposit(row) ? shortTopUps(row, open)[0] : undefined
+    if (!topUp) throw ledgerFail(400, 'The entries chosen do not add up to the transaction amount.')
+    const fees = await feeAccount(tx)
+    if (!fees) throw ledgerFail(409, 'Wise kept a fee on this top-up, but account 6050 for bank fees is missing or archived.')
+    const feeCents = topUp.amountCents - row.amountCents
+    feeEntryId = await postEntry(tx, {
+      date: row.postedOn,
+      memo: `Wise fee kept on a top-up: ${formatCents(topUp.amountCents)} sent, ${formatCents(row.amountCents)} added`,
+      source: 'bank',
+      userId,
+      lines: [{ account: { id: fees.id }, debitCents: feeCents }, { account: { id: account.ledgerAccountId }, creditCents: feeCents }]
+    })
+    const [feeLine] = await tx.select({ id: journalLines.id }).from(journalLines)
+      .where(and(eq(journalLines.entryId, feeEntryId), eq(journalLines.accountId, account.ledgerAccountId))).limit(1)
+    unique.push(feeLine!.id)
+  }
   await tx.insert(bankMatches).values(unique.map(journalLineId => ({ bankTransactionId: id, journalLineId })))
-  const [after] = await tx.update(bankTransactions).set({ status: 'matched', updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
+  const [after] = await tx.update(bankTransactions).set({ status: 'matched', journalEntryId: feeEntryId, updatedAt: new Date() }).where(eq(bankTransactions.id, id)).returning()
   return after!
 }
 
@@ -431,7 +536,18 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     const out = account.kind !== 'trust' && rows.some(r => r.amountCents < 0)
     const owed = out ? await openBills(db) : []
     const costs = out ? await unpaidCosts(db) : []
-    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), billSet: billSetSuggestion(r, owed), costs: costSuggestions(r, costs), postedTo: [] as string[] }))
+    // Lines a rule sends to Wise, when the deposit is there already: shown split into what arrived and Wise's fee.
+    const deposits = out ? await waitingWiseDeposits(db) : []
+    const wiseOpen = new Map<string, BookLine[]>()
+    for (const id of new Set(deposits.map(d => d.ledgerAccountId))) wiseOpen.set(id, await unmatchedBookLines(db, id))
+    const fees = deposits.length ? await feeAccount(db) : undefined
+    const topUp = (r: BankTxn) => {
+      if (r.amountCents >= 0 || !r.suggestedAccountId || !fees) return null
+      const d = arrivedAs(r, deposits.filter(x => x.ledgerAccountId === r.suggestedAccountId), wiseOpen.get(r.suggestedAccountId) ?? [])
+      const feeCents = d ? -r.amountCents - d.amountCents : 0
+      return feeCents > 0 ? { arrivedCents: d!.amountCents, feeCents, feeAccountId: fees.id } : null
+    }
+    return rows.map(r => ({ ...r, candidates: candidatesFor(r, lines), invoices: invoiceSuggestions(r, open), bills: billSuggestions(r, owed), billSet: billSetSuggestion(r, owed), costs: costSuggestions(r, costs), topUp: topUp(r), postedTo: [] as string[] }))
   }
   const entryIds = rows.map(r => r.journalEntryId).filter((v): v is string => !!v)
   const posted = entryIds.length
@@ -451,6 +567,7 @@ export async function listBankTransactions(db: Db | Tx, filter: { bankAccountId:
     bills: [] as OpenBill[],
     billSet: null as OpenBill[] | null,
     costs: [] as UnpaidCost[],
+    topUp: null,
     postedTo: r.status === 'matched'
       ? matched.filter(m => m.bankTransactionId === r.id).map(m => m.memo)
       : posted.filter(p => p.entryId === r.journalEntryId).map(p => `${p.code} ${p.name}`)

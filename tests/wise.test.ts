@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { bankAccounts, bankRules, bills, contacts, expenses, ledgerAccounts, matterStatuses, matters, users, vendorPaymentOrders } from '../server/db/schema'
+import { bankAccounts, bankRules, bankTransactions, bills, contacts, expenses, journalLines, ledgerAccounts, matterStatuses, matters, users, vendorPaymentOrders } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
 import { changeBillTo, loadBill, payBill, saveBill } from '../server/utils/bills'
 import { releaseFromBill, loadBillCom } from '../server/utils/billcom'
@@ -16,8 +16,8 @@ import {
 import { BillInput } from '../shared/bills'
 import { postManualEntry } from '../server/utils/accounting'
 import { firmToday } from '../server/utils/ledger'
-import { loadWiseFeed, readStatement, saveWiseFeed, statementPath, syncWiseFeed, topUpFeeAllowedCents, wiseLinesIn } from '../server/utils/wiseFeed'
-import { undoTxn } from '../server/utils/bank'
+import { loadWiseFeed, readStatement, saveWiseFeed, statementPath, syncWiseFeed, wiseLinesIn } from '../server/utils/wiseFeed'
+import { applyRules, categorize, listBankAccounts, listBankTransactions, matchToBooks, topUpFeeAllowedCents, undoTxn } from '../server/utils/bank'
 import { WiseSettings, feeDescription, rescaleLines, wiseTransferState } from '../shared/vendorPayments'
 
 describe('Wise helpers', () => {
@@ -359,10 +359,10 @@ suite('Wise payments', () => {
     const now = new Date().toISOString()
     const row = (value: number, ref: string) => ({ type: 'CREDIT', date: now, amount: { value, currency: 'USD' }, details: { type: 'DEPOSIT', senderName: 'JACOVER LAW LLC' }, referenceNumber: ref })
     // 250.57 for the 251.00 top-up; 480.00 is $20 short of the 500.00 one, too much to be a fee.
-    const api = (async () => ({ transactions: [row(250.57, 'DEPOSIT-251'), row(480, 'DEPOSIT-480')], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any
+    const api = (async () => ({ transactions: [row(250.57, 'TRANSFER-251'), row(480, 'DEPOSIT-480')], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any
     expect(await syncWiseFeed(db, c, api)).toMatchObject({ added: 2, matched: 1 })
     const lines = await wiseLinesIn(db, wiseBank)
-    const short = lines.find(l => l.fingerprint === 'wise:DEPOSIT-251')!
+    const short = lines.find(l => l.fingerprint === 'wise:TRANSFER-251')!
     expect(short.status).toBe('matched')
     expect(lines.find(l => l.fingerprint === 'wise:DEPOSIT-480')!.status).toBe('new')
     expect(await balance('6050')).toBe(fees + 43)
@@ -375,6 +375,78 @@ suite('Wise payments', () => {
     expect(topUpFeeAllowedCents(25100)).toBe(251)
     expect(topUpFeeAllowedCents(5000)).toBe(100)
     expect(topUpFeeAllowedCents(5_000_000)).toBe(1000)
+  })
+
+  it('a top-up entered from Chase after its Wise deposit came in is matched to it, fee and all', async () => {
+    const c = await loadWise(db)
+    const today = firmToday()
+    const [wiseLedger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.code, '1010'))
+    const [chase] = (await listBankAccounts(db)).filter(a => a.kind === 'checking' && a.id !== wiseBank)
+    const fees = await balance('6050')
+    const wiseBefore = await balance('1010')
+    const deposit = (value: number, ref: string) => ({ type: 'CREDIT', date: new Date().toISOString(), amount: { value, currency: 'USD' }, details: { type: 'DEPOSIT', senderName: 'JACOVER LAW LLC' }, referenceNumber: ref })
+    const api = (async () => ({ transactions: [deposit(2000, 'TRANSFER-2572694873')], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any
+    expect(await syncWiseFeed(db, c, api)).toMatchObject({ added: 1, matched: 0 })
+    const [sent] = await db.insert(bankTransactions).values({ bankAccountId: chase!.id, postedOn: today, description: 'WISE INC', amountCents: -200340, fingerprint: 'late-topup' }).returning()
+    await db.transaction(tx => applyRules(tx, chase!.id))
+    // The Chase line shows the split before anything is entered.
+    const shown = (await listBankTransactions(db, { bankAccountId: chase!.id, status: 'new', limit: 100 })).find(l => l.id === sent!.id)!
+    expect(shown).toMatchObject({ suggestedAccountId: wiseLedger!.id, topUp: { arrivedCents: 200000, feeCents: 340, feeAccountId: acct['6050'] } })
+    const enterIt = () => db.transaction(tx => categorize(tx, sent!.id, { splits: [{ accountId: wiseLedger!.id, amountCents: 200340 }] }, userId))
+    const entered = await enterIt()
+    const line = async () => (await wiseLinesIn(db, wiseBank)).find(l => l.fingerprint === 'wise:TRANSFER-2572694873')!
+    expect((await line()).status).toBe('matched')
+    const posted = await db.select().from(journalLines).where(eq(journalLines.entryId, entered.journalEntryId!))
+    expect(posted.map(l => [l.accountId, l.debitCents, l.creditCents]).sort()).toEqual([[wiseLedger!.id, 200000, 0], [acct['6050'], 340, 0], [chase!.ledgerAccountId, 0, 200340]].sort())
+    // Counted once: only what reached Wise is in its balance.
+    expect(await balance('1010')).toBe(wiseBefore + 200000)
+    expect(await balance('6050')).toBe(fees + 340)
+
+    // Undone on both sides, everything is back where it was, and entering it again works.
+    await db.transaction(async tx => undoTxn(tx, (await line()).id, userId))
+    await db.transaction(tx => undoTxn(tx, sent!.id, userId))
+    expect(await balance('1010')).toBe(wiseBefore)
+    expect(await balance('6050')).toBe(fees)
+    await enterIt()
+    expect((await line()).status).toBe('matched')
+    expect(await balance('1010')).toBe(wiseBefore + 200000)
+
+    // Split by hand, as the screen fills it in, it is matched the same way.
+    await db.transaction(async tx => undoTxn(tx, (await line()).id, userId))
+    await db.transaction(tx => undoTxn(tx, sent!.id, userId))
+    await db.transaction(tx => categorize(tx, sent!.id, { splits: [{ accountId: wiseLedger!.id, amountCents: 200000 }, { accountId: acct['6050']!, amountCents: 340 }] }, userId))
+    expect((await line()).status).toBe('matched')
+    expect(await balance('1010')).toBe(wiseBefore + 200000)
+    expect(await balance('6050')).toBe(fees + 340)
+  })
+
+  it('a larger top-up already in the books is offered on the Wise line, and matching it books the fee', async () => {
+    const c = await loadWise(db)
+    const today = firmToday()
+    const [wiseLedger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.code, '1010'))
+    const fees = await balance('6050')
+    const wiseBefore = await balance('1010')
+    const api = (async () => ({ transactions: [{ type: 'CREDIT', date: new Date().toISOString(), amount: { value: 3000, currency: 'USD' }, details: { type: 'DEPOSIT' }, referenceNumber: 'TRANSFER-3000' }], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any
+    expect(await syncWiseFeed(db, c, api)).toMatchObject({ added: 1, matched: 0 })
+    await db.transaction(tx => postManualEntry(tx, { date: today, memo: 'Top up by hand', lines: [{ accountId: wiseLedger!.id, debitCents: 300510, creditCents: 0 }, { accountId: acct['1000']!, debitCents: 0, creditCents: 300510 }] }, userId))
+    const shown = (await listBankTransactions(db, { bankAccountId: wiseBank, status: 'new', limit: 100 })).find(l => l.fingerprint === 'wise:TRANSFER-3000')!
+    const offered = shown.candidates.find(x => x.exact)!
+    expect(offered).toMatchObject({ amountCents: 300510, feeCents: 510 })
+    await db.transaction(tx => matchToBooks(tx, shown.id, [offered.lineId], userId))
+    expect(await balance('1010')).toBe(wiseBefore + 300000)
+    expect(await balance('6050')).toBe(fees + 510)
+  })
+
+  it('two Wise deposits that could each be the top-up are both left for review', async () => {
+    const c = await loadWise(db)
+    const today = firmToday()
+    const [wiseLedger] = await db.select().from(ledgerAccounts).where(eq(ledgerAccounts.code, '1010'))
+    const [chase] = (await listBankAccounts(db)).filter(a => a.kind === 'checking' && a.id !== wiseBank)
+    const deposit = (ref: string) => ({ type: 'CREDIT', date: new Date().toISOString(), amount: { value: 7000, currency: 'USD' }, details: { type: 'DEPOSIT' }, referenceNumber: ref })
+    await syncWiseFeed(db, c, (async () => ({ transactions: [deposit('DEPOSIT-7A'), deposit('DEPOSIT-7B')], endOfStatementBalance: { value: 0, currency: 'USD' } })) as any)
+    const [sent] = await db.insert(bankTransactions).values({ bankAccountId: chase!.id, postedOn: today, description: 'WISE INC', amountCents: -700500, fingerprint: 'twin-topup' }).returning()
+    await db.transaction(tx => categorize(tx, sent!.id, { splits: [{ accountId: wiseLedger!.id, amountCents: 700500 }] }, userId))
+    expect((await wiseLinesIn(db, wiseBank)).filter(l => l.amountCents === 700000).map(l => l.status)).toEqual(['new', 'new'])
   })
 
   it('a rejected funding (not enough in the balance) cancels the transfer and posts nothing', async () => {
