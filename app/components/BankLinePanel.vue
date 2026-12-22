@@ -18,8 +18,12 @@ export interface BankLine {
   /** Several unpaid expenses that together make up this withdrawal, when no single one does. */
   billSet?: OpenBill[] | null
   costs?: UnpaidCost[]
+  /** Money sent to Wise that has already arrived there, less a fee. */
+  topUp?: { arrivedCents: number, feeCents: number, feeAccountId: string } | null
   status: string, suggestedAccountId: string | null, payeeId: string | null, expenseId: string | null, note: string | null, postedTo: string[]
-  candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean, together?: string[] | null }[]
+  candidates: { lineId: string, entryId: string, date: string, memo: string, source: string, amountCents: number, exact: boolean, together?: string[] | null
+    /** On a top-up that reached Wise a little short: what Wise kept. */
+    feeCents?: number }[]
 }
 const props = defineProps<{ line: BankLine | null, accounts: { id: string, label: string }[], payees: { id: string, label: string }[], matters: { id: string, label: string }[], openInvoices?: OpenInvoice[], canPayInvoices?: boolean, openBills?: OpenBill[], advanceAccountId?: string, start?: 'split' | 'match' | 'invoice' | 'bill', trust?: boolean
   /** Other lines waiting for review that look like this one, offered to be entered the same way. */
@@ -181,7 +185,10 @@ watch(() => [props.line?.id, props.start], () => {
   else for (const b of props.line.billSet ?? []) billAmounts[b.id] = (b.balanceCents / 100).toFixed(2)
   costId.value = owed || props.line.billSet?.length ? undefined : props.line.costs?.[0]?.id
   method.value = guessPaymentMethod(props.line.description, props.line.bankType)
-  parts.value = [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
+  const topUp = props.line.topUp
+  parts.value = topUp
+    ? [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (topUp.arrivedCents / 100).toFixed(2) }, { accountId: topUp.feeAccountId, amount: (topUp.feeCents / 100).toFixed(2) }]
+    : [{ accountId: props.line.suggestedAccountId ?? undefined, amount: (total.value / 100).toFixed(2) }]
   note.value = ''
   payeeId.value = props.line.payeeId ?? undefined
   onMatter.value = false
@@ -196,6 +203,9 @@ function addPart() {
   parts.value.push({ accountId: undefined, amount: left.value > 0 ? (left.value / 100).toFixed(2) : '' })
 }
 const pickedTotal = computed(() => (props.line?.candidates ?? []).filter(c => picked.value.includes(c.lineId)).reduce((n, c) => n + c.amountCents, 0))
+/** What Wise kept from the one top-up ticked. Matching books it as a fee, so the top-up counts as the whole line. */
+const pickedFee = computed(() => picked.value.length === 1 ? props.line?.candidates.find(c => c.lineId === picked.value[0])?.feeCents || 0 : 0)
+const pickedFits = computed(() => !!picked.value.length && pickedTotal.value - pickedFee.value === total.value)
 const toggle = (id: string) => picked.value = picked.value.includes(id) ? picked.value.filter(x => x !== id) : [...picked.value, id]
 
 async function run(path: string, body: Record<string, unknown>, message: string, also: BankLine[] = []) {
@@ -239,7 +249,7 @@ function submit() {
   if (mode.value === 'split') post()
   else if (mode.value === 'invoice') { if (invoiceLeft.value === 0 && Object.keys(invoiceAmounts).length) payInvoices() }
   else if (mode.value === 'bill') { if (costId.value) payCost(); else if (billLeft.value === 0 && Object.keys(billAmounts).length) payBills() }
-  else if (pickedTotal.value === total.value && picked.value.length) matchPicked()
+  else if (pickedFits.value) matchPicked()
 }
 defineExpose({ submit, leaveOut })
 
@@ -429,13 +439,16 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <p v-else class="text-sm">
             Nothing in the books near this date moves money the same way for this amount or less.
           </p>
+          <p v-if="pickedFee" class="text-sm">
+            Wise kept {{ formatCents(pickedFee) }} of this top-up. Matching also books that as a bank fee (6050).
+          </p>
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
           <div class="flex items-center gap-2 text-sm">
-            <span :class="pickedTotal === total ? 'text-success' : 'text-muted'">{{ formatCents(pickedTotal) }} of {{ formatCents(total) }} chosen</span>
+            <span :class="pickedFits ? 'text-success' : 'text-muted'">{{ formatCents(pickedTotal - pickedFee) }} of {{ formatCents(total) }} chosen</span>
             <span class="flex-1" />
             <UButton v-if="trust" color="neutral" variant="ghost" icon="i-lucide-eye-off" label="Leave out" :disabled="busy" @click="leaveOut" />
             <UButton color="neutral" variant="ghost" label="Skip" @click="emit('skip')" />
-            <UButton label="Match and next" :loading="busy" :disabled="pickedTotal !== total || !picked.length" @click="matchPicked" />
+            <UButton label="Match and next" :loading="busy" :disabled="!pickedFits" @click="matchPicked" />
           </div>
         </div>
       </div>
