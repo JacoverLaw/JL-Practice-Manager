@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
+import { CLASSIFICATIONS } from '#shared/ledes'
 import { InvoiceSettings, LOGO_MAX_BYTES, LOGO_TYPES } from '#shared/invoiceSettings'
 
 definePageMeta({ area: 'settings' })
@@ -9,6 +10,10 @@ const { data, refresh } = await useFetch('/api/settings/invoice')
 
 /** A working copy; nothing changes for real invoices until Save. */
 const form = reactive<InvoiceSettings>(structuredClone(toRaw(data.value!.settings)))
+// Everyone is listed from the start, with initials for anyone not set up yet.
+const listKeepers = () => form.ledes.timekeepers = data.value!.timekeepers.map(({ name: _name, ...t }) => t)
+listKeepers()
+const keeperName = (userId: string) => data.value!.timekeepers.find(t => t.userId === userId)?.name
 const nextNumber = ref(String(data.value!.nextNumber))
 const hasLogo = ref(data.value!.hasLogo)
 const saved = ref(JSON.stringify(form))
@@ -30,6 +35,7 @@ async function save() {
     await $fetch('/api/settings/invoice', { method: 'PUT', body: { settings: form, nextNumber: next } })
     await refresh()
     Object.assign(form, structuredClone(toRaw(data.value!.settings)))
+    listKeepers()
     nextNumber.value = String(data.value!.nextNumber)
     saved.value = JSON.stringify(form)
     toast.add({ title: 'Invoice settings saved', color: 'success' })
@@ -180,6 +186,44 @@ const SWATCHES = ['#1f2937', '#c2410c', '#1d4ed8', '#0f766e', '#7c2d12', '#00000
                   </template>
                 </UInput>
               </UFormField>
+            </div>
+          </UCard>
+
+          <UCard id="e-billing">
+            <template #header>
+              <h2 class="font-semibold">
+                E-billing (LEDES)
+              </h2>
+              <p class="text-sm text-muted">
+                For clients whose billing portal takes LEDES files. None of this is printed on invoices.
+              </p>
+            </template>
+            <div class="space-y-4">
+              <UFormField label="Firm tax ID" help="Your federal tax ID (EIN), as the portal has it.">
+                <UInput v-model="form.ledes.firmId" placeholder="12-3456789" class="w-full sm:max-w-xs" />
+              </UFormField>
+              <div v-for="t in form.ledes.timekeepers" :key="t.userId" class="space-y-2">
+                <p class="text-sm font-medium">
+                  Timekeeper: {{ keeperName(t.userId) }}
+                </p>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <UFormField label="Timekeeper ID">
+                    <UInput v-model="t.id" class="w-full" />
+                  </UFormField>
+                  <UFormField label="First name">
+                    <UInput v-model="t.firstName" class="w-full" />
+                  </UFormField>
+                  <UFormField label="Last name">
+                    <UInput v-model="t.lastName" class="w-full" />
+                  </UFormField>
+                  <UFormField label="Role">
+                    <USelect v-model="t.classification" :items="CLASSIFICATIONS" class="w-full" />
+                  </UFormField>
+                </div>
+              </div>
+              <p class="text-sm text-muted">
+                The ID, name and role must match what is registered in the client's portal.
+              </p>
             </div>
           </UCard>
 

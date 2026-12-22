@@ -171,6 +171,9 @@ const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyl
 const KIND_LABEL: Record<string, string> = { invoice: 'Invoice', reminder: 'Reminder', receipt: 'Receipt' }
 const reading = ref<NonNullable<typeof data.value>['emails'][number] | null>(null)
 
+// LEDES file for a client's billing portal
+const ledesOpen = ref(false)
+
 // Payments
 const paying = ref(false)
 const payForm = reactive({ receivedOn: today(), amount: '', method: 'check' as typeof PAYMENT_METHODS[number]['value'], reference: '' })
@@ -256,6 +259,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           <template v-if="isDraft">
             <UButton v-if="!confirmDiscard" color="neutral" variant="ghost" label="Discard draft" @click="confirmDiscard = true" />
             <UButton v-else color="error" variant="soft" label="Yes, discard it" :loading="busy" @click="discard" />
+            <UButton color="neutral" variant="ghost" icon="i-lucide-file-code" label="LEDES codes" @click="ledesOpen = true" />
             <UButton color="neutral" variant="outline" icon="i-lucide-file-text" label="Preview PDF" :to="`/api/invoices/${inv.id}/pdf`" target="_blank" external />
             <UButton icon="i-lucide-check" label="Issue invoice" :loading="busy" :disabled="!data!.lines.length" @click="issue" />
           </template>
@@ -263,6 +267,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             <UButton v-if="inv.status !== 'void' && inv.paidCents === 0" color="neutral" variant="ghost" label="Void" @click="voiding = true; voidReason = ''" />
             <UButton v-if="inv.status === 'issued' && balance > 0" color="neutral" variant="ghost" label="Write off" @click="openWriteOff" />
             <UButton color="neutral" variant="outline" icon="i-lucide-file-text" label="PDF" :to="`/api/invoices/${inv.id}/pdf`" target="_blank" external />
+            <UButton v-if="inv.status !== 'void'" color="neutral" variant="outline" icon="i-lucide-file-code" label="LEDES" @click="ledesOpen = true" />
             <UDropdownMenu v-if="inv.status !== 'void'" :items="emailMenu">
               <UButton color="neutral" variant="outline" icon="i-lucide-mail" label="Email" trailing-icon="i-lucide-chevron-down" />
             </UDropdownMenu>
@@ -664,6 +669,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
         </template>
       </UModal>
 
+      <LedesModal v-model:open="ledesOpen" :invoice-id="inv.id" @saved="refresh()" />
       <SendEmailModal v-if="!isDraft" v-model:open="emailing" :invoice-id="inv.id" :kind="emailKind" @sent="refresh()" />
 
       <UModal :open="!!reading" :title="reading?.subject" :description="reading ? `${reading.status === 'sent' ? 'Sent' : 'Not sent'} ${stamp.format(new Date(reading.at))} to ${reading.toAddresses}${reading.ccAddresses ? `, cc ${reading.ccAddresses}` : ''}` : undefined" @update:open="v => { if (!v) reading = null }">

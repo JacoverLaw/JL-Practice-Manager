@@ -337,6 +337,13 @@
       "when": 1797877786149,
       "tag": "0047_bill_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797966556728,
+      "tag": "0048_ledes",
+      "breakpoints": true
     }
   ]
 }
