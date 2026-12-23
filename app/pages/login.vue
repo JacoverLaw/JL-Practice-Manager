@@ -8,6 +8,7 @@ const state = reactive({ email: '', password: '', code: '' })
 const needsCode = ref(false)
 const loading = ref(false)
 const error = ref('')
+const expired = computed(() => route.query.expired === '1')
 
 async function submit() {
   loading.value = true
@@ -59,6 +60,12 @@ async function submit() {
       </UFormField>
 
       <UAlert v-if="error" color="error" variant="subtle" :title="error" />
+      <UAlert
+        v-else-if="expired"
+        color="warning"
+        variant="subtle"
+        title="Your sign-in expired. Sign in again to pick up where you left off."
+      />
 
       <UButton type="submit" block :loading="loading" :label="needsCode ? 'Verify' : 'Sign in'" />
     </form>
