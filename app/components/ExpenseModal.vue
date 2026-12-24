@@ -431,6 +431,7 @@ async function load() {
     loading.value = false
   }
 }
+// Immediate, because the New button mounts this already open.
 watch(open, async (on) => {
   if (!on) return
   error.value = ''
@@ -470,7 +471,7 @@ watch(open, async (on) => {
     })
     Object.assign(rate, { source: '', at: '' })
   }
-})
+}, { immediate: true })
 
 const balance = computed(() => bill.value ? bill.value.totalCents - bill.value.paidCents : 0)
 const state = computed(() => bill.value ? billState(bill.value, now.value) : null)
