@@ -18,12 +18,13 @@ const busy = ref(false)
 const error = ref('')
 const isDeposit = computed(() => props.kind === 'deposit')
 
+// Immediate, because the New button mounts this already open.
 watch(open, async (on) => {
   if (!on) return
   Object.assign(form, { matterId: props.matterId, date: today(), amount: '', party: '', method: isDeposit.value ? 'check' : 'check', reference: '', memo: '' })
   error.value = ''
   if (!props.matterId && !matterOptions.value.length) await loadMatters()
-})
+}, { immediate: true })
 watch(() => [open.value, form.matterId] as const, async ([on, id]) => {
   balance.value = null
   if (!on || !id) return
