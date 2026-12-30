@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { bankRules, captureRules, contacts, expenses, invoiceCredits, invoiceLines, invoices, matterContacts, matterStatuses, matters, payments, timeEntries } from '../db/schema'
 import { takeCarried, type CarriedContact, type CarriedMatter } from './reset'
 import { recalcInvoice } from './billing'
+import { syncBillFromClio } from './bills'
 import { reserveMatterNumbers } from './practice'
 import { contactDisplayName } from '#shared/practice'
 
@@ -1111,7 +1112,8 @@ export async function applyImport(tx: Tx, plan: ImportPlan, userId?: string) {
     await tx.insert(expenses).values(batch.map(s => ({ ...expenseRow(s), userId, clioId: s.clioId })))
   }
   for (const s of plan.expenses.filter(s => s.action === 'update')) {
-    await tx.update(expenses).set({ ...expenseRow(s), updatedAt: now }).where(eq(expenses.id, s.existingId!))
+    const [row] = await tx.update(expenses).set({ ...expenseRow(s), updatedAt: now }).where(eq(expenses.id, s.existingId!)).returning()
+    if (row) await syncBillFromClio(tx, row)
   }
 
   // Invoices. Lines are written once, when the invoice is first copied; later imports

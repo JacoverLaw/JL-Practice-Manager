@@ -141,8 +141,12 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
             <p v-if="s.opening.entriesBefore" class="text-warning">
               {{ s.opening.entriesBefore }} {{ s.opening.entriesBefore === 1 ? 'entry in the books is' : 'entries in the books are' }} dated before {{ day(s.cutoverDay) }}. The books here should begin on that day. If these are from trying things out, clear them before closing the period; invoices, vendor bills and their payments stay.
             </p>
+            <p>
+              Vendor bills Clio Accounting still shows as unpaid under Funds Out: if the cost is on a matter, it came across with the copy, so do not enter it again. Tick it under Accounts payable, Add from Clio costs.
+            </p>
             <template #actions>
               <UButton to="/accounting" color="neutral" variant="outline" label="Open Accounting" />
+              <UButton to="/accounting?tab=bills" color="neutral" variant="outline" label="Accounts payable" />
               <UButton v-if="s.opening.entriesBefore && isOwner" to="/settings/clear-books" color="neutral" variant="outline" label="Clear the 2026 books" />
             </template>
           </CutoverStep>

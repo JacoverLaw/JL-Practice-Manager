@@ -12,7 +12,7 @@ export default defineEventHandler(async (event) => {
   return await useDb().transaction(async (tx) => {
     const [current] = await tx.select({ invoiceId: expenses.invoiceId }).from(expenses).where(eq(expenses.id, id)).for('update').limit(1)
     if (current?.invoiceId) throw createError({ statusCode: 409, statusMessage: 'This entry is on an invoice. Change it from the invoice, or take it off the invoice first.' })
-    if (await expenseBill(tx, id)) throw createError({ statusCode: 409, statusMessage: 'This expense is on a bill to pay. Void the bill on Accounting, Bills, which removes the expense too.' })
+    if (await expenseBill(tx, id)) throw createError({ statusCode: 409, statusMessage: 'This expense is on a bill to pay. Delete it on Accounting, Accounts payable first.' })
     const [before] = await tx.delete(expenses).where(eq(expenses.id, id)).returning()
     if (!before) throw createError({ statusCode: 404, statusMessage: 'Expense not found' })
     await audit(event, { action: 'expense.deleted', entity: 'expense', entityId: id, before }, tx)

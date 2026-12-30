@@ -6,7 +6,7 @@ import { runMigrations } from '../server/utils/migrate'
 import { bankAccounts, bankTransactions, billPayments, bills, contacts, expenses, journalEntries, payments, ledgerAccounts, matterStatuses, matters, users } from '../server/db/schema'
 import { accountTotals } from '../server/utils/accounting'
 import { importBankFile, listBankTransactions, matchToBooks, payBillsFromBank, payeeTotals, undoTxn } from '../server/utils/bank'
-import { billForExpense, expenseBill, markBillsPaid, payBills, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
+import { billForExpense, clioCostsToBill, expenseBill, markBillsPaid, payBills, syncBillFromExpense, listBills, loadBill, openBills, payBill, removeBillPayment, saveBill, vendorSummaries, voidBill } from '../server/utils/bills'
 import { createDraft, issueInvoice, loadInvoice } from '../server/utils/billing'
 import { postPaymentEntry } from '../server/utils/trust'
 import { putSetting } from '../server/utils/settings'
@@ -299,16 +299,122 @@ suite('bills', () => {
     await db.delete(expenses).where(eq(expenses.id, noVendor!.id))
   })
 
-  it('an existing expense already paid, or copied from Clio, cannot become a bill', async () => {
-    const [clio] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 900, description: 'Old cost', kind: 'hard', vendorId: vendor, clioId: 987654321 }).returning()
-    await expect(db.transaction(tx => billForExpense(tx, clio!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/Clio/)
-    await db.delete(expenses).where(eq(expenses.id, clio!.id))
-
+  it('an existing expense already paid cannot become a bill', async () => {
     const [paid] = await db.insert(expenses).values({ matterId: matter, userId, incurredOn: '2026-11-18', amountCents: 800, description: 'Courier', kind: 'hard', vendorId: vendor }).returning()
     const [line] = await db.insert(bankTransactions).values({ bankAccountId: checking, postedOn: '2026-11-18', description: 'COURIER', amountCents: -800, fingerprint: `exp-bill-${paid!.id}`, status: 'posted', expenseId: paid!.id }).returning()
     await expect(db.transaction(tx => billForExpense(tx, paid!.id, { number: null, dueOn: null, accountId: null }, userId))).rejects.toThrow(/bank or card/)
     await db.delete(bankTransactions).where(eq(bankTransactions.id, line!.id))
     await db.delete(expenses).where(eq(expenses.id, paid!.id))
+  })
+
+  describe('a cost copied from Clio', () => {
+    let nextClio = 987654000
+    let draftId: string | undefined
+    // Its own matter and vendors, so nothing here shows in the other tests' totals.
+    let matter: string
+    let vendor: string
+    let otherVendor: string
+    beforeAll(async () => {
+      const [status] = await db.select().from(matterStatuses).limit(1)
+      const people = await db.insert(contacts).values(['Island Associates', 'Harbor Associates', 'Larkspur Foods'].map(n => ({ type: 'company' as const, displayName: n, companyName: n }))).returning()
+      vendor = people[0]!.id
+      otherVendor = people[1]!.id
+      const [m] = await db.insert(matters).values({ clientId: people[2]!.id, statusId: status!.id, openedOn: '2026-10-01', number: '0050', title: 'Annual maintenance', billingMode: 'hourly', hourlyRateCents: 40000 }).returning()
+      matter = m!.id
+    })
+    const clioCost = async (over: Partial<typeof expenses.$inferInsert> = {}) => (await db.insert(expenses).values({
+      matterId: matter, userId, incurredOn: '2026-11-04', amountCents: 82900, description: 'Foreign associate invoice', category: 'Foreign associate', kind: 'hard', billable: true, vendorId: vendor, clioId: nextClio++, ...over
+    }).returning())[0]!
+    const toBill = (expenseId: string, over: Partial<{ vendorId: string | null, number: string | null, dueOn: string | null }> = {}) =>
+      db.transaction(tx => billForExpense(tx, expenseId, { number: null, dueOn: null, accountId: null, ...over }, userId))
+    const costs = async () => (await db.select({ id: expenses.id }).from(expenses).where(eq(expenses.matterId, matter))).length
+    const invoiced = async (id: string) => {
+      if (!draftId) {
+        draftId = (await db.transaction(tx => createDraft(tx, { matterId: matter }, userId))).id
+        await db.update(expenses).set({ invoiceId: null }).where(eq(expenses.invoiceId, draftId))
+      }
+      await db.update(expenses).set({ invoiceId: draftId }).where(eq(expenses.id, id))
+    }
+
+    it('becomes a bill to pay without a second cost, and is paid like any other', async () => {
+      const cost = await clioCost()
+      const before = await costs()
+      expect((await clioCostsToBill(db)).map(c => c.id)).toContain(cost.id)
+      const bill = await toBill(cost.id, { number: '820677', dueOn: '2026-12-30' })
+      expect(bill).toMatchObject({ vendorId: vendor, number: '820677', dueOn: '2026-12-30', billedOn: '2026-11-04', totalCents: 82900, status: 'open' })
+      expect(await costs()).toBe(before)
+      expect((await openBills(db)).map(b => b.id)).toContain(bill.id)
+      expect((await clioCostsToBill(db)).map(c => c.id)).not.toContain(cost.id)
+      await expect(toBill(cost.id)).rejects.toThrow(/accounts payable/)
+      await pay(bill.id, 82900, checking)
+      expect((await loadBill(db, bill.id)).status).toBe('paid')
+      expect(await costs()).toBe(before)
+    })
+
+    it('stays on its matter when the bill is deleted, even once invoiced, and can become a bill again', async () => {
+      const cost = await clioCost()
+      const bill = await toBill(cost.id)
+      await invoiced(cost.id)
+      const { bill: after } = await db.transaction(tx => voidBill(tx, bill.id))
+      expect(after.status).toBe('void')
+      const [kept] = await db.select().from(expenses).where(eq(expenses.id, cost.id))
+      expect(kept).toMatchObject({ amountCents: 82900, description: 'Foreign associate invoice', clioId: cost.clioId })
+      expect((await clioCostsToBill(db)).map(c => c.id)).toContain(cost.id)
+      expect((await toBill(cost.id)).status).toBe('open')
+    })
+
+    it('already invoiced to the client: the bill can get a number and due date, but not another amount', async () => {
+      const cost = await clioCost()
+      const bill = await toBill(cost.id)
+      await invoiced(cost.id)
+      const lines = (amountCents: number) => [{ accountId: acct['6750']!, description: 'Reworded here', amountCents, matterId: matter }]
+      const { bill: saved } = await save(bill.id, { vendorId: vendor, billedOn: '2026-11-04', number: 'A-1', dueOn: '2027-01-15', lines: lines(82900) })
+      expect(saved).toMatchObject({ number: 'A-1', dueOn: '2027-01-15', totalCents: 82900 })
+      expect((await db.select().from(expenses).where(eq(expenses.id, cost.id)))[0]).toMatchObject({ description: 'Foreign associate invoice', amountCents: 82900 })
+      expect(await expenseBill(db, cost.id)).toMatchObject({ billId: bill.id })
+      await expect(save(bill.id, { vendorId: vendor, billedOn: '2026-11-04', lines: lines(90000) })).rejects.toThrow(/invoice/)
+      // Billed on an invoice that was not copied: the same.
+      const elsewhere = await clioCost({ billedInClio: true })
+      const other = await toBill(elsewhere.id)
+      await expect(save(other.id, { vendorId: vendor, billedOn: '2026-11-04', lines: lines(90000) })).rejects.toThrow(/invoice/)
+    })
+
+    it('cannot be moved off its matter by changing the bill, which would make a second cost', async () => {
+      const cost = await clioCost()
+      const bill = await toBill(cost.id)
+      const before = await costs()
+      await expect(save(bill.id, { vendorId: vendor, billedOn: '2026-11-04', lines: [{ accountId: acct['6750']!, description: 'x', amountCents: 82900, matterId: null }] })).rejects.toThrow(/copied from Clio/)
+      expect(await costs()).toBe(before)
+    })
+
+    it('needs a vendor, which can be chosen on the way', async () => {
+      const cost = await clioCost({ vendorId: null })
+      await expect(toBill(cost.id)).rejects.toThrow(/paid to/)
+      const bill = await toBill(cost.id, { vendorId: otherVendor })
+      expect(bill.vendorId).toBe(otherVendor)
+      expect((await db.select().from(expenses).where(eq(expenses.id, cost.id)))[0]!.vendorId).toBe(otherVendor)
+    })
+
+    it('is flagged when the same vendor and amount were already entered here by hand', async () => {
+      const cost = await clioCost({ amountCents: 66611, vendorId: otherVendor })
+      const flag = async () => (await clioCostsToBill(db)).find(c => c.id === cost.id)!.sameAsBill
+      expect(await flag()).toBeNull()
+      const { bill } = await save(null, { vendorId: otherVendor, number: '820841', billedOn: '2026-11-05', lines: [{ accountId: acct['6750']!, description: 'By hand', amountCents: 66611, matterId: null }] })
+      expect(await flag()).toMatchObject({ id: bill.id, number: '820841', billedOn: '2026-11-05' })
+      await db.transaction(tx => voidBill(tx, bill.id))
+      expect(await flag()).toBeNull()
+    })
+
+    it('leaves out costs that were written off, paid from the bank, soft, or entered here', async () => {
+      const off = await clioCost({ writtenOff: true })
+      const soft = await clioCost({ kind: 'soft' })
+      const here = await clioCost({ clioId: null })
+      const paid = await clioCost()
+      await db.insert(bankTransactions).values({ bankAccountId: checking, postedOn: '2026-11-18', description: 'ASSOCIATE', amountCents: -82900, fingerprint: `clio-cost-${paid.id}`, status: 'posted', expenseId: paid.id })
+      const ids = (await clioCostsToBill(db)).map(c => c.id)
+      for (const c of [off, soft, here, paid]) expect(ids).not.toContain(c.id)
+      await expect(toBill(paid.id)).rejects.toThrow(/bank or card/)
+    })
   })
 
   it('an expense marked paid waits for its bank line, posts nothing until then, and stays out of accounts payable', async () => {

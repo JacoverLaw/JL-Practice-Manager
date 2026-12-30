@@ -30,10 +30,14 @@ function openBill(id: string | null, pay = false) {
 }
 async function done(message: string) {
   toast.add({ title: message, color: 'success' })
-  await Promise.all([refresh(), refreshVendors()])
+  await Promise.all([refresh(), refreshVendors(), refreshClio()])
   emit('changed')
 }
 defineExpose({ add: () => openBill(null) })
+
+// Costs copied from Clio that may still be owed; the button shows only while there are some.
+const { data: clioCosts, refresh: refreshClio } = await useFetch('/api/bills/clio-costs')
+const clioOpen = ref(false)
 
 // Ticking several unpaid expenses to pay them with one payment.
 const picked = ref<string[]>([])
@@ -115,6 +119,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
         <span class="text-sm tabular-nums w-10 text-center">{{ year }}</span>
         <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-chevron-right" aria-label="Later year" @click="year++" />
       </div>
+      <UButton v-if="clioCosts?.rows.length" color="neutral" variant="outline" icon="i-lucide-list-checks" label="Add from Clio costs" @click="clioOpen = true" />
       <UButton icon="i-lucide-plus" label="New expense" @click="openBill(null)" />
     </div>
 
@@ -281,6 +286,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
     </UCard>
 
     <ExpenseModal v-model:open="modalOpen" :bill-id="current" :paying="paying" start="firm" @done="done" />
+    <ClioCostsModal v-model:open="clioOpen" :costs="clioCosts?.rows ?? []" @done="done" />
     <PayBillsModal v-model:open="payManyOpen" :bill-ids="pickedRows.map(r => r.id)" @done="paidMany" />
   </div>
 </template>

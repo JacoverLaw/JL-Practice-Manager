@@ -37,10 +37,9 @@ describe('reading a scan', () => {
     expect(matchVendor(null, people)).toBeNull()
   })
   it('says why an expense cannot become a bill', () => {
-    const none = { billStatus: null, fromClio: false, fromBank: false, fromBillPayment: false }
+    const none = { billStatus: null, fromBank: false, fromBillPayment: false }
     expect(expenseBillBlock(none)).toBeNull()
     expect(expenseBillBlock({ ...none, fromBank: true })).toMatch(/bank or card/)
-    expect(expenseBillBlock({ ...none, fromClio: true })).toMatch(/Clio/)
     expect(expenseBillBlock({ ...none, billStatus: 'open' })).toMatch(/accounts payable/)
   })
 })

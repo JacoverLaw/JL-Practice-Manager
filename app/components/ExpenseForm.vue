@@ -54,9 +54,9 @@ const form = reactive({
 // Also enter it as a bill to pay, for a cost the vendor has billed but the firm has not paid yet.
 const { user } = useUserSession()
 const mayBill = computed(() => !!user.value?.role && canAccess(user.value.role, 'accounting'))
-// An existing expense can become a bill too, unless its money has already gone out (or it is Clio history).
+// An existing expense can become a bill too, unless its money has already gone out.
 const billBlock = computed(() => props.expense
-  ? expenseBillBlock({ billStatus: props.expense.billStatus ?? null, fromClio: !!props.expense.fromClio, fromBank: !!props.expense.fromBank, fromBillPayment: !!props.expense.fromBillPayment })
+  ? expenseBillBlock({ billStatus: props.expense.billStatus ?? null, fromBank: !!props.expense.fromBank, fromBillPayment: !!props.expense.fromBillPayment })
   : null)
 const canBill = computed(() => mayBill.value && !billBlock.value)
 const bill = reactive({ on: false, number: '', dueOn: '', accountId: undefined as string | undefined })
@@ -183,7 +183,10 @@ async function remove() {
 
     <div v-if="canBill" class="space-y-3">
       <USwitch v-model="bill.on" label="Not paid yet" description="The vendor has billed the firm and is still owed. It shows in Accounts payable until it is paid." />
-      <UAlert v-if="bill.on && expense" color="warning" variant="subtle" icon="i-lucide-triangle-alert" title="Only if the firm has not paid it yet" description="If the charge is already on the Bank tab or in the books, marking it unpaid would count the cost twice. When the payment shows up on the Bank tab, it is offered there to match. Deleting it from Accounts payable later deletes this expense with it." />
+      <UAlert v-if="bill.on && expense" color="warning" variant="subtle" icon="i-lucide-triangle-alert" title="Only if the firm has not paid it yet" description="If the charge is already on the Bank tab or in the books, marking it unpaid would count the cost twice. When the payment shows up on the Bank tab, it is offered there to match." />
+      <p v-if="bill.on && expense" class="text-sm text-muted">
+        {{ expense.fromClio ? 'This cost came from Clio, which does not tell the app if it was paid. Check Funds Out in Clio Accounting first. Deleting it from Accounts payable later keeps this cost on the matter.' : 'Deleting it from Accounts payable later deletes this expense with it.' }}
+      </p>
       <div v-if="bill.on" class="rounded-md border border-default p-3 space-y-3">
         <div class="grid grid-cols-2 gap-3">
           <UFormField label="Their invoice number" hint="Optional">

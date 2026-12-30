@@ -6,9 +6,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, expenses, invoiceLines, invoices, matterContacts, matters, payments, timeEntries, users } from '../server/db/schema'
+import { bills, contacts, expenses, invoiceLines, invoices, matterContacts, matters, payments, timeEntries, users } from '../server/db/schema'
 import { createDraft, issueInvoice } from '../server/utils/billing'
 import { applyImport, contactValues, planImport, readClio, type ClioData } from '../server/utils/clioImport'
+import { billForExpense } from '../server/utils/bills'
 import { nextMatterNumber } from '../server/utils/practice'
 
 describe('reading a Clio contact', () => {
@@ -333,5 +334,27 @@ suite('importing from Clio', () => {
     await db.insert(payments).values({ invoiceId: i4002!.id, receivedOn: '2026-03-01', amountCents: 100, method: 'check' })
     const kept = await planImport(db, { ...data, bills: data.bills!.map(b => b.id === 7002 ? { ...b, updated_at: '2026-04-01T00:00:00Z' } : b) })
     expect(kept.invoices.find(s => s.clioId === 7002)!.action).toBe('kept')
+  })
+
+  it('a cost changed in Clio changes its unpaid bill with it, and leaves one with a payment alone', async () => {
+    const [user] = await db.select().from(users).limit(1)
+    const [vendor] = await db.select().from(contacts).where(eq(contacts.clioId, 103))
+    const at = (id: number, total: number, updated_at: string) => ({ id, type: 'HardCostEntry', date: '2025-04-01', total, note: 'Associate invoice', matter: { id: 501 }, vendor: { id: 103 }, updated_at })
+    const copy = async (total: number, updated: string) => {
+      const plan = await planImport(db, { ...clio, activities: [at(981, total, updated), at(982, total, updated)] })
+      await db.transaction(tx => applyImport(tx, plan, user!.id))
+    }
+    await copy(100, '2026-01-05T10:00:00Z')
+    const cost = async (clioId: number) => (await db.select().from(expenses).where(eq(expenses.clioId, clioId)))[0]!
+    const bill = async (clioId: number) => db.transaction(async tx => billForExpense(tx, (await cost(clioId)).id, { number: null, dueOn: null, accountId: null }, user!.id))
+    const open = await bill(981)
+    const partPaid = await bill(982)
+    expect(open.vendorId).toBe(vendor!.id)
+    await db.update(bills).set({ paidCents: 5000 }).where(eq(bills.id, partPaid.id))
+    await copy(120, '2026-02-05T10:00:00Z')
+    const total = async (id: string) => (await db.select().from(bills).where(eq(bills.id, id)))[0]!.totalCents
+    expect((await cost(981)).amountCents).toBe(12000)
+    expect(await total(open.id)).toBe(12000)
+    expect(await total(partPaid.id)).toBe(10000)
   })
 })

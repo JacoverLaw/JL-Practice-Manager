@@ -53,7 +53,7 @@ interface Loaded {
   totalCents: number, paidCents: number, status: string, billExternalId: string | null, markedPaidOn: string | null, markedPaidFrom: string | null
   currency: string, foreignTotal: string | null, rate: string | null
   files: ExpenseFileMeta[]
-  lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, billable: boolean, category: string | null, foreignAmount: string | null }[]
+  lines: { id: string, accountId: string, account: string, code: string, description: string, amountCents: number, matterId: string | null, matter: string | null, invoiced: boolean, fromClio: boolean, billable: boolean, category: string | null, foreignAmount: string | null }[]
   payments: { id: string, paidOn: string, amountCents: number, reference: string | null, method: string | null, feeCents: number, from: string, paidPersonally: boolean, bankTransactionId: string | null, matched: boolean
     together: { vendor: string, number: string | null }[] | null, groupCents: number | null }[]
   orders: { id: string, provider: string, externalId: string, amountCents: number, feeCents: number, method: string, processOn: string, status: string, providerStatus: string | null, problem: string | null, billPaymentId: string | null, targetCurrency: string | null, targetAmount: string | null, rate: string | null }[]
@@ -1034,7 +1034,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
 
         <UAlert v-if="error" color="error" variant="subtle" :title="error" />
         <div v-if="confirmVoid" class="flex items-center gap-2 text-sm">
-          <span class="flex-1">Delete this expense? It is kept in the audit log, and any cost it put on a matter is taken back off.<template v-if="bill.billExternalId || bill.orders.some(o => o.status === 'scheduled')"> At BILL, its scheduled payment is cancelled and it is removed.</template></span>
+          <span class="flex-1">Delete this expense? It is kept in the audit log, and {{ bill.lines.some(l => l.fromClio) ? 'the cost copied from Clio stays on its matter' : 'any cost it put on a matter is taken back off' }}.<template v-if="bill.billExternalId || bill.orders.some(o => o.status === 'scheduled')"> At BILL, its scheduled payment is cancelled and it is removed.</template></span>
           <UButton color="neutral" variant="ghost" label="Keep it" @click="confirmVoid = false" />
           <UButton color="error" label="Delete expense" :loading="busy" @click="voidBill" />
         </div>
