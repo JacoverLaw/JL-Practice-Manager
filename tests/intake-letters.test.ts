@@ -96,7 +96,7 @@ describe('the retainer', () => {
     const api: ConfidoApi = async () => ({
       transactionsList: { transactions: [
         { amountProcessed: 150000, surchargeAmount: 0, status_v2: 'SUCCESSFUL', createdOn: '2026-12-08T03:00:00Z' },
-        { amountProcessed: 103000, surchargeAmount: 3000, status_v2: 'PENDING', createdOn: '2026-12-09T15:00:00Z' },
+        { amountProcessed: 100000, surchargeAmount: 3000, status_v2: 'PENDING', createdOn: '2026-12-09T15:00:00Z' },
         { amountProcessed: 50000, surchargeAmount: 0, status_v2: 'FAILED', createdOn: '2026-12-09T16:00:00Z' }
       ] }
     }) as any

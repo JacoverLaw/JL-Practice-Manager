@@ -380,7 +380,7 @@ export async function removeBillPayment(tx: Tx, paymentId: string, userId: strin
   if (feeCosts.length) await tx.delete(expenses).where(inArray(expenses.id, feeCosts.map(c => c.id)))
   await tx.update(vendorPaymentOrders).set({ billPaymentId: null, updatedAt: new Date() }).where(eq(vendorPaymentOrders.billPaymentId, paymentId))
   await tx.delete(billPayments).where(eq(billPayments.id, paymentId))
-  await reverseEntry(tx, before.journalEntryId, { date: reverseOn, memo: 'Bill payment removed', userId })
+  if (before.journalEntryId) await reverseEntry(tx, before.journalEntryId, { date: reverseOn, memo: 'Bill payment removed', userId })
   return { before, bill: await recalcBill(tx, before.billId) }
 }
 

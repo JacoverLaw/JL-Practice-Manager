@@ -3,13 +3,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
-import { contacts, invoices, ledgerAccounts, matterStatuses, matters, paymentLinks, payments, users } from '../server/db/schema'
+import { contacts, invoices, journalEntries, ledgerAccounts, matterStatuses, matters, paymentLinks, payments, users } from '../server/db/schema'
 import { createDraft, issueInvoice, loadInvoice } from '../server/utils/billing'
 import { accountTotals } from '../server/utils/accounting'
 import { candidatesFor, unmatchedBookLines } from '../server/utils/bank'
 import { cancelPaymentLink, ensurePaymentLink, syncOnlinePayments, type ConfidoApi } from '../server/utils/confido'
 import { postPaymentEntry } from '../server/utils/trust'
 import { fillBody, mergeValues } from '../server/utils/invoiceEmail'
+import { putSetting } from '../server/utils/settings'
 import { ConfidoSettings, payLinkLine } from '../shared/onlinePayments'
 import { textToHtml } from '../server/utils/mailer'
 import { InvoiceSettings } from '../shared/invoiceSettings'
@@ -164,20 +165,21 @@ suite('online payments', () => {
     expect(await db.$count(payments, eq(payments.invoiceId, inv.id))).toBe(1)
   })
 
-  it('keeps a card fee the client paid off the invoice, against merchant fees', async () => {
+  it('puts the whole processed amount on the invoice, and only notes the card fee the client paid on top', async () => {
     const f = fakeConfido()
     const inv = await invoiceFor(100000)
     const link = await ensurePaymentLink(db, f.api, { ...SETTINGS, passCardFee: true }, inv.id, userId)
     expect(f.calls.find(c => c.query.includes('paymentLinkCreate'))!.variables.input.surchargeEnabled).toBe(true)
     const feesBefore = await bal('6050')
     const bankBefore = await bal('1000')
-    f.pay(link.externalId, { amountProcessed: 103000, surchargeAmount: 3000, paymentMethod: 'CREDIT', status_v2: 'SUCCESSFUL' })
+    f.pay(link.externalId, { amountProcessed: 100000, surchargeAmount: 3000, paymentMethod: 'CREDIT', status_v2: 'SUCCESSFUL' })
     await syncOnlinePayments(db, f.api, SETTINGS, null)
     const d = await loadInvoice(db, inv.id)
     expect(d.invoice).toMatchObject({ paidCents: 100000, status: 'paid' })
     expect(d.payments[0]).toMatchObject({ method: 'card', amountCents: 100000 })
-    expect(await bal('1000') - bankBefore).toBe(103000)
-    expect(await bal('6050') - feesBefore).toBe(-3000)
+    expect(d.payments[0]!.notes).toMatch(/\$30\.00 card fee/)
+    expect(await bal('1000') - bankBefore).toBe(100000)
+    expect(await bal('6050') - feesBefore).toBe(0)
   })
 
   it('follows the balance after a part payment by check, and drops a link nobody used', async () => {
@@ -229,6 +231,47 @@ suite('online payments', () => {
     expect(d.paymentLink!.problem).toMatch(/\$400\.00 online payment/)
     // Flagged once only.
     expect((await syncOnlinePayments(db, f.api, SETTINGS, null)).problems).toEqual([])
+  })
+
+  it('enters a payment made in a closed period on the first open day, and says so', async () => {
+    const f = fakeConfido()
+    const inv = await invoiceFor(70000)
+    const link = await ensurePaymentLink(db, f.api, SETTINGS, inv.id, userId)
+    // 5 AM UTC on January 1 is still December 31 in Chicago.
+    f.pay(link.externalId, { amountProcessed: 70000, createdOn: '2027-01-01T05:00:00Z' })
+    await putSetting(db, 'books', { lockedThrough: '2026-12-31' })
+    try {
+      const r = await syncOnlinePayments(db, f.api, SETTINGS, null)
+      expect(r.recorded).toEqual([{ invoiceNumber: inv.number, amountCents: 70000 }])
+      const d = await loadInvoice(db, inv.id)
+      expect(d.invoice.status).toBe('paid')
+      expect(d.payments[0]).toMatchObject({ receivedOn: '2027-01-01' })
+      expect(d.payments[0]!.notes).toMatch(/paid December 31, 2026/)
+      const [entry] = await db.select().from(journalEntries).where(eq(journalEntries.id, d.payments[0]!.journalEntryId!))
+      expect(entry!.date).toBe('2027-01-01')
+      expect(r.problems).toEqual([expect.stringMatching(/\$700\.00 online payment of December 31, 2026/)])
+      expect(d.paymentLink!.problem).toBe(r.problems[0])
+    }
+    finally {
+      await putSetting(db, 'books', { lockedThrough: null })
+    }
+  })
+
+  it('reports a payment it cannot record, leaves its link alone, and still records the others', async () => {
+    const f = fakeConfido()
+    const bad = await invoiceFor(50000)
+    const good = await invoiceFor(60000)
+    const badLink = await ensurePaymentLink(db, f.api, SETTINGS, bad.id, userId)
+    const goodLink = await ensurePaymentLink(db, f.api, SETTINGS, good.id, userId)
+    // Too large for the database to hold, so saving it fails.
+    f.pay(badLink.externalId, { id: 'txn_bad', amountProcessed: 3_000_000_000 })
+    f.pay(goodLink.externalId, { amountProcessed: 60000 })
+    await db.update(invoices).set({ paidCents: 10000 }).where(eq(invoices.id, bad.id))
+    const r = await syncOnlinePayments(db, f.api, SETTINGS, null)
+    expect(r.recorded).toEqual([{ invoiceNumber: good.number, amountCents: 60000 }])
+    expect(r.problems).toEqual([expect.stringContaining(`Invoice ${bad.number}`)])
+    expect(r.problems[0]).toMatch(/txn_bad/)
+    expect(f.links.get(badLink.externalId)!.amount).toBe(50000)
   })
 
   it('offers payments Confido paid out in one deposit as one match for the bank line', async () => {

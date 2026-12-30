@@ -910,7 +910,8 @@ export const billPayments = pgTable('bill_payments', {
   bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id),
   paidPersonally: boolean('paid_personally').notNull().default(false),
   reference: text('reference'),
-  journalEntryId: uuid('journal_entry_id').notNull().references(() => journalEntries.id),
+  /** Null once the 2026 trial books were cleared: the payment stands, its entry is gone. */
+  journalEntryId: uuid('journal_entry_id').references(() => journalEntries.id),
   /** The bank or card line this payment was recorded from, so undoing that match takes the payment back off the bill. */
   bankTransactionId: uuid('bank_transaction_id').references(() => bankTransactions.id, { onDelete: 'set null' }),
   /** How it was sent: ach, same_day_ach, wire, intl_wire, check, card, zelle or other. Null on payments recorded before this was asked. */

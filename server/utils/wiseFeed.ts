@@ -76,7 +76,7 @@ async function autoMatch(tx: Tx, lineId: string, line: WiseStatementLine, ledger
     // A transfer that paid several bills has a payment, and an entry, for each.
     const entries = new Set((await tx.select({ entryId: billPayments.journalEntryId }).from(vendorPaymentOrders)
       .innerJoin(billPayments, eq(billPayments.id, vendorPaymentOrders.billPaymentId))
-      .where(eq(vendorPaymentOrders.externalId, `wise:${transfer[1]}`))).map(o => o.entryId))
+      .where(eq(vendorPaymentOrders.externalId, `wise:${transfer[1]}`))).map(o => o.entryId).filter(v => v != null))
     if (!entries.size) return false
     const mine = open.filter(l => entries.has(l.entryId) && !l.in)
     if (!mine.length || mine.reduce((n, l) => n + l.amountCents, 0) !== total) return false
@@ -131,6 +131,8 @@ export async function syncWiseFeed(db: Db, c?: WiseConnection, api?: WiseApi) {
   if (!wiseReady(c)) return { connected: false, added: 0, matched: 0, problems: [] as string[] }
   const state = await loadWiseFeed(db)
   const startsOn = state.startsOn ?? firmToday()
+  // Not begun yet: Wise refuses a period that ends before it starts.
+  if (startsOn > firmToday()) return { connected: true, added: 0, matched: 0, problems: [] as string[] }
   const session = wiseSession(c)
   const call = api ?? session.api
   const style = c.secrets!.style ?? 'dated'

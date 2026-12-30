@@ -347,6 +347,15 @@ suite('Wise payments', () => {
     await syncWiseFeed(db, c, api)
   })
 
+  it('asks Wise for nothing until the day the feed starts', async () => {
+    const c = await loadWise(db)
+    const before = await loadWiseFeed(db)
+    await saveWiseFeed(db, { startsOn: '2999-01-01' })
+    const never = (async () => { throw new Error('Wise was asked') }) as any
+    expect(await syncWiseFeed(db, c, never)).toEqual({ connected: true, added: 0, matched: 0, problems: [] })
+    await saveWiseFeed(db, before)
+  })
+
   it('a top-up that arrives a little short is matched, and the difference booked as Wise\'s fee', async () => {
     const c = await loadWise(db)
     const today = firmToday()
