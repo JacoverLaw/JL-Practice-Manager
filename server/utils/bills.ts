@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm
 import { bankAccounts, bankTransactions, billLines, billPayments, bills, contacts, expenseFiles, expenses, ledgerAccounts, matters, vendorPaymentOrders } from '../db/schema'
 import { clientCostAccount } from '#shared/billing'
 import { randomUUID } from 'node:crypto'
-import { WAITING_DAYS, expenseBillBlock, splitBillPayment, splitByWeight, type BillInput, type BillPaymentInput, type MarkBillsPaidInput, type OpenBill, type PayBillsInput } from '#shared/bills'
+import { WAITING_DAYS, expenseBillBlock, splitBillPayment, splitByWeight, type BillInput, type BillPaymentInput, type ClioCostToBill, type MarkBillsPaidInput, type OpenBill, type PayBillsInput } from '#shared/bills'
 import { PaymentFees, allocateFee, feeDescription, rescaleLines, type PayMethod } from '#shared/vendorPayments'
 import { rateFrom, usdLines } from '#shared/currency'
 import { getSetting } from './settings'
@@ -17,11 +17,15 @@ async function lockBill(tx: Tx, id: string) {
   return bill
 }
 
-/** Takes a bill's client costs back off their matters. Refuses once one has gone on an invoice. */
+/**
+ * Takes a bill's client costs back off their matters. Refuses once one has
+ * gone on an invoice. A cost copied from Clio was there before the bill, so it
+ * is only let go of and stays on its matter.
+ */
 async function removeMatterCosts(tx: Tx, billId: string) {
   const ids = (await tx.select({ id: billLines.expenseId }).from(billLines).where(eq(billLines.billId, billId))).map(l => l.id).filter((v): v is string => !!v)
   if (!ids.length) return
-  const rows = await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(inArray(expenses.id, ids))
+  const rows = await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(and(inArray(expenses.id, ids), isNull(expenses.clioId)))
   if (rows.some(r => r.invoiceId)) throw ledgerFail(409, 'A cost from this bill is on an invoice for its matter. Take it off the invoice first.')
   await tx.update(billLines).set({ expenseId: null }).where(eq(billLines.billId, billId))
   if (rows.length) await tx.delete(expenses).where(inArray(expenses.id, rows.map(r => r.id)))
@@ -76,13 +80,23 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
   let bill
   // On a change, a line that stays on the same matter keeps its cost, with the category and billable choice made for it.
   const kept = new Map<number, string>()
+  // Costs from Clio already on an invoice: the bill can change around them, the cost itself cannot.
+  const fixed = new Set<string>()
   if (before) {
-    const old = await tx.select({ position: billLines.position, matterId: billLines.matterId, expenseId: billLines.expenseId }).from(billLines).where(eq(billLines.billId, before.id))
+    const old = await tx.select({ position: billLines.position, matterId: billLines.matterId, expenseId: billLines.expenseId, amountCents: billLines.amountCents }).from(billLines).where(eq(billLines.billId, before.id))
     const costIds = old.map(l => l.expenseId).filter((v): v is string => !!v)
-    const costs = costIds.length ? await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId }).from(expenses).where(inArray(expenses.id, costIds)) : []
-    if (costs.some(c => c.invoiceId)) throw ledgerFail(409, 'A cost from this bill is on an invoice for its matter. Take it off the invoice first.')
+    const costs = costIds.length ? await tx.select({ id: expenses.id, invoiceId: expenses.invoiceId, clioId: expenses.clioId, billedInClio: expenses.billedInClio }).from(expenses).where(inArray(expenses.id, costIds)) : []
+    if (costs.some(c => c.invoiceId && c.clioId == null)) throw ledgerFail(409, 'A cost from this bill is on an invoice for its matter. Take it off the invoice first.')
     for (const l of old) if (l.expenseId && l.matterId && input.lines[l.position]?.matterId === l.matterId) kept.set(l.position, l.expenseId)
     const gone = costIds.filter(id => ![...kept.values()].includes(id))
+    // Taking it off the bill would leave it on the matter and put a second one wherever the line went.
+    if (costs.some(c => c.clioId != null && gone.includes(c.id))) throw ledgerFail(409, 'This cost was copied from Clio, so it stays on its matter. To take it out of Accounts payable, delete this expense there; the cost itself is kept.')
+    for (const c of costs) {
+      if (!c.invoiceId && !c.billedInClio) continue
+      fixed.add(c.id)
+      const line = old.find(l => l.expenseId === c.id)!
+      if (input.lines[line.position]?.amountCents !== line.amountCents) throw ledgerFail(409, 'The client has been invoiced for this cost, so its amount cannot be changed here.')
+    }
     await tx.delete(billLines).where(eq(billLines.billId, before.id))
     if (gone.length) await tx.delete(expenses).where(inArray(expenses.id, gone))
     ;[bill] = await tx.update(bills).set(values).where(eq(bills.id, before.id)).returning()
@@ -94,7 +108,10 @@ export async function saveBill(tx: Tx, id: string | null, input: BillInput, user
     let expenseId: string | null = kept.get(position) ?? null
     // The bill's note is internal, so it never becomes the wording a client sees.
     const description = line.description || (input.number ? `Invoice ${input.number}` : 'Vendor invoice')
-    if (expenseId) {
+    if (expenseId && fixed.has(expenseId)) {
+      // Left as the client was billed for it.
+    }
+    else if (expenseId) {
       await tx.update(expenses).set({
         amountCents: line.amountCents, vendorId: input.vendorId, incurredOn: input.billedOn, description,
         ...(line.billable !== undefined ? { billable: line.billable } : {}),
@@ -149,19 +166,20 @@ export async function expenseBill(tx: Tx | Db, expenseId: string) {
 }
 
 /**
- * Puts an expense entered under Time and expenses into the bills to pay, as a
- * one-line bill from its vendor. The expense stays the matter's cost; the bill
- * tracks that the vendor is still owed.
+ * Puts an expense already on a matter, entered here or copied from Clio, into
+ * the bills to pay as a one-line bill from its vendor. The expense stays the
+ * matter's cost, so there is never a second one; the bill tracks that the
+ * vendor is still owed.
  */
-export async function billForExpense(tx: Tx, expenseId: string, opts: { number: string | null, dueOn: string | null, accountId: string | null }, userId: string) {
+export async function billForExpense(tx: Tx, expenseId: string, opts: { number: string | null, dueOn: string | null, accountId: string | null, vendorId?: string | null }, userId: string) {
   const [expense] = await tx.select().from(expenses).where(eq(expenses.id, expenseId)).for('update').limit(1)
   if (!expense) throw ledgerFail(404, 'Expense not found')
-  if (!expense.vendorId) throw ledgerFail(400, 'Choose who the expense is paid to, so the bill has a vendor.')
+  const vendorId = expense.vendorId ?? opts.vendorId
+  if (!vendorId) throw ledgerFail(400, 'Choose who the expense is paid to, so the bill has a vendor.')
   const [fromBank] = await tx.select({ id: bankTransactions.id }).from(bankTransactions).where(eq(bankTransactions.expenseId, expenseId)).limit(1)
   const onBill = await expenseBill(tx, expenseId)
   const block = expenseBillBlock({
     billStatus: onBill ? (onBill.status === 'paid' ? 'paid' : 'open') : null,
-    fromClio: expense.clioId != null,
     fromBank: !!fromBank,
     fromBillPayment: !!expense.billPaymentId
   })
@@ -175,12 +193,46 @@ export async function billForExpense(tx: Tx, expenseId: string, opts: { number: 
   if (account.archived) throw ledgerFail(409, `"${account.name}" is archived.`)
   const [isBank] = await tx.select({ id: bankAccounts.id }).from(bankAccounts).where(eq(bankAccounts.ledgerAccountId, account.id)).limit(1)
   if (isBank) throw ledgerFail(400, `"${account.name}" is a bank account. Choose what the bill is for.`)
-  await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, expense.vendorId))
+  await tx.update(contacts).set({ isVendor: true }).where(eq(contacts.id, vendorId))
+  if (!expense.vendorId) await tx.update(expenses).set({ vendorId }).where(eq(expenses.id, expenseId))
   const [bill] = await tx.insert(bills).values({
-    vendorId: expense.vendorId, number: opts.number, billedOn: expense.incurredOn, dueOn: opts.dueOn, memo: null, totalCents: expense.amountCents, createdBy: userId
+    vendorId, number: opts.number, billedOn: expense.incurredOn, dueOn: opts.dueOn, memo: null, totalCents: expense.amountCents, createdBy: userId
   }).returning()
   await tx.insert(billLines).values({ billId: bill!.id, position: 0, accountId: account.id, description: expense.description.slice(0, 500), amountCents: expense.amountCents, matterId: expense.matterId, expenseId })
   return bill!
+}
+
+/**
+ * Costs copied from Clio that could still be owed to a vendor: hard costs with
+ * no bill and no bank line. Clio's copy does not say which are paid, so the
+ * owner picks them from Clio's own list of unpaid bills.
+ */
+export async function clioCostsToBill(db: Db | Tx): Promise<ClioCostToBill[]> {
+  const rows = await db.execute<Record<string, any>>(sql`
+    select e.id, e.incurred_on::text as incurred_on, e.amount_cents, e.description, m.title as matter, e.vendor_id, v.display_name as vendor,
+      (e.invoice_id is not null or e.billed_in_clio) as invoiced,
+      (select json_build_object('id', b.id, 'number', b.number, 'billedOn', b.billed_on::text) from bills b
+        where b.vendor_id = e.vendor_id and b.total_cents = e.amount_cents and b.status <> 'void' and abs(b.billed_on - e.incurred_on) <= 60
+          and not exists (select 1 from bill_lines bl join expenses o on o.id = bl.expense_id where bl.bill_id = b.id and o.clio_id is not null)
+        order by abs(b.billed_on - e.incurred_on) limit 1) as same_as_bill
+    from expenses e join matters m on m.id = e.matter_id left join contacts v on v.id = e.vendor_id
+    where e.clio_id is not null and e.kind = 'hard' and not e.written_off and e.bill_payment_id is null
+      and not exists (select 1 from bank_transactions bt where bt.expense_id = e.id)
+      and not exists (select 1 from bill_lines bl where bl.expense_id = e.id)
+    order by e.incurred_on desc, e.id limit 5000`)
+  return [...rows].map(r => ({
+    id: r.id, incurredOn: r.incurred_on, amountCents: Number(r.amount_cents), description: r.description ?? '', matter: r.matter,
+    vendorId: r.vendor_id, vendor: r.vendor, invoiced: !!r.invoiced, sameAsBill: r.same_as_bill ?? null
+  }))
+}
+
+/** After a copy from Clio changed a cost: its bill follows, unless money has gone out on it or it is at BILL. */
+export async function syncBillFromClio(tx: Tx, expense: { id: string, amountCents: number, matterId: string }) {
+  const link = await expenseBill(tx, expense.id)
+  if (!link || link.status !== 'open' || link.paidCents > 0) return
+  const [bill] = await tx.select({ atBill: bills.billExternalId, currency: bills.currency }).from(bills).where(eq(bills.id, link.billId)).limit(1)
+  if (bill!.atBill || bill!.currency !== 'USD') return
+  await syncBillFromExpense(tx, expense)
 }
 
 /** Keeps a bill in step when its expense is changed under Time and expenses. */
@@ -461,12 +513,12 @@ export async function loadBill(db: Db | Tx, id: string) {
     .where(eq(billPayments.billId, id)).orderBy(asc(billPayments.paidOn), asc(billPayments.createdAt))
   const files = await db.select({ id: expenseFiles.id, fileName: expenseFiles.fileName, contentType: expenseFiles.contentType, sizeBytes: expenseFiles.sizeBytes })
     .from(expenseFiles).where(eq(expenseFiles.billId, id)).orderBy(asc(expenseFiles.createdAt))
-  const extra = await db.select({ category: expenses.category, billable: expenses.billable, expenseId: expenses.id }).from(expenses)
+  const extra = await db.select({ category: expenses.category, billable: expenses.billable, expenseId: expenses.id, clioId: expenses.clioId }).from(expenses)
     .where(inArray(expenses.id, lines.map(l => l.expenseId).filter((v): v is string => !!v).concat(['00000000-0000-0000-0000-000000000000'])))
   const byId = new Map(extra.map(e => [e.expenseId, e]))
   return {
     ...bill.bill, vendor: bill.vendor, payments: paid, files,
-    lines: lines.map(l => ({ ...l, category: l.expenseId ? byId.get(l.expenseId)?.category ?? null : null, billable: l.expenseId ? byId.get(l.expenseId)?.billable ?? false : false }))
+    lines: lines.map(l => ({ ...l, category: l.expenseId ? byId.get(l.expenseId)?.category ?? null : null, billable: l.expenseId ? byId.get(l.expenseId)?.billable ?? false : false, fromClio: !!l.expenseId && byId.get(l.expenseId)?.clioId != null }))
   }
 }
 

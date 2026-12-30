@@ -262,8 +262,6 @@ export function splitBillPayment(lineAmounts: number[], alreadyCents: number, am
 export interface ExpenseBillFacts {
   /** Where its bill stands, if it is already on one. */
   billStatus: 'open' | 'waiting' | 'paid' | null
-  /** Copied from Clio: history only, never posted to the books. */
-  fromClio: boolean
   /** Entered from a bank or card line on the Bank tab, so the money has already gone out. */
   fromBank: boolean
   /** A fee that came with a vendor payment, so it was paid with that payment. */
@@ -277,8 +275,32 @@ export interface ExpenseBillFacts {
  */
 export function expenseBillBlock(e: ExpenseBillFacts): string | null {
   if (e.billStatus) return 'This expense is already in accounts payable.'
-  if (e.fromClio) return 'This expense came from Clio. If it is not paid yet, record the payment from the Bank tab when the charge shows up there: open the line and choose "Pays an expense".'
   if (e.fromBank) return 'Paid and in the books: it was entered from a bank or card charge.'
   if (e.fromBillPayment) return 'Paid: this fee went out with a vendor payment.'
   return null
+}
+
+/** Costs copied from Clio that the firm still owes the vendor for, made into bills to pay together. */
+export const ClioCostBills = z.object({
+  costs: z.array(z.object({
+    expenseId: z.string().uuid(),
+    /** Only for a cost that came across without a vendor. */
+    vendorId: z.string().uuid().nullish().transform(v => v || null),
+    number: z.string().trim().max(80).nullish().transform(v => v || null),
+    dueOn: isoDate.nullish().transform(v => v || null)
+  })).min(1, 'Tick at least one cost').max(200)
+}).refine(v => new Set(v.costs.map(c => c.expenseId)).size === v.costs.length, 'The same cost was ticked twice.')
+
+export interface ClioCostToBill {
+  id: string
+  incurredOn: string
+  amountCents: number
+  description: string
+  matter: string
+  vendorId: string | null
+  vendor: string | null
+  /** The client has already been invoiced for it. */
+  invoiced: boolean
+  /** An expense entered here by hand from the same vendor for the same amount: probably the same invoice. */
+  sameAsBill: { id: string, number: string | null, billedOn: string } | null
 }
