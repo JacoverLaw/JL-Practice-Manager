@@ -1,0 +1,1 @@
+ALTER TABLE "bill_payments" ALTER COLUMN "journal_entry_id" DROP NOT NULL;

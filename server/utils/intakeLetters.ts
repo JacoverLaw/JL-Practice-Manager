@@ -176,16 +176,16 @@ export async function retainerLink(db: Db, api: ConfidoApi, settings: { trustBan
   return made.paymentLinkCreate.paymentLink
 }
 
-/** What has been paid on the retainer link so far, and the date of the first payment. */
+/** What has been paid on the retainer link so far (a card fee is on top of `amountProcessed`), and the date of the first payment. */
 export async function retainerPaid(api: ConfidoApi, linkId: string): Promise<{ cents: number, on: string | null }> {
-  const r = await api<{ transactionsList: { transactions: { amountProcessed: number, surchargeAmount: number, status_v2: string, createdOn: string }[] } }>(`
+  const r = await api<{ transactionsList: { transactions: { amountProcessed: number, status_v2: string, createdOn: string }[] } }>(`
     query($links: [String!]) {
       transactionsList(paymentLinkIds: $links, types: [achPayment, ccPayment], limit: 50, orderBy: ["createdOn"], orderDir: [ASC]) {
-        transactions { amountProcessed surchargeAmount status_v2 createdOn }
+        transactions { amountProcessed status_v2 createdOn }
       }
     }`, { links: [linkId] })
   const good = r.transactionsList.transactions.filter(t => (GOOD_STATUSES as readonly string[]).includes(t.status_v2))
-  const cents = good.reduce((n, t) => n + t.amountProcessed - Math.max(0, t.surchargeAmount ?? 0), 0)
+  const cents = good.reduce((n, t) => n + t.amountProcessed, 0)
   const on = good[0] ? new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date(good[0].createdOn)) : null
   return { cents, on }
 }

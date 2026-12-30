@@ -38,7 +38,7 @@ export async function lockedThrough(db: Db | Tx): Promise<string | null> {
   return (row?.value as { lockedThrough?: string | null } | undefined)?.lockedThrough ?? null
 }
 
-const longDate = (d: string) => new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`))
+export const longDate = (d: string) => new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`))
 
 /** Refuses anything dated inside a closed period. */
 export async function mustBeOpen(tx: Tx, date: string) {

@@ -80,14 +80,13 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
         <UCard>
           <CutoverStep :n="1" title="Copy from Clio one last time" :done="s.lastImport.done">
             <p>
-              After your last entry in Clio, copy everything across once more. If you tried things out here in December, use Start fresh first so the copy is clean.
+              After your last entry in Clio, copy everything across once more.
             </p>
             <p class="text-muted">
               {{ s.lastImport.at ? `Last copied ${when.format(new Date(s.lastImport.at))}.` : 'Nothing has been copied yet.' }}
             </p>
             <template #actions>
               <UButton to="/settings/integrations" color="neutral" variant="outline" label="Copy from Clio" />
-              <UButton to="/settings/start-fresh" color="neutral" variant="ghost" label="Start fresh" />
             </template>
           </CutoverStep>
         </UCard>
@@ -140,10 +139,11 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
               Opening balances are recorded, dated {{ day(s.opening.date!) }}.
             </p>
             <p v-if="s.opening.entriesBefore" class="text-warning">
-              {{ s.opening.entriesBefore }} {{ s.opening.entriesBefore === 1 ? 'entry in the books is' : 'entries in the books are' }} dated before {{ day(s.cutoverDay) }}. The books here should begin on that day; look at these under Accounting before closing the period.
+              {{ s.opening.entriesBefore }} {{ s.opening.entriesBefore === 1 ? 'entry in the books is' : 'entries in the books are' }} dated before {{ day(s.cutoverDay) }}. The books here should begin on that day. If these are from trying things out, clear them before closing the period; invoices, vendor bills and their payments stay.
             </p>
             <template #actions>
               <UButton to="/accounting" color="neutral" variant="outline" label="Open Accounting" />
+              <UButton v-if="s.opening.entriesBefore && isOwner" to="/settings/clear-books" color="neutral" variant="outline" label="Clear the 2026 books" />
             </template>
           </CutoverStep>
         </UCard>

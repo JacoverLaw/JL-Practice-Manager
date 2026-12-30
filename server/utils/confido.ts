@@ -5,7 +5,7 @@ import { formatCents } from '#shared/practice'
 import { decryptSecret, encryptSecret } from './crypto'
 import { getSetting, putSetting, deleteSetting } from './settings'
 import { recalcInvoice } from './billing'
-import { ledgerFail } from './ledger'
+import { ledgerFail, lockedThrough, longDate } from './ledger'
 import { postPaymentEntry } from './trust'
 import { audit } from './audit'
 
@@ -242,6 +242,13 @@ export async function linkForEmail(db: Db, invoiceId: string, userId: string | n
 
 interface ConfidoTxn {
   id: string
+  /**
+   * What was paid toward the link's own amount. The first card payment with a
+   * fee came in at exactly the invoice total with `surchargeAmount` 3% of it,
+   * so the fee is on top of this, not part of it. Confido's documentation does
+   * not say so outright. Were it part of it, the invoice would show as overpaid
+   * by the fee, and be flagged.
+   */
   amountProcessed: number
   surchargeAmount: number
   status_v2: string
@@ -252,6 +259,8 @@ interface ConfidoTxn {
   paymentLink: { id: string } | null
 }
 
+/** The day after a date, both YYYY-MM-DD. */
+const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
 /** A Confido time as a date in the firm's time zone. */
 const firmDate = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date(iso))
 
@@ -290,6 +299,7 @@ export async function syncOnlinePayments(db: Db, api: ConfidoApi, settings: Conf
         .from(payments).where(inArray(payments.onlineTransactionId, txns.map(t => t.id)))).map(p => [p.txn!, p]))
     : new Map()
 
+  const failedLinks = new Set<string>()
   for (const t of txns) {
     const link = t.paymentLink ? byExternal.get(t.paymentLink.id) : undefined
     if (!link) continue
@@ -308,17 +318,21 @@ export async function syncOnlinePayments(db: Db, api: ConfidoApi, settings: Conf
     }
     if (!(GOOD_STATUSES as readonly string[]).includes(t.status_v2)) continue
 
-    const surcharge = Math.max(0, Math.min(t.surchargeAmount ?? 0, t.amountProcessed - 1))
-    const applied = t.amountProcessed - surcharge
+    const surcharge = Math.max(0, t.surchargeAmount ?? 0)
+    const applied = t.amountProcessed
     if (applied <= 0) continue
-    const recorded = await db.transaction(async (tx) => {
+    const record = () => db.transaction(async (tx) => {
       // Locked so two checks running at once cannot both record it.
       const [inv] = await tx.select().from(invoices).where(eq(invoices.id, link.invoiceId)).for('update').limit(1)
       const [again] = await tx.select({ id: payments.id }).from(payments).where(eq(payments.onlineTransactionId, t.id)).limit(1)
       if (!inv || again) return null
-      const date = firmDate(t.createdOn)
+      const paidOn = firmDate(t.createdOn)
+      // Paid in a period closed since: it goes in on the first day still open, as any late payment does.
+      const lock = await lockedThrough(tx)
+      const late = lock != null && paidOn <= lock
+      const date = late ? nextDay(lock) : paidOn
       const journalEntryId = await postPaymentEntry(tx, {
-        invoiceId: inv.id, date, amountCents: applied, surchargeCents: surcharge,
+        invoiceId: inv.id, date, amountCents: applied,
         label: `invoice ${inv.number ?? ''} (online)`.trim(), matterId: inv.matterId, clientId: inv.clientId
       }, userId)
       await tx.insert(payments).values({
@@ -327,7 +341,7 @@ export async function syncOnlinePayments(db: Db, api: ConfidoApi, settings: Conf
         amountCents: applied,
         method: t.paymentMethod === 'ACH' ? 'ach' : 'card',
         reference: linkReference(link.externalId),
-        notes: [`Paid online${t.payerName ? ` by ${t.payerName}` : ''}`, surcharge ? `client also paid a ${formatCents(surcharge)} card fee` : ''].filter(Boolean).join('; '),
+        notes: [`Paid online${t.payerName ? ` by ${t.payerName}` : ''}`, surcharge ? `client also paid a ${formatCents(surcharge)} card fee` : '', late ? `paid ${longDate(paidOn)}, when the books were already closed` : ''].filter(Boolean).join('; '),
         onlineTransactionId: t.id,
         onlineDepositId: t.depositId,
         journalEntryId,
@@ -335,20 +349,35 @@ export async function syncOnlinePayments(db: Db, api: ConfidoApi, settings: Conf
       })
       const after = await recalcInvoice(tx, inv.id)
       await audit(null, { action: 'payment.recorded_online', entity: 'invoice', entityId: inv.id, actor: userId ? undefined : 'confido', userId, after: { amountCents: applied, surchargeCents: surcharge, confidoTransaction: t.id, method: t.paymentMethod } }, tx)
+      const notes: string[] = []
+      if (late) notes.push(`The ${formatCents(applied)} online payment of ${longDate(paidOn)} came in after the books were closed through ${longDate(lock)}, so it is entered on ${longDate(date)}. If it belongs in the closed period for tax, tell your accountant.`)
       if (after.paidCents > after.totalCents || after.status === 'void') {
-        const note = after.status === 'void'
+        notes.push(after.status === 'void'
           ? `A ${formatCents(applied)} online payment came in on this invoice after it was voided. Refund it at Confido or apply it to another invoice.`
-          : `This invoice is overpaid by ${formatCents(after.paidCents - after.totalCents)} after an online payment. Refund it at Confido or apply it to another invoice.`
-        await tx.update(paymentLinks).set({ problem: [link.problem, note].filter(Boolean).join('\n') }).where(eq(paymentLinks.id, link.id))
-        result.problems.push(note)
+          : `This invoice is overpaid by ${formatCents(after.paidCents - after.totalCents)} after an online payment. Refund it at Confido or apply it to another invoice.`)
       }
-      return { invoiceNumber: inv.number, amountCents: applied }
+      const problem = [link.problem, ...notes].filter(Boolean).join('\n') || null
+      if (notes.length) await tx.update(paymentLinks).set({ problem }).where(eq(paymentLinks.id, link.id))
+      return { invoiceNumber: inv.number, amountCents: applied, notes, problem }
     })
-    if (recorded) result.recorded.push(recorded)
+    try {
+      const done = await record()
+      if (!done) continue
+      result.recorded.push({ invoiceNumber: done.invoiceNumber, amountCents: done.amountCents })
+      result.problems.push(...done.notes)
+      link.problem = done.problem
+    }
+    catch (e) {
+      // One payment that cannot be saved must not hold up the others. It is tried again at the next check.
+      failedLinks.add(link.id)
+      const [inv] = await db.select({ number: invoices.number }).from(invoices).where(eq(invoices.id, link.invoiceId)).limit(1)
+      console.error('[confido] a payment could not be recorded', t.id, (e as { cause?: Error }).cause?.message ?? (e as Error).message)
+      result.problems.push(`Invoice ${inv?.number ?? ''}: the ${formatCents(applied)} online payment of ${longDate(firmDate(t.createdOn))} could not be recorded (${t.id}). ${(e as { statusMessage?: string }).statusMessage ?? 'It will be tried again at the next check.'}`)
+    }
   }
 
-  // Bring each open link in line with its invoice.
-  for (const link of links.filter(l => l.status === 'open')) {
+  // Bring each open link in line with its invoice, except where money came in that is not recorded yet.
+  for (const link of links.filter(l => l.status === 'open' && !failedLinks.has(l.id))) {
     const [inv] = await db.select().from(invoices).where(eq(invoices.id, link.invoiceId)).limit(1)
     if (!inv) continue
     const balance = inv.totalCents - inv.paidCents
