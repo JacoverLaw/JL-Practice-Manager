@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { driveFolderUrl } from '#shared/drive'
-import { MATTER_ROLES, formatCents, parseDollars } from '#shared/practice'
+import { MATTER_ROLES, RATE_SOURCES, formatCents, parseDollars } from '#shared/practice'
 import type { MatterForm } from '~/components/MatterFields.vue'
 
 definePageMeta({ area: 'practice' })
@@ -316,7 +316,8 @@ const showConflict = ref(false)
                   <dd>
                     {{ BILLING[matter.billingMode] }}
                     <span v-if="matter.flatFeeCents != null"> · {{ formatCents(matter.flatFeeCents) }} flat</span>
-                    <span v-if="matter.hourlyRateCents != null"> · {{ formatCents(matter.hourlyRateCents) }} per hour</span>
+                    <span v-if="data!.rate.cents != null"> · {{ formatCents(data!.rate.cents) }} per hour <span class="text-muted">({{ RATE_SOURCES[data!.rate.from!] }})</span></span>
+                    <span v-else-if="matter.billingMode !== 'flat_fee'" class="text-warning"> · No hourly rate set</span>
                   </dd>
                 </div>
                 <div v-if="data!.templateName" class="col-span-2">
@@ -522,7 +523,7 @@ const showConflict = ref(false)
       <UModal v-model:open="editing" title="Edit matter" :description="matter.number" :ui="{ content: 'sm:max-w-2xl' }">
         <template #body>
           <form class="space-y-4" @submit.prevent="saveEdit">
-            <MatterFields v-model="form" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
+            <MatterFields v-model="form" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" :client-id="matter.clientId" />
             <div class="flex justify-end gap-2">
               <UButton color="neutral" variant="ghost" label="Cancel" @click="editing = false" />
               <UButton type="submit" label="Save changes" :loading="saving" />

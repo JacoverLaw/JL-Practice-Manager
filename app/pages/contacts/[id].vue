@@ -122,6 +122,8 @@ async function setArchived(archived: boolean) {
         </UCard>
 
         <div class="lg:col-span-2 space-y-6">
+          <ClientRate v-if="canBilling && isClient" :client-id="contact.id" :client-name="contact.displayName" />
+
           <InvoiceRecipients v-if="canBilling && isClient" :client-id="contact.id" />
 
           <VendorBills v-if="canBills" :vendor-id="contact.id" :is-vendor="contact.isVendor" />

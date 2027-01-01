@@ -159,8 +159,8 @@ const price = (t: Template) => [
                   </template>
                 </UInput>
               </UFormField>
-              <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate">
-                <UInput v-model="form.hourlyRate" inputmode="decimal" placeholder="0.00" class="w-full">
+              <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate" help="Leave blank to follow the client's rate or your standard rate.">
+                <UInput v-model="form.hourlyRate" inputmode="decimal" placeholder="Standard rate" class="w-full">
                   <template #leading>
                     <span class="text-muted">$</span>
                   </template>

@@ -19,7 +19,7 @@ export default defineEventHandler(async (event) => {
     const set: Partial<typeof timeEntries.$inferInsert> = { ...input, updatedAt: new Date() }
     // Moving the entry to another matter picks up that matter's rate unless one was given.
     if (input.matterId && input.matterId !== before.matterId && input.rateCents === undefined) {
-      set.rateCents = defaultRateCents(await requireMatter(tx, input.matterId))
+      set.rateCents = await defaultRateCents(tx, await requireMatter(tx, input.matterId))
     }
     const [after] = await tx.update(timeEntries).set(set).where(eq(timeEntries.id, id)).returning()
     await audit(event, { action: 'time_entry.updated', entity: 'time_entry', entityId: id, before, after }, tx)

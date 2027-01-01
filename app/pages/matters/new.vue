@@ -189,7 +189,7 @@ async function save() {
           <UFormField v-if="templateItems.length" label="Start from a package" hint="Optional" class="mb-4 pb-4 border-b border-default">
             <USelectMenu v-model="templateId" :items="templateItems" value-key="value" placeholder="Choose a standard package" icon="i-lucide-package" clear class="w-full" />
           </UFormField>
-          <MatterFields v-model="form" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
+          <MatterFields v-model="form" :client-id="clientId" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
         </UCard>
 
         <UCard>

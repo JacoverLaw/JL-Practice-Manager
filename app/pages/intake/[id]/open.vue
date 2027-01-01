@@ -128,7 +128,7 @@ async function save() {
               Matter
             </h2>
           </template>
-          <MatterFields v-model="form" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
+          <MatterFields v-model="form" :client-id="intake.contactId" :statuses="options?.statuses ?? []" :tags="options?.tags ?? []" />
         </UCard>
 
         <UCard v-if="parties.length">

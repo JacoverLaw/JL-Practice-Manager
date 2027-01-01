@@ -34,5 +34,5 @@ export default defineEventHandler(async (event) => {
 
   const [conflict] = await db.select().from(conflictChecks).where(eq(conflictChecks.matterId, id)).orderBy(desc(conflictChecks.at)).limit(1)
 
-  return { ...row, parties, tags: matterTagRows, conflict: conflict ?? null }
+  return { ...row, rate: await matterRate(db, row.matter), parties, tags: matterTagRows, conflict: conflict ?? null }
 })

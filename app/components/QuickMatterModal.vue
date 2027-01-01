@@ -62,6 +62,7 @@ watch(open, async (on) => {
   form.title = pre.title
 }, { immediate: true })
 
+const { help: rateHelp, placeholder: ratePlaceholder } = useFollowedRate(clientId)
 const nameOf = (id: string | undefined) => contacts.value.find(c => c.id === id)?.displayName ?? ''
 function onClientAdded(c: { id: string, label: string }) {
   if (!contacts.value.some(x => x.id === c.id)) contacts.value = [...contacts.value, { id: c.id, displayName: c.label }]
@@ -151,8 +152,8 @@ async function save() {
           <UFormField label="Billing">
             <USelect v-model="form.billingMode" :items="BILLING" class="w-full" />
           </UFormField>
-          <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate" hint="Optional">
-            <UInput v-model="form.hourlyRate" inputmode="decimal" placeholder="0.00" class="w-full">
+          <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate" hint="Optional" :help="rateHelp">
+            <UInput v-model="form.hourlyRate" inputmode="decimal" :placeholder="ratePlaceholder" class="w-full">
               <template #leading>
                 <span class="text-muted">$</span>
               </template>

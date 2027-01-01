@@ -401,7 +401,7 @@ export async function acceptDraft(tx: Tx, userId: string, input: CaptureAcceptIn
       minutes: input.minutes,
       description: input.description,
       billable: input.billable,
-      rateCents: defaultRateCents(matter)
+      rateCents: await defaultRateCents(tx, matter)
     }).returning()
     entryId = row!.id
   }

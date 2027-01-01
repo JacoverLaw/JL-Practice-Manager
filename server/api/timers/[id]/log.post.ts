@@ -33,7 +33,7 @@ export default defineEventHandler(async (event) => {
       minutes: Math.min(1440, body.minutes ?? billableMinutes(seconds)),
       description: body.description,
       billable: body.billable,
-      rateCents: defaultRateCents(matter)
+      rateCents: await defaultRateCents(tx, matter)
     }).returning()
     await audit(event, { action: 'time_entry.created', entity: 'time_entry', entityId: entry!.id, after: { ...entry, fromTimerSeconds: seconds } }, tx)
     return entry!

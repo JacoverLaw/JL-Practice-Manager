@@ -79,6 +79,8 @@ export const contacts = pgTable('contacts', {
   driveFolderId: text('drive_folder_id'),
   /** How this client takes LEDES e-billing files: format, client code. Null until one is set up. */
   ledes: jsonb('ledes').$type<LedesClient>(),
+  /** What this client's matters are billed at per hour, in place of the firm's standard rate. Null follows the standard. */
+  hourlyRateCents: integer('hourly_rate_cents'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, t => [
@@ -133,7 +135,7 @@ export const matters = pgTable('matters', {
   /** The client's own file or purchase order number for this work. */
   clientReference: text('client_reference'),
   billingMode: billingMode('billing_mode').notNull().default('hourly'),
-  /** Money is stored as whole cents. */
+  /** Money is stored as whole cents. This matter's own rate; null follows the client's rate, then the firm's standard (see utils/rates.ts). */
   hourlyRateCents: integer('hourly_rate_cents'),
   flatFeeCents: integer('flat_fee_cents'),
   responsibleUserId: uuid('responsible_user_id').references(() => users.id),
@@ -313,7 +315,7 @@ export const intakes = pgTable('intakes', {
 
 /**
  * Time worked on a matter. `minutes` is what will be billed, already rounded
- * to the billing increment. `rateCents` is copied from the matter when the
+ * to the billing increment. `rateCents` is the matter's rate when the
  * entry is made, so a later rate change does not rewrite past work.
  */
 export const timeEntries = pgTable('time_entries', {

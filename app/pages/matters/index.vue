@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { watchDebounced } from '@vueuse/core'
+import { RATE_SOURCES, formatCents, type RateSource } from '#shared/practice'
 import type { DataColumn } from '~/utils/table'
 
 definePageMeta({ area: 'practice' })
@@ -14,6 +15,8 @@ interface Row {
   statusColor: string
   practiceArea: string | null
   billingMode: 'hourly' | 'flat_fee' | 'mixed'
+  rateCents: number | null
+  rateFrom: RateSource | null
   openedOn: string
   tags: { id: string, name: string, color: string }[]
 }
@@ -46,6 +49,7 @@ const columns: DataColumn<Row>[] = [
   { id: 'practiceArea', accessorFn: r => r.practiceArea ?? '', header: 'Practice area', hidden: true },
   { id: 'tags', accessorFn: r => r.tags.map(t => t.name).join(', '), header: 'Tags', hidden: true },
   { accessorKey: 'billingMode', header: 'Billing', cell: ({ row }) => BILLING[row.original.billingMode] },
+  { id: 'rate', accessorFn: r => r.rateCents ?? undefined, header: 'Hourly rate', hidden: true, cell: ({ row }) => row.original.rateCents == null ? '' : `${formatCents(row.original.rateCents)} (${RATE_SOURCES[row.original.rateFrom!]})` },
   { accessorKey: 'openedOn', header: 'Opened', cell: ({ row }) => date.format(new Date(row.original.openedOn)) }
 ]
 </script>
