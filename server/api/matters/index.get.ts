@@ -28,6 +28,8 @@ export default defineEventHandler(async (event) => {
     statusClosed: matterStatuses.isClosed,
     practiceArea: matters.practiceArea,
     billingMode: matters.billingMode,
+    rateCents: effectiveRateSql,
+    rateFrom: rateSourceSql,
     openedOn: matters.openedOn,
     tags: sql<{ id: string, name: string, color: string }[]>`coalesce((
       select json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color) order by t.name)

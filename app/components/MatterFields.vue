@@ -16,7 +16,8 @@ export interface MatterForm {
 }
 
 const form = defineModel<MatterForm>({ required: true })
-defineProps<{
+const props = defineProps<{
+  clientId?: string
   statuses: { id: string, name: string }[]
   tags: { id: string, name: string, color: string }[]
 }>()
@@ -26,6 +27,7 @@ const BILLING = [
   { label: 'Flat fee', value: 'flat_fee', description: 'One agreed fee for the work.' },
   { label: 'Mixed', value: 'mixed', description: 'A flat fee, plus hourly work beyond it.' }
 ]
+const { help: rateHelp, placeholder: ratePlaceholder } = useFollowedRate(() => props.clientId)
 </script>
 
 <template>
@@ -62,8 +64,8 @@ const BILLING = [
       <URadioGroup v-model="form.billingMode" :items="BILLING" orientation="horizontal" variant="card" class="w-full" :ui="{ fieldset: 'grid sm:grid-cols-3 gap-2', item: 'w-full' }" />
     </UFormField>
     <div class="grid sm:grid-cols-2 gap-3">
-      <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate" hint="Per hour">
-        <UInput v-model="form.hourlyRate" inputmode="decimal" placeholder="0.00" class="w-full">
+      <UFormField v-if="form.billingMode !== 'flat_fee'" label="Hourly rate" hint="Per hour" :help="rateHelp">
+        <UInput v-model="form.hourlyRate" inputmode="decimal" :placeholder="ratePlaceholder" class="w-full">
           <template #leading>
             <span class="text-muted">$</span>
           </template>

@@ -165,3 +165,7 @@ export const ACTIVITY_KINDS = [
   { value: 'matter', label: 'Matter', icon: 'i-lucide-folder' }
 ] as const
 export type ActivityKind = typeof ACTIVITY_KINDS[number]['value']
+
+/** Where a matter's hourly rate comes from, nearest first. */
+export const RATE_SOURCES = { matter: "this matter's own rate", client: "the client's rate", standard: 'standard rate' } as const
+export type RateSource = keyof typeof RATE_SOURCES

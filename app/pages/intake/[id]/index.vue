@@ -101,6 +101,7 @@ watch(() => fee.templateId, (id) => {
   fee.hourlyRate = t.hourlyRateCents == null ? '' : (t.hourlyRateCents / 100).toFixed(2)
   fee.flatFee = t.flatFeeCents == null ? '' : (t.flatFeeCents / 100).toFixed(2)
 })
+const { help: rateHelp, placeholder: ratePlaceholder } = useFollowedRate(() => intake.value.contactId)
 const saveFee = () => patch('fee', {
   templateId: fee.templateId ?? null,
   billingMode: fee.billingMode,
@@ -388,8 +389,8 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                       <UFormField label="Billing">
                         <USelect v-model="fee.billingMode" :items="[{ label: 'Hourly', value: 'hourly' }, { label: 'Flat fee', value: 'flat_fee' }, { label: 'Mixed', value: 'mixed' }]" class="w-full" />
                       </UFormField>
-                      <UFormField v-if="fee.billingMode !== 'flat_fee'" label="Hourly rate">
-                        <UInput v-model="fee.hourlyRate" inputmode="decimal" placeholder="0.00" class="w-full">
+                      <UFormField v-if="fee.billingMode !== 'flat_fee'" label="Hourly rate" :help="rateHelp">
+                        <UInput v-model="fee.hourlyRate" inputmode="decimal" :placeholder="ratePlaceholder" class="w-full">
                           <template #leading>
                             <span class="text-muted">$</span>
                           </template>

@@ -351,6 +351,13 @@
       "when": 1798644835781,
       "tag": "0049_bill_payment_without_entry",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798846657552,
+      "tag": "0050_billing_rates",
+      "breakpoints": true
     }
   ]
 }

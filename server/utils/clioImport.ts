@@ -4,6 +4,7 @@ import { takeCarried, type CarriedContact, type CarriedMatter } from './reset'
 import { recalcInvoice } from './billing'
 import { syncBillFromClio } from './bills'
 import { reserveMatterNumbers } from './practice'
+import { standardRateCents } from './rates'
 import { contactDisplayName } from '#shared/practice'
 
 /**
@@ -587,6 +588,9 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
   const busiest = [...entriesBy].sort((x, y) => y[1] - x[1])[0]?.[0]
   const usualRate = cents(withRate.find(u => u.id === busiest)?.rate) ?? (withRate.length === 1 ? cents(withRate[0]!.rate) : null) ?? null
 
+  // Once the firm has a standard rate, a matter here with no rate of its own is following it, not missing one.
+  const hasStandard = (await standardRateCents(db)) != null
+
   const matterSteps: MatterStep[] = []
   const knownMatters = new Map<number, MatterStep>()
   for (const m of data.matters) {
@@ -621,7 +625,7 @@ export async function planImport(db: Db | Tx, data: ClioData): Promise<ImportPla
       hourlyRateCents,
       rateFrom,
       flatFeeCents: customIsFlat || flat ? (customIsFlat ? custom : null) : null,
-      fillsRate: hourlyRateCents != null && (!linked || linked.hourlyRateCents == null),
+      fillsRate: hourlyRateCents != null && (!linked || (linked.hourlyRateCents == null && !hasStandard)),
       openedOn: asDay(m.open_date) ?? asDay(m.created_at) ?? today,
       closedOn: status.isClosed ? asDay(m.close_date) : null,
       clioUpdatedAt

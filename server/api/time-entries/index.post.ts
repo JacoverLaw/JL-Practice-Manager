@@ -11,7 +11,7 @@ export default defineEventHandler(async (event) => {
     const [row] = await tx.insert(timeEntries).values({
       ...input,
       userId: user.id,
-      rateCents: input.rateCents === undefined ? defaultRateCents(matter) : input.rateCents
+      rateCents: input.rateCents === undefined ? await defaultRateCents(tx, matter) : input.rateCents
     }).returning()
     await audit(event, { action: 'time_entry.created', entity: 'time_entry', entityId: row!.id, after: row }, tx)
     return row!

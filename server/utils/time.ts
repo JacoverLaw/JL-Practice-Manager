@@ -1,5 +1,6 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import { matters, timers } from '../db/schema'
+import { matterRate } from './rates'
 
 type Db = ReturnType<typeof useDb>
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -11,9 +12,9 @@ export async function requireMatter(db: Db | Tx, id: string) {
   return matter
 }
 
-/** The rate a new time entry gets: none on a flat-fee matter, otherwise the matter's hourly rate. */
-export function defaultRateCents(matter: { billingMode: string, hourlyRateCents: number | null }) {
-  return matter.billingMode === 'flat_fee' ? null : matter.hourlyRateCents
+/** The rate a new time entry gets: none on a flat-fee matter, otherwise the matter's own, its client's or the standard rate. */
+export async function defaultRateCents(db: Db | Tx, matter: { billingMode: string, hourlyRateCents: number | null, clientId: string }) {
+  return (await matterRate(db, matter)).cents
 }
 
 /** Seconds a timer has run in total, counting the stretch in progress if it is running. */

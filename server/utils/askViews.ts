@@ -234,11 +234,11 @@ export const ASK_VIEWS: AskView[] = [
     about: 'Client matters (cases).',
     columns: {
       id: 'the matter', number: 'matter number', title: 'title, often the mark and the work, e.g. "ACME word mark application"', client_name: 'client', status: 'status name',
-      is_closed: 'status counts as closed', practice_area: 'practice area', billing_mode: 'hourly | flat_fee | mixed', hourly_rate_usd: 'hourly rate', flat_fee_usd: 'flat fee',
+      is_closed: 'status counts as closed', practice_area: 'practice area', billing_mode: 'hourly | flat_fee | mixed', hourly_rate_usd: 'hourly rate in force (the matter\'s own, else its client\'s, else the firm\'s standard)', flat_fee_usd: 'flat fee',
       client_reference: 'client\'s own reference', package: 'flat-fee package it was opened from', tags: 'tags, comma separated', opened_on: 'opened', closed_on: 'closed'
     },
     select: `select m.id, m.number, m.title, c.display_name, s.name, s.is_closed, m.practice_area, m.billing_mode::text,
-        ${usd('m.hourly_rate_cents')}, ${usd('m.flat_fee_cents')}, m.client_reference, t.name,
+        ${usd(`case when m.billing_mode <> 'flat_fee' then coalesce(m.hourly_rate_cents, c.hourly_rate_cents, (select (value->>'cents')::int from public.app_settings where key = 'standard_rate')) end`)}, ${usd('m.flat_fee_cents')}, m.client_reference, t.name,
         (select string_agg(tg.name, ', ' order by tg.name) from public.matter_tags mt join public.tags tg on tg.id = mt.tag_id where mt.matter_id = m.id),
         m.opened_on, m.closed_on
       from public.matters m

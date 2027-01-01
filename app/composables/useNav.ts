@@ -29,6 +29,7 @@ const ALL: NavEntry[] = [
   { label: 'Reports', icon: 'i-lucide-bar-chart-3', to: '/reports', area: 'reports' },
   { label: 'Ask your books', icon: 'i-lucide-messages-square', to: '/ask', area: 'reports' },
   { label: 'Packages', icon: 'i-lucide-package', to: '/settings/packages', area: 'practice', section: 'Firm and billing', description: 'Flat-fee packages you can add to a matter in one step.' },
+  { label: 'Billing rates', icon: 'i-lucide-circle-dollar-sign', to: '/settings/rates', area: 'settings', section: 'Firm and billing', description: 'Your standard hourly rate, and the clients and matters billed at a different one.' },
   { label: 'Invoice settings', icon: 'i-lucide-file-cog', to: '/settings/invoices', area: 'settings', section: 'Firm and billing', description: 'Firm details, logo, invoice numbers, layout and wording.' },
   { label: 'Email', icon: 'i-lucide-mail', to: '/settings/email', area: 'settings', section: 'Firm and billing', description: 'The mailbox invoices and reminders go out from, and the message templates.' },
   { label: 'Integrations', icon: 'i-lucide-plug', to: '/settings/integrations', area: 'settings', section: 'Connections', description: 'Bank feed, Confido, BILL, Google, Drive, Notion, Clio and Claude (receipt scanning, Ask your books).' },

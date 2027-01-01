@@ -14,6 +14,8 @@ export default defineEventHandler(async (event) => {
   const db = useDb()
   const { intake, contact, person } = await loadIntake(db, id)
   const s = await loadLetterSettings(db)
+  // With no rate agreed on the intake, the letter quotes the one the client would be billed at.
+  const quoted = await matterRate(db, { billingMode: intake.billingMode ?? 'hourly', hourlyRateCents: intake.hourlyRateCents, clientId: contact.id })
   const { secrets } = await loadGoogle(db)
   const canWrite = googleHasDrive(secrets)
   let found: { id: string, name: string, url: string } | null = null
@@ -29,7 +31,7 @@ export default defineEventHandler(async (event) => {
   }
   return {
     canWrite,
-    values: letterValues(intake, contact, person),
+    values: letterValues({ ...intake, hourlyRateCents: quoted.cents }, contact, person),
     templates: s.templates,
     letter: intake.letterDocId ? { id: intake.letterDocId, name: intake.letterDocName, url: docUrl(intake.letterDocId), madeAt: intake.letterMadeAt } : null,
     folderUrl: intake.driveFolderId ? folderUrl(intake.driveFolderId) : null,

@@ -1,5 +1,5 @@
 /** The books: chart of accounts, hand-made entries, payment splitting and the reports, against a real Postgres database. */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/utils/db'
 import { runMigrations } from '../server/utils/migrate'
@@ -66,6 +66,8 @@ suite('the books', () => {
   const bal = async (code: string, range = {}) => (await accountTotals(db, range)).find(a => a.code === code)!.balanceCents
 
   beforeAll(async () => {
+    // Reversals are dated today, and these entries are all in 2026.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T18:00:00Z') })
     db = createDb(url!)
     await db.execute(sql`drop schema if exists public cascade`)
     await db.execute(sql`drop schema if exists drizzle cascade`)
@@ -86,6 +88,7 @@ suite('the books', () => {
     })
   })
   afterAll(async () => {
+    vi.useRealTimers()
     await db.$client.end()
   })
 
