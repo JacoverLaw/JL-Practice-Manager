@@ -1,29 +1,25 @@
 <script setup lang="ts">
 import type { WidgetData } from '~/utils/dashboard'
 
-defineProps<{ data: WidgetData<'unbilled'> }>()
+const props = defineProps<{ data: WidgetData<'unbilled'> }>()
+const count = computed(() => props.data.matters.length + props.data.more.count)
 </script>
 
 <template>
-  <div class="flex flex-col gap-3 flex-1">
-    <p v-if="!data.matters.length" class="text-sm text-muted">
-      Nothing waiting to be billed.
-    </p>
-    <ul v-else class="divide-y divide-default text-sm">
-      <li v-for="m in data.matters" :key="m.matterId" class="flex items-center justify-between gap-3 py-1.5">
-        <NuxtLink :to="m.draftId ? `/billing/${m.draftId}` : `/matters/${m.matterId}`" class="min-w-0 hover:text-primary">
-          <div class="truncate">{{ m.title }}</div>
-          <div class="text-xs text-muted truncate">{{ m.clientName }}{{ m.minutes ? ` · ${hoursOf(m.minutes)} h` : '' }}{{ m.draftId ? ' · draft started' : '' }}</div>
-        </NuxtLink>
-        <span class="tabular-nums">{{ dollars(m.cents) }}</span>
-      </li>
-      <li v-if="data.more.count" class="flex justify-between py-1.5 text-muted">
-        <span>{{ data.more.count }} more {{ data.more.count === 1 ? 'matter' : 'matters' }}</span><span class="tabular-nums">{{ dollars(data.more.cents) }}</span>
-      </li>
+  <p v-if="!data.matters.length" class="text-sm text-muted">
+    Nothing waiting to be billed.
+  </p>
+  <div v-else class="flex flex-col gap-3">
+    <DashboardFigure :value="dollars(data.totalCents)">
+      on {{ count }} {{ count === 1 ? 'matter' : 'matters' }}{{ data.oldest ? `, oldest ${shortDay(data.oldest)}` : '' }}
+    </DashboardFigure>
+    <ul class="divide-y divide-default">
+      <DashboardRow
+        v-for="m in data.matters" :key="m.matterId" :to="m.draftId ? `/billing/${m.draftId}` : `/matters/${m.matterId}`"
+        :label="m.title" :value="dollars(m.cents)"
+        :detail="[m.draftId ? 'Draft started' : '', m.minutes ? `${hoursOf(m.minutes)} h` : '', m.clientName].filter(Boolean).join(' · ')"
+      />
+      <DashboardRow v-if="data.more.count" :label="`${data.more.count} more ${data.more.count === 1 ? 'matter' : 'matters'}`" :value="dollars(data.more.cents)" quiet />
     </ul>
-    <div class="flex items-center justify-between gap-2 mt-auto">
-      <span class="text-xs text-muted">{{ data.oldest ? `Oldest unbilled work ${shortDay(data.oldest)}` : '' }}</span>
-      <UButton v-if="data.matters.length" size="sm" label="Make invoices" to="/billing" />
-    </div>
   </div>
 </template>

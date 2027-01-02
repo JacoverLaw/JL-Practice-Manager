@@ -1,36 +1,40 @@
 <script setup lang="ts">
 import type { WidgetData } from '~/utils/dashboard'
+import { monthStart } from '#shared/dashboard'
 
 const props = defineProps<{ data: WidgetData<'numbers'> }>()
-const month = computed(() => props.data.net ? new Date(`${props.data.net.month}T12:00:00`).toLocaleDateString('en-US', { month: 'long' }) : '')
+const monthName = (d: string, month: 'long' | 'short' = 'long') => new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month })
+
+/** One entry per number the role may see, so the columns always fill the card. */
+const items = computed(() => {
+  const { cash, unbilled, owed, net } = props.data
+  const out: { label: string, to: string, value: string, note: string, tone?: 'good' | 'bad', bad?: boolean }[] = []
+  if (cash) {
+    out.push({
+      label: 'Cash in operating', to: '/accounting?tab=bank', value: dollars(cash.cents),
+      note: `${cash.monthChangeCents ? `${cash.monthChangeCents > 0 ? '+' : ''}${dollars(cash.monthChangeCents)}` : 'No change'} in the books this month`,
+      tone: cash.monthChangeCents > 0 ? 'good' : cash.monthChangeCents < 0 ? 'bad' : undefined
+    })
+  }
+  else if (cash === null) out.push({ label: 'Cash in operating', to: '/accounting?tab=bank', value: '—', note: 'No operating account yet' })
+  if (unbilled) out.push({ label: 'Unbilled work', to: '/billing', value: dollars(unbilled.cents), note: `${hoursOf(unbilled.minutes)} hours on ${unbilled.matters} ${unbilled.matters === 1 ? 'matter' : 'matters'}` })
+  if (owed) out.push({ label: 'Owed to you', to: '/reports?report=receivables', value: dollars(owed.cents), note: owed.overdueCents ? `${dollars(owed.overdueCents)} overdue` : 'Nothing overdue', tone: owed.overdueCents ? 'bad' : undefined })
+  if (net) out.push({ label: `Net income, ${monthName(net.month, 'short')} so far`, to: '/reports?report=profit-and-loss', value: dollars(net.cents), note: `${monthName(monthStart(net.month, 1))} was ${dollars(net.lastMonthCents)}`, bad: net.cents < 0 })
+  return out
+})
+const COLS = ['', '', '', '@2xl:grid-cols-3', '@3xl:grid-cols-4'] as const
+const RULE = ['', '', '', '@2xl:not-first:border-s @2xl:not-first:ps-6', '@3xl:not-first:border-s @3xl:not-first:ps-6'] as const
+const TONE = { good: 'text-success', bad: 'text-error' } as const
 </script>
 
 <template>
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-y-4">
-    <NuxtLink v-if="data.cash !== undefined" to="/accounting?tab=bank" class="pe-4 group">
-      <div class="text-sm text-muted">Cash in operating</div>
-      <template v-if="data.cash">
-        <div class="text-2xl font-bold tabular-nums group-hover:text-primary">{{ dollars(data.cash.cents) }}</div>
-        <div class="text-sm" :class="data.cash.monthChangeCents >= 0 ? 'text-success' : 'text-error'">
-          {{ data.cash.monthChangeCents >= 0 ? '+' : '' }}{{ dollars(data.cash.monthChangeCents) }} in the books this month
-        </div>
-      </template>
-      <div v-else class="text-sm text-muted mt-1">No operating account yet</div>
-    </NuxtLink>
-    <NuxtLink v-if="data.unbilled" to="/billing" class="pe-4 lg:ps-4 lg:border-s border-default group">
-      <div class="text-sm text-muted">Unbilled work</div>
-      <div class="text-2xl font-bold tabular-nums group-hover:text-primary">{{ dollars(data.unbilled.cents) }}</div>
-      <div class="text-sm text-muted">{{ hoursOf(data.unbilled.minutes) }} hours on {{ data.unbilled.matters }} {{ data.unbilled.matters === 1 ? 'matter' : 'matters' }}</div>
-    </NuxtLink>
-    <NuxtLink v-if="data.owed" to="/reports?report=receivables" class="pe-4 lg:ps-4 lg:border-s border-default group">
-      <div class="text-sm text-muted">Owed to you</div>
-      <div class="text-2xl font-bold tabular-nums group-hover:text-primary">{{ dollars(data.owed.cents) }}</div>
-      <div class="text-sm" :class="data.owed.overdueCents ? 'text-error' : 'text-muted'">{{ data.owed.overdueCents ? `${dollars(data.owed.overdueCents)} overdue` : 'Nothing overdue' }}</div>
-    </NuxtLink>
-    <NuxtLink v-if="data.net" to="/reports?report=profit-and-loss" class="pe-4 lg:ps-4 lg:border-s border-default group">
-      <div class="text-sm text-muted">Net income, {{ month }} so far</div>
-      <div class="text-2xl font-bold tabular-nums group-hover:text-primary">{{ dollars(data.net.cents) }}</div>
-      <div class="text-sm text-muted">Last month was {{ dollars(data.net.lastMonthCents) }}</div>
-    </NuxtLink>
+  <div class="@container">
+    <div class="grid grid-cols-2 gap-x-4 gap-y-5" :class="COLS[items.length]">
+      <NuxtLink v-for="i in items" :key="i.label" :to="i.to" class="group min-w-0 border-default flex flex-col" :class="RULE[items.length]">
+        <span class="text-sm text-muted">{{ i.label }}</span>
+        <span class="pt-1 text-xl @sm:text-2xl font-semibold group-hover:underline decoration-1 underline-offset-4" :class="i.bad ? 'text-error' : 'text-highlighted'">{{ i.value }}</span>
+        <span class="text-xs @sm:text-sm" :class="i.tone ? TONE[i.tone] : 'text-muted'">{{ i.note }}</span>
+      </NuxtLink>
+    </div>
   </div>
 </template>

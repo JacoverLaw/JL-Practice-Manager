@@ -14,6 +14,7 @@ import { recordTrust } from '../server/utils/trust'
 import { saveNotion, clearNotionCache, type NotionApi } from '../server/utils/notion'
 import { bankWidget, billsWidget, dashboardData, hoursWidget, invoicesWidget, keyNumbers, mattersWidget, notionTasksWidget, plWidget, trustWidget, unbilledWidget } from '../server/utils/dashboard'
 import { WIDGETS, addDays, defaultLayout, monthStart, normalizeLayout, weekStart, widgetsFor } from '../shared/dashboard'
+import { dollarsShort, moneyScale } from '../app/utils/dashboard'
 
 describe('dashboard layouts', () => {
   it('gives the accountant only the money widgets', () => {
@@ -42,6 +43,23 @@ describe('dashboard layouts', () => {
     expect(monthStart('2026-12-06')).toBe('2026-12-01')
     expect(monthStart('2026-12-06', 5)).toBe('2026-07-01')
     expect(monthStart('2027-01-15', 1)).toBe('2026-12-01')
+  })
+})
+
+describe('chart scales', () => {
+  it('rises from zero in even, round steps to at least the largest amount', () => {
+    expect(moneyScale(4102500)).toEqual({ top: 5000000, ticks: [0, 1000000, 2000000, 3000000, 4000000, 5000000] })
+    for (const max of [0, 99, 12345, 625000, 999999, 5000000, 123456789]) {
+      const { top, ticks } = moneyScale(max)
+      expect(top).toBeGreaterThanOrEqual(max)
+      expect(ticks[0]).toBe(0)
+      expect(ticks.at(-1)).toBe(top)
+      expect(ticks.length).toBeLessThanOrEqual(6)
+    }
+  })
+
+  it('shortens axis amounts', () => {
+    expect([0, 750000, 4000000, 120000000].map(dollarsShort)).toEqual(['$0', '$7.5K', '$40K', '$1.2M'])
   })
 })
 

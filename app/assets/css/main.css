@@ -6,3 +6,38 @@
 @theme {
   --font-sans: 'Public Sans Variable', system-ui, sans-serif;
 }
+
+/*
+ * Colored words use a darker step of each color than fills and borders do: the
+ * 500 steps are too faint to read as text on white (orange is 2.9:1, yellow
+ * 1.8:1, where small text needs 4.5:1). This covers text-primary, text-error
+ * and the rest everywhere, including inside badges and alerts.
+ */
+@layer theme {
+  :root, .light {
+    --jl-text-primary: color-mix(in oklab, var(--ui-color-primary-700) 85%, var(--ui-color-primary-900));
+    --jl-text-success: var(--ui-color-success-800);
+    --jl-text-info: var(--ui-color-info-700);
+    --jl-text-warning: var(--ui-color-warning-800);
+    --jl-text-error: var(--ui-color-error-700);
+  }
+  .dark {
+    --jl-text-primary: var(--ui-color-primary-400);
+    --jl-text-success: var(--ui-color-success-400);
+    --jl-text-info: var(--ui-color-info-400);
+    --jl-text-warning: var(--ui-color-warning-400);
+    --jl-text-error: var(--ui-color-error-400);
+  }
+}
+@layer base {
+  :focus-visible {
+    outline-color: var(--jl-text-primary);
+  }
+}
+@theme inline {
+  --text-color-primary: var(--jl-text-primary);
+  --text-color-success: var(--jl-text-success);
+  --text-color-info: var(--jl-text-info);
+  --text-color-warning: var(--jl-text-warning);
+  --text-color-error: var(--jl-text-error);
+}

@@ -5,11 +5,10 @@ defineProps<{ data: WidgetData<'matters'> }>()
 </script>
 
 <template>
-  <ul class="divide-y divide-default text-sm">
-    <li v-for="m in data.rows" :key="m.id" class="py-1.5">
-      <NuxtLink :to="`/matters/${m.id}`" class="hover:text-primary block truncate">{{ m.title }}</NuxtLink>
-      <div class="text-xs text-muted truncate">{{ m.number }} · {{ m.clientName }}</div>
-    </li>
-    <li v-if="!data.rows.length" class="text-muted py-1.5">No open matters.</li>
+  <ul v-if="data.rows.length" class="divide-y divide-default">
+    <DashboardRow v-for="m in data.rows" :key="m.id" :to="`/matters/${m.id}`" :label="m.title" :detail="`${m.number} · ${m.clientName}`" />
   </ul>
+  <p v-else class="text-sm text-muted">
+    No open matters.
+  </p>
 </template>

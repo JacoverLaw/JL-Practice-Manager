@@ -18,3 +18,17 @@ export function shortDay(day: string | null | undefined): string {
 
 /** Hours from minutes, one decimal: 90 → "1.5". */
 export const hoursOf = (minutes: number) => (Math.round(minutes / 6) / 10).toFixed(1)
+
+/** Dollars for a chart's axis: 0 → "$0", 750000 → "$7.5K", 120000000 → "$1.2M". */
+export function dollarsShort(cents: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1, minimumFractionDigits: 0 }).format(cents / 100)
+}
+
+/** A chart scale from zero to a round amount at or above `maxCents`, in at most five even steps. */
+export function moneyScale(maxCents: number): { top: number, ticks: number[] } {
+  const max = Math.max(maxCents, 100)
+  const unit = 10 ** Math.floor(Math.log10(max / 5))
+  const step = [1, 2, 2.5, 5, 10].map(n => n * unit).find(s => s * 5 >= max)!
+  const count = Math.ceil(max / step)
+  return { top: step * count, ticks: Array.from({ length: count + 1 }, (_, i) => i * step) }
+}
