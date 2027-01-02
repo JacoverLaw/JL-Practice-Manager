@@ -83,15 +83,11 @@ async function save() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="`Open ${d.contact.displayName} as a client`">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" :to="`/intake/${intake.id}`" aria-label="Back to the prospect" />
-        </template>
-      </AppNavbar>
+      <AppNavbar :title="`Open ${d.contact.displayName} as a client`" :parent="{ label: d.contact.displayName, to: `/intake/${intake.id}` }" />
     </template>
 
     <template #body>
-      <form class="max-w-3xl space-y-5" @submit.prevent="save">
+      <form class="max-w-3xl space-y-6" @submit.prevent="save">
         <p class="text-sm text-muted">
           Nothing changes until you press Open. The reviewed conflict check is filed with the new matter.
         </p>

@@ -9,10 +9,17 @@ import type { ExpenseRow } from '~/components/ExpenseForm.vue'
 /**
  * Time entries and expenses in one list, with totals, filters, add and edit.
  * With `matterId` it shows that matter only and drops the client and matter
- * filters.
+ * filters. On its own page the buttons are in the top bar, which calls the
+ * actions exposed here.
  */
 const props = defineProps<{ matterId?: string }>()
 const emit = defineEmits<{ changed: [] }>()
+// Exposed before the first await, or the page never receives them.
+defineExpose({
+  addTime: () => { editingTime.value = 'new' },
+  addExpense: () => openExpense(null),
+  startTimer: () => startTimer()
+})
 
 interface Shared { matterNumber: string, matterTitle: string, clientId: string, clientName: string, billedInClio?: boolean, invoiceId?: string | null }
 interface TimeRow extends TimeEntryRow, Shared { valueCents: number }
@@ -100,8 +107,10 @@ const query = computed(() => ({
   from: bounds.value.from,
   to: bounds.value.to
 }))
-const { data: time, refresh: refreshTime, status: timeStatus } = await useFetch<{ rows: TimeRow[], totals: { minutes: number, billableMinutes: number, valueCents: number } }>('/api/time-entries', { query })
-const { data: costs, refresh: refreshCosts, status: costStatus } = await useFetch<{ rows: CostRow[], totals: { amountCents: number, billableCents: number } }>('/api/expenses', { query })
+const { data: time, refresh: refreshTime, status: timeStatus, error: timeError } = await useFetch<{ rows: TimeRow[], totals: { minutes: number, billableMinutes: number, valueCents: number } }>('/api/time-entries', { query })
+const { data: costs, refresh: refreshCosts, status: costStatus, error: costError } = await useFetch<{ rows: CostRow[], totals: { amountCents: number, billableCents: number } }>('/api/expenses', { query })
+
+const failed = computed(() => !!(timeError.value || costError.value))
 
 // Bumped when a timer is logged elsewhere on the screen.
 const timeChanged = useState('time-changed', () => 0)
@@ -181,68 +190,33 @@ const columns = computed<DataColumn<Row>[]>(() => [
   ...(props.matterId
     ? []
     : [
-        { accessorKey: 'clientName', header: 'Client' },
-        { accessorKey: 'matterTitle', header: 'Matter' }
+        { accessorKey: 'clientName', header: 'Client', wrap: true },
+        { accessorKey: 'matterTitle', header: 'Matter', wrap: true }
       ] as DataColumn<Row>[]),
-  { accessorKey: 'description', header: 'Description' },
+  { accessorKey: 'description', header: 'Description', wrap: true },
   { id: 'minutes', accessorFn: r => r.minutes ?? undefined, header: 'Hours', meta: right, cell: ({ row }) => row.original.minutes === null ? '' : formatHours(row.original.minutes) },
   { id: 'rate', accessorFn: r => r.rateCents ?? undefined, header: 'Rate', meta: right, hidden: true, cell: ({ row }) => row.original.rateCents ? formatCents(row.original.rateCents) : '' },
   { accessorKey: 'amountCents', header: 'Amount', meta: right },
   { accessorKey: 'state', header: 'Status' }
 ])
-const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an invoice': 'primary', 'Unbilled': 'success' }
+const STATE_COLOR: Record<string, 'neutral' | 'success'> = { 'Unbilled': 'success' }
 </script>
 
 <template>
   <div class="space-y-4">
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Hours
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatHours(time?.totals.minutes ?? 0) }}
-        </div>
-      </div>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Billable hours
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatHours(time?.totals.billableMinutes ?? 0) }}
-        </div>
-      </div>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Billable time
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(time?.totals.valueCents ?? 0) }}
-        </div>
-      </div>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Billable expenses
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(costs?.totals.billableCents ?? 0) }}
-        </div>
-      </div>
-    </div>
+    <FigureRow
+      v-if="!failed"
+      :items="[
+        { label: 'Hours', value: formatHours(time?.totals.minutes ?? 0) },
+        { label: 'Billable hours', value: formatHours(time?.totals.billableMinutes ?? 0) },
+        { label: 'Billable time', value: formatCents(time?.totals.valueCents ?? 0) },
+        { label: 'Billable expenses', value: formatCents(costs?.totals.billableCents ?? 0) }
+      ]"
+    />
 
-
-    <div class="flex flex-wrap items-center gap-2">
-      <UTabs
-        v-model="show"
-        :items="[{ label: `All (${(time?.rows.length ?? 0) + (costs?.rows.length ?? 0)})`, value: 'all' }, { label: `Time (${time?.rows.length ?? 0})`, value: 'time' }, { label: `Expenses (${costs?.rows.length ?? 0})`, value: 'expenses' }]"
-        :content="false"
-        size="sm"
-      />
-      <span class="flex-1" />
-      <UButton v-if="!matterId" color="neutral" variant="outline" icon="i-lucide-mail-search" label="Capture time" to="/time/capture" />
-      <UButton color="neutral" variant="outline" icon="i-lucide-timer" label="Start timer" @click="startTimer" />
+    <div v-if="matterId" class="flex flex-wrap justify-end gap-2">
       <UButton color="neutral" variant="outline" icon="i-lucide-receipt" label="Add expense" @click="openExpense(null)" />
-      <UButton icon="i-lucide-plus" label="Add time" @click="editingTime = 'new'" />
+      <UButton color="neutral" variant="outline" icon="i-lucide-plus" label="Add time" @click="editingTime = 'new'" />
     </div>
 
     <DataTable
@@ -250,10 +224,18 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
       :data="rows"
       :columns="columns"
       :loading="timeStatus === 'pending' || costStatus === 'pending'"
+      :failed="failed"
+      @retry="refreshTime(); refreshCosts()"
       @select="(_e, row) => edit(row.original)"
     >
       <template #toolbar>
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Search descriptions, clients, matters" class="w-64" aria-label="Search" />
+        <UTabs
+          v-model="show"
+          :items="[{ label: `All (${(time?.rows.length ?? 0) + (costs?.rows.length ?? 0)})`, value: 'all' }, { label: `Time (${time?.rows.length ?? 0})`, value: 'time' }, { label: `Expenses (${costs?.rows.length ?? 0})`, value: 'expenses' }]"
+          :content="false"
+          size="xs"
+        />
+        <UInput v-model="q" icon="i-lucide-search" :placeholder="matterId ? 'Search descriptions' : 'Search'" title="Search descriptions, clients and matters" class="w-full sm:w-44" aria-label="Search" />
         <USelectMenu
           v-if="!matterId"
           v-model="clientId"
@@ -262,7 +244,7 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
           placeholder="Any client"
           icon="i-lucide-building-2"
           clear
-          class="w-52"
+          class="flex-1 min-w-36 sm:flex-none sm:w-40"
           aria-label="Client"
         />
         <USelectMenu
@@ -274,16 +256,16 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
           placeholder="Any matter"
           icon="i-lucide-briefcase"
           clear
-          class="w-60"
+          class="flex-1 min-w-36 sm:flex-none sm:w-44"
           aria-label="Matter"
         />
-        <USelect v-model="range" :items="RANGES" icon="i-lucide-calendar" class="w-40" aria-label="Dates" />
+        <USelect v-model="range" :items="RANGES" icon="i-lucide-calendar" class="flex-1 min-w-36 sm:flex-none" aria-label="Dates" />
         <template v-if="range === 'custom'">
           <UInput v-model="customFrom" type="date" aria-label="From date" />
           <span class="text-muted text-sm">to</span>
           <UInput v-model="customTo" type="date" aria-label="To date" />
         </template>
-        <USelect v-model="state" :items="STATES" class="w-40" aria-label="Status" />
+        <USelect v-model="state" :items="STATES" class="flex-1 min-w-36 sm:flex-none" aria-label="Status" />
         <UButton v-if="filtered" color="neutral" variant="ghost" size="xs" icon="i-lucide-x" label="Clear filters" @click="clearFilters" />
       </template>
       <template #type-cell="{ row }">
@@ -298,7 +280,7 @@ const STATE_COLOR: Record<string, 'neutral' | 'primary' | 'success'> = { 'On an 
         </NuxtLink>
       </template>
       <template #description-cell="{ row }">
-        <div class="line-clamp-2 whitespace-normal min-w-48">
+        <div class="line-clamp-2 min-w-40">
           {{ row.original.description || 'No description' }}
         </div>
         <div v-if="row.original.detail" class="text-xs text-muted">

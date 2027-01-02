@@ -57,7 +57,7 @@ const cols = computed(() => props.columns.map((c) => {
     ...rest,
     enableSorting: sortable !== false,
     sortUndefined: 'last',
-    meta: { ...rest.meta, class: wrap ? { ...cls, td: `${cls?.td ?? ''} whitespace-normal min-w-36` } : cls, style: { th: () => sized(id), td: () => sized(id) } }
+    meta: { ...rest.meta, class: wrap ? { ...cls, td: `${cls?.td ?? ''} whitespace-normal min-w-44` } : cls, style: { th: () => sized(id), td: () => sized(id) } }
   } as TableColumn<T>
 }))
 

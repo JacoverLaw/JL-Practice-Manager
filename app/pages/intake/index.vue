@@ -23,7 +23,7 @@ interface Row {
 
 const route = useRoute()
 const showClosed = ref(route.query.closed === 'true')
-const { data, status, refresh } = await useFetch<{ rows: Row[] }>('/api/intakes', { query: computed(() => ({ closed: String(showClosed.value) })) })
+const { data, status, error, refresh } = await useFetch<{ rows: Row[] }>('/api/intakes', { query: computed(() => ({ closed: String(showClosed.value) })) })
 const { data: closedData } = await useFetch<{ rows: Row[] }>('/api/intakes', { query: { closed: 'true' } })
 
 const adding = ref(route.query.new === '1')
@@ -64,8 +64,8 @@ function age(iso: string) {
   return days <= 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`
 }
 const closedColumns: DataColumn<Row>[] = [
-  { accessorKey: 'contactName', header: 'Prospect' },
-  { accessorKey: 'title', header: 'What they needed' },
+  { accessorKey: 'contactName', header: 'Prospect', wrap: true },
+  { accessorKey: 'title', header: 'What they needed', wrap: true },
   { id: 'outcome', accessorFn: r => INTAKE_STAGES[r.stage].label, header: 'Outcome' },
   { id: 'closed', accessorFn: r => r.closedAt ? new Date(r.closedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '', header: 'Closed' }
 ]
@@ -91,11 +91,11 @@ async function onSaved(i: { id: string }) {
           <UButton icon="i-lucide-plus" label="New prospect" @click="newProspect" />
         </template>
       </AppNavbar>
-      <UDashboardToolbar>
+      <UDashboardToolbar class="flex-wrap py-2 gap-x-6">
         <p class="text-sm text-muted">
           People who may hire you, from first contact until they are a client.
         </p>
-        <div class="ml-auto flex items-center gap-3 text-sm">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
           <span v-if="!showClosed" class="text-muted">
             This year: {{ closedThisYear.converted }} became clients · {{ closedThisYear.notHired }} not hired · {{ closedThisYear.declined }} declined
           </span>
@@ -105,8 +105,16 @@ async function onSaved(i: { id: string }) {
     </template>
 
     <template #body>
-      <div v-if="!showClosed" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 items-start">
-        <section v-for="c in columns" :key="c.stage" class="rounded-lg border border-default bg-elevated/40 p-3 space-y-2">
+      <UAlert
+        v-if="error && !showClosed"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        title="Prospects could not be loaded."
+        :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+      />
+      <div v-else-if="!showClosed" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 items-start">
+        <section v-for="c in columns" :key="c.stage" class="rounded-lg border border-default bg-elevated/50 p-3 space-y-2">
           <div class="flex items-baseline justify-between">
             <h2 class="font-semibold text-sm">
               {{ c.label }}
@@ -120,9 +128,9 @@ async function onSaved(i: { id: string }) {
             v-for="p in c.items"
             :key="p.id"
             :to="`/intake/${p.id}`"
-            class="block rounded-md border border-default bg-default p-3 hover:border-primary/60 transition-colors"
+            class="block rounded-md border border-default bg-default p-3 hover:border-accented"
           >
-            <div class="font-medium text-highlighted text-sm">
+            <div class="font-medium text-highlighted text-sm wrap-anywhere">
               {{ p.contactName }}
             </div>
             <div class="text-sm text-muted">
@@ -145,6 +153,8 @@ async function onSaved(i: { id: string }) {
           :data="data?.rows ?? []"
           :columns="closedColumns"
           :loading="status === 'pending'"
+          :failed="!!error"
+          @retry="refresh()"
           @select="(_e, row) => navigateTo(`/intake/${row.original.id}`)"
         >
           <template #outcome-cell="{ row }">
