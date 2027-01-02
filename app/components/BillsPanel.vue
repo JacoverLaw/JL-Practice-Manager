@@ -9,7 +9,7 @@ const toast = useToast()
 
 const view = ref<'open' | 'waiting' | 'paid' | 'all' | 'vendors'>('open')
 const status = computed(() => view.value === 'vendors' ? 'open' : view.value)
-const { data, refresh } = await useFetch('/api/bills', { query: computed(() => ({ status: status.value })) })
+const { data, error, refresh } = await useFetch('/api/bills', { query: computed(() => ({ status: status.value })) })
 const year = ref(Number(today().slice(0, 4)))
 const { data: vendors, refresh: refreshVendors } = await useFetch('/api/bills/vendors', { query: computed(() => ({ year: year.value })) })
 
@@ -66,54 +66,28 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
 
 <template>
   <div class="space-y-4">
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Owed to vendors
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.openCents ?? 0) }}
-        </div>
-        <div class="text-xs text-muted">
-          {{ count(t?.openCount ?? 0, 'unpaid expense', 'unpaid expenses') }}<template v-if="t?.soonCount">, {{ formatCents(t.soonCents) }} due this week</template>
-        </div>
-      </div>
-      <div class="rounded-lg border px-4 py-3" :class="t?.overdueCents ? 'border-error/40' : 'border-default'">
-        <div class="text-xs text-muted">
-          Overdue
-        </div>
-        <div class="text-xl font-semibold tabular-nums" :class="t?.overdueCents ? 'text-error' : ''">
-          {{ formatCents(t?.overdueCents ?? 0) }}
-        </div>
-        <div class="text-xs text-muted">
-          {{ count(t?.overdueCount ?? 0, 'expense', 'expenses') }} past due
-        </div>
-      </div>
-      <button type="button" class="rounded-lg border px-4 py-3 text-left hover:bg-elevated/50" :class="t?.staleCount ? 'border-warning/50' : 'border-default'" @click="view = 'waiting'">
-        <div class="text-xs text-muted">
-          Paid, waiting for the bank
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.waitingCents ?? 0) }}
-        </div>
-        <div class="text-xs" :class="t?.staleCount ? 'text-warning' : 'text-muted'">
-          {{ t?.staleCount ? `${count(t.staleCount, 'expense', 'expenses')} not at the bank after ${WAITING_DAYS} days` : count(t?.waitingCount ?? 0, 'expense', 'expenses') }}
-        </div>
-      </button>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Paid to vendors this year
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.paidYearCents ?? 0) }}
-        </div>
-      </div>
-    </div>
+    <UAlert
+      v-if="error"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="Expenses could not be loaded."
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+    />
+    <FigureRow
+      v-else
+      :items="[
+        { label: 'Owed to vendors', value: formatCents(t?.openCents ?? 0), detail: `${count(t?.openCount ?? 0, 'unpaid expense', 'unpaid expenses')}${t?.soonCount ? `, ${formatCents(t.soonCents)} due this week` : ''}` },
+        { label: 'Overdue', value: formatCents(t?.overdueCents ?? 0), late: !!t?.overdueCents, detail: `${count(t?.overdueCount ?? 0, 'expense', 'expenses')} past due` },
+        { label: 'Paid, waiting for the bank', value: formatCents(t?.waitingCents ?? 0), warn: !!t?.staleCount, open: () => { view = 'waiting' }, detail: t?.staleCount ? `${count(t.staleCount, 'expense', 'expenses')} not at the bank after ${WAITING_DAYS} days` : count(t?.waitingCount ?? 0, 'expense', 'expenses') },
+        { label: 'Paid to vendors this year', value: formatCents(t?.paidYearCents ?? 0) }
+      ]"
+    />
 
     <div class="flex flex-wrap items-center gap-2">
-      <UTabs v-model="view" :items="[{ label: 'Unpaid', value: 'open' }, { label: `Waiting for the bank${t?.waitingCount ? ` (${t.waitingCount})` : ''}`, value: 'waiting' }, { label: 'Paid', value: 'paid' }, { label: 'All', value: 'all' }, { label: 'Vendors', value: 'vendors' }]" :content="false" size="sm" />
+      <UTabs v-model="view" class="max-w-full overflow-x-auto" :items="[{ label: 'Unpaid', value: 'open' }, { label: `Waiting for the bank${t?.waitingCount ? ` (${t.waitingCount})` : ''}`, value: 'waiting' }, { label: 'Paid', value: 'paid' }, { label: 'All', value: 'all' }, { label: 'Vendors', value: 'vendors' }]" :content="false" size="xs" />
       <span class="flex-1" />
-      <UInput v-if="view !== 'vendors'" v-model="q" icon="i-lucide-search" placeholder="Search expenses" size="sm" class="w-56" />
+      <UInput v-if="view !== 'vendors'" v-model="q" icon="i-lucide-search" placeholder="Search expenses" class="w-full sm:w-56" />
       <div v-else class="flex items-center gap-1">
         <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-chevron-left" aria-label="Earlier year" @click="year--" />
         <span class="text-sm tabular-nums w-10 text-center">{{ year }}</span>
@@ -123,7 +97,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
       <UButton icon="i-lucide-plus" label="New expense" @click="openBill(null)" />
     </div>
 
-    <div v-if="canPick && pickedRows.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+    <div v-if="canPick && pickedRows.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-default bg-elevated/50 px-3 py-2 text-sm">
       <span class="font-medium">{{ count(pickedRows.length, 'expense', 'expenses') }} ticked</span>
       <span class="text-muted">· {{ formatCents(pickedCents) }} owed{{ pickedVendors > 1 ? ` to ${pickedVendors} vendors` : ` to ${pickedRows[0]!.vendor}` }}</span>
       <span class="flex-1" />
@@ -132,11 +106,11 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
       <UButton size="sm" icon="i-lucide-banknote" :label="pickedRows.length === 1 ? 'Pay it' : `Pay ${pickedRows.length} at once`" @click="pickedRows.length === 1 ? openBill(pickedRows[0]!.id, true) : payManyOpen = true" />
     </div>
 
-    <UCard v-if="view !== 'vendors'" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="view !== 'vendors' && !error" :ui="{ body: 'p-0 sm:p-0' }">
       <div v-if="rows.length" class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="w-full min-w-[56rem] text-sm">
           <thead>
-            <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
+            <tr class="text-left text-muted bg-elevated/50 border-b border-default">
               <th v-if="canPick" class="py-2 pl-4 w-8">
                 <UCheckbox :model-value="allPicked" :disabled="!pickable.length" aria-label="Tick every unpaid expense" @update:model-value="toggleAll" />
               </th>
@@ -165,7 +139,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
             </tr>
           </thead>
           <tbody class="divide-y divide-default">
-            <tr v-for="r in rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" :class="[r.status === 'void' ? 'text-muted' : '', picked.includes(r.id) ? 'bg-primary/5' : '']" @click="openBill(r.id)">
+            <tr v-for="r in rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" :class="[r.status === 'void' ? 'text-muted' : '', picked.includes(r.id) ? 'bg-elevated/50' : '']" @click="openBill(r.id)">
               <td v-if="canPick" class="py-2.5 pl-4 w-8" @click.stop>
                 <UCheckbox v-if="r.status === 'open'" :model-value="picked.includes(r.id)" :aria-label="`Tick the expense from ${r.vendor}${r.number ? ` No. ${r.number}` : ''}`" @update:model-value="togglePick(r.id)" />
               </td>
@@ -182,7 +156,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
                   {{ r.descriptions || r.accounts }}
                 </div>
                 <div v-if="r.matters" class="text-xs text-muted truncate">
-                  <UIcon name="i-lucide-briefcase" class="align-text-bottom" /> {{ r.matters }}
+                  {{ r.matters }}
                 </div>
               </td>
               <td class="py-2.5 pr-4 whitespace-nowrap">
@@ -214,7 +188,7 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
         </table>
       </div>
       <div v-else class="flex flex-col items-center text-center gap-2 py-16 px-4">
-        <UIcon :name="view === 'open' ? 'i-lucide-circle-check' : 'i-lucide-inbox'" class="size-9" :class="view === 'open' ? 'text-success' : 'text-muted'" />
+        <UIcon :name="view === 'open' ? 'i-lucide-circle-check' : 'i-lucide-inbox'" class="size-6" :class="view === 'open' ? 'text-success' : 'text-dimmed'" />
         <p class="font-medium">
           {{ q ? 'No expenses match that search.' : view === 'open' ? 'Nothing is owed to vendors.' : view === 'waiting' ? 'Nothing is waiting for the bank.' : 'No expenses here yet.' }}
         </p>
@@ -227,11 +201,11 @@ const count = (n: number, one: string, many: string) => n === 1 ? `1 ${one}` : `
       </div>
     </UCard>
 
-    <UCard v-else :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-else-if="view === 'vendors'" :ui="{ body: 'p-0 sm:p-0' }">
       <div v-if="vendors?.rows.length" class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="w-full min-w-[56rem] text-sm">
           <thead>
-            <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
+            <tr class="text-left text-muted bg-elevated/50 border-b border-default">
               <th class="py-2 px-4 font-medium">
                 Vendor
               </th>

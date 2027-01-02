@@ -15,31 +15,34 @@ const billablePct = computed(() => m.value.time.minutes ? Math.round(m.value.tim
 const collectedPct = computed(() => m.value.billed.cents ? Math.min(100, Math.round(m.value.billed.collectedCents / m.value.billed.cents * 100)) : 0)
 /** Trust money that could go toward what is owed right now. */
 const trustCanCover = computed(() => Math.min(m.value.trustCents, m.value.outstanding.cents))
-const card = 'rounded-lg border border-default bg-default px-4 py-3 flex flex-col gap-1 min-h-32'
-const label = 'text-xs font-medium text-muted uppercase tracking-wide'
-const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
+/** Each part is only worth a line of its own when there is more than one. */
+const unbilledParts = computed(() => [m.value.unbilled.minutes, m.value.unbilled.expenseCents, m.value.unbilled.flatFeeCents].filter(Boolean).length)
+const card = 'rounded-lg border border-default bg-default p-4 flex flex-col gap-1'
+const label = 'flex items-center justify-between gap-2 text-sm text-muted min-h-6'
+const figure = 'text-2xl font-semibold text-highlighted'
+const lesser = 'text-lg font-semibold text-highlighted'
 </script>
 
 <template>
   <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-    <div :class="[card, m.unbilled.totalCents ? 'border-primary/40 bg-primary/5' : '']" data-card="unbilled">
-      <div class="flex items-center justify-between gap-2">
-        <span :class="label">Ready to bill</span>
+    <div :class="card" data-card="unbilled">
+      <div :class="label">
+        <span>Ready to bill</span>
         <UButton v-if="m.drafts.latestId" size="xs" color="neutral" variant="outline" label="Open draft" :to="`/billing/${m.drafts.latestId}`" />
-        <UButton v-else-if="m.unbilled.totalCents" size="xs" label="Start invoice" :loading="starting" @click="$emit('invoice')" />
+        <UButton v-else-if="m.unbilled.totalCents" size="xs" color="neutral" variant="outline" label="Start invoice" :loading="starting" @click="$emit('invoice')" />
       </div>
       <div :class="figure">
         {{ formatCents(m.unbilled.totalCents) }}
       </div>
       <div class="text-sm text-muted space-y-0.5">
         <div v-if="m.unbilled.minutes" class="flex justify-between gap-2">
-          <span>Time, {{ formatHours(m.unbilled.minutes) }}h</span><span class="tabular-nums">{{ formatCents(m.unbilled.timeCents) }}</span>
+          <span>Time, {{ formatHours(m.unbilled.minutes) }}h</span><span v-if="unbilledParts > 1" class="tabular-nums">{{ formatCents(m.unbilled.timeCents) }}</span>
         </div>
         <div v-if="m.unbilled.expenseCents" class="flex justify-between gap-2">
-          <span>Expenses</span><span class="tabular-nums">{{ formatCents(m.unbilled.expenseCents) }}</span>
+          <span>Expenses</span><span v-if="unbilledParts > 1" class="tabular-nums">{{ formatCents(m.unbilled.expenseCents) }}</span>
         </div>
         <div v-if="m.unbilled.flatFeeCents" class="flex justify-between gap-2">
-          <span>Flat fee</span><span class="tabular-nums">{{ formatCents(m.unbilled.flatFeeCents) }}</span>
+          <span>Flat fee</span><span v-if="unbilledParts > 1" class="tabular-nums">{{ formatCents(m.unbilled.flatFeeCents) }}</span>
         </div>
         <div v-if="m.unbilled.oldest">
           Oldest from {{ date(m.unbilled.oldest) }}
@@ -53,8 +56,8 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
       </div>
     </div>
 
-    <button type="button" :class="[card, 'text-left hover:bg-elevated/50', m.outstanding.overdueCents ? 'border-error/40' : '']" data-card="outstanding" @click="$emit('open', 'invoices')">
-      <span :class="label">Outstanding balance</span>
+    <button type="button" :class="[card, 'text-left hover:bg-elevated/50']" data-card="outstanding" @click="$emit('open', 'invoices')">
+      <span :class="label">Outstanding balance<UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" aria-hidden="true" /></span>
       <div :class="figure">
         {{ formatCents(m.outstanding.cents) }}
       </div>
@@ -62,7 +65,7 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
         <div v-if="m.outstanding.count">
           {{ m.outstanding.count === 1 ? '1 unpaid invoice' : `${m.outstanding.count} unpaid invoices` }}
         </div>
-        <div v-if="m.outstanding.overdueCents" class="text-error font-medium">
+        <div v-if="m.outstanding.overdueCents" class="text-error ">
           {{ formatCents(m.outstanding.overdueCents) }} overdue, oldest due {{ date(m.outstanding.oldestDue) }}
         </div>
         <div v-else-if="m.outstanding.oldestDue">
@@ -75,7 +78,7 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
     </button>
 
     <button type="button" :class="[card, 'text-left hover:bg-elevated/50']" data-card="trust" @click="$emit('open', 'trust')">
-      <span :class="label">Trust funds held</span>
+      <span :class="label">Trust funds held<UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" aria-hidden="true" /></span>
       <div :class="figure">
         {{ formatCents(m.trustCents) }}
       </div>
@@ -87,14 +90,20 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
     </button>
 
     <button type="button" :class="[card, 'text-left hover:bg-elevated/50']" data-card="time" @click="$emit('open', 'time')">
-      <span :class="label">Time recorded</span>
+      <span :class="label">Time recorded<UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" aria-hidden="true" /></span>
       <div class="flex items-baseline gap-2">
-        <span :class="figure">{{ formatCents(m.time.billableCents) }}</span>
+        <span :class="lesser">{{ formatCents(m.time.billableCents) }}</span>
         <span class="text-muted tabular-nums">{{ formatHours(m.time.minutes) }}h</span>
       </div>
-      <UProgress v-if="m.time.minutes" :model-value="billablePct" size="xs" class="my-1" />
+      <UProgress v-if="m.time.nonBillableMinutes" :model-value="billablePct" size="xs" color="neutral" class="my-1" />
       <div class="text-sm text-muted space-y-0.5">
-        <div class="flex justify-between gap-2">
+        <div v-if="!m.time.minutes">
+          No time recorded.
+        </div>
+        <div v-else-if="!m.time.nonBillableMinutes">
+          All of it billable
+        </div>
+        <div v-else class="flex justify-between gap-2">
           <span>Billable, {{ formatHours(m.time.billableMinutes) }}h</span><span class="tabular-nums">{{ formatCents(m.time.billableCents) }}</span>
         </div>
         <div v-if="m.time.nonBillableMinutes" class="flex justify-between gap-2">
@@ -107,8 +116,8 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
     </button>
 
     <button type="button" :class="[card, 'text-left hover:bg-elevated/50']" data-card="expenses" @click="$emit('open', 'time')">
-      <span :class="label">Expenses</span>
-      <div :class="figure">
+      <span :class="label">Expenses<UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" aria-hidden="true" /></span>
+      <div :class="lesser">
         {{ formatCents(m.expenses.totalCents) }}
       </div>
       <div class="text-sm text-muted space-y-0.5">
@@ -125,9 +134,9 @@ const figure = 'text-2xl font-semibold tabular-nums text-highlighted'
     </button>
 
     <button type="button" :class="[card, 'text-left hover:bg-elevated/50']" data-card="billed" @click="$emit('open', 'invoices')">
-      <span :class="label">Billed and collected</span>
+      <span :class="label">Billed and collected<UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" aria-hidden="true" /></span>
       <div class="flex items-baseline gap-2">
-        <span :class="figure">{{ formatCents(m.billed.collectedCents) }}</span>
+        <span :class="lesser">{{ formatCents(m.billed.collectedCents) }}</span>
         <span class="text-muted tabular-nums">of {{ formatCents(m.billed.cents) }} billed</span>
       </div>
       <UProgress v-if="m.billed.cents" :model-value="collectedPct" size="xs" color="success" class="my-1" />

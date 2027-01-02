@@ -23,16 +23,19 @@ interface PlReport {
   prior?: { from?: string, to: string, incomeCents: number, expenseCents: number, netCents: number, usesHistory: boolean }
 }
 const plQuery = computed(() => ({ from: range.value.from, to: range.value.to, ...(compare.value ? { compare: 'prior_year' } : {}) }))
-const { data: pl } = await useFetch('/api/accounting/reports/profit-and-loss', { query: plQuery, transform: r => r as unknown as PlReport })
-const { data: bs } = await useFetch('/api/accounting/reports/balance-sheet', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: pl, error: plError, refresh: plRefresh } = await useFetch('/api/accounting/reports/profit-and-loss', { query: plQuery, transform: r => r as unknown as PlReport })
+const { data: bs, error: bsError, refresh: bsRefresh } = await useFetch('/api/accounting/reports/balance-sheet', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 // Receivables and payables are not in the cash-basis books; they come from invoices and bills.
-const { data: ar } = await useFetch('/api/accounting/reports/receivables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
-const { data: ap } = await useFetch('/api/accounting/reports/payables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
-const { data: tb } = await useFetch('/api/accounting/reports/trial-balance', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: ar, error: arError, refresh: arRefresh } = await useFetch('/api/accounting/reports/receivables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: ap, error: apError, refresh: apRefresh } = await useFetch('/api/accounting/reports/payables', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: tb, error: tbError, refresh: tbRefresh } = await useFetch('/api/accounting/reports/trial-balance', { query: computed(() => ({ to: asOf.value })), transform: r => r as Exclude<typeof r, string> })
 
 // Payees are counted by calendar year: the year the chosen period ends in.
 const payeeYear = computed(() => Number(range.value.to.slice(0, 4)))
-const { data: payees, refresh: refreshPayees } = await useFetch('/api/accounting/reports/payees', { query: computed(() => ({ year: payeeYear.value })), transform: r => r as Exclude<typeof r, string> })
+const { data: payees, error: payeesError, refresh: refreshPayees } = await useFetch('/api/accounting/reports/payees', { query: computed(() => ({ year: payeeYear.value })), transform: r => r as Exclude<typeof r, string> })
+/** The report on screen could not be read; shown in its place, never as an empty report. */
+const failed = computed(() => ({ 'profit-and-loss': plError, 'balance-sheet': bsError, 'receivables': arError, 'payables': apError, 'trial-balance': tbError, 'payees': payeesError })[report.value].value)
+const retry = () => ({ 'profit-and-loss': plRefresh, 'balance-sheet': bsRefresh, 'receivables': arRefresh, 'payables': apRefresh, 'trial-balance': tbRefresh, 'payees': refreshPayees })[report.value]()
 async function mark1099(id: string, vendor1099: boolean) {
   await $fetch(`/api/accounting/payees/${id}`, { method: 'PUT', body: { vendor1099 } })
   await refreshPayees()
@@ -83,18 +86,39 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
       <UButton color="neutral" variant="outline" icon="i-lucide-download" label="Export" :to="exportUrl" external />
     </div>
 
-    <UCard v-if="report === 'profit-and-loss' && pl" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
+    <UAlert
+      v-if="failed"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="This report could not be loaded."
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => { retry() } }]"
+    />
+
+    <UCard v-else-if="report === 'profit-and-loss' && pl" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
-        <h2 class="font-semibold">
-          Profit and loss
-        </h2>
-        <p class="text-sm text-muted">
-          {{ date(pl.from) }} to {{ date(pl.to) }} · cash basis
-        </p>
+        <div class="flex items-center gap-3">
+          <div class="flex-1">
+            <h2 class="font-semibold">
+              Profit and loss
+            </h2>
+            <p class="text-sm text-muted">
+              {{ date(pl.from) }} to {{ date(pl.to) }} · cash basis
+            </p>
+          </div>
+          <div class="text-right">
+            <p class="text-sm text-muted">
+              Net income
+            </p>
+            <p class="text-2xl font-semibold" :class="pl.netCents < 0 ? 'text-error' : 'text-highlighted'">
+              {{ money(pl.netCents) }}
+            </p>
+          </div>
+        </div>
       </template>
-      <table class="w-full text-sm" data-testid="report-pl">
+      <div class="overflow-x-auto"><table class="w-full text-sm" :class="pl.prior ? 'min-w-[40rem]' : ''" data-testid="report-pl">
         <thead v-if="pl.prior">
-          <tr class="text-xs text-muted">
+          <tr class="text-muted">
             <th />
             <th class="px-4 py-2 text-right font-medium">
               {{ periodLabel(pl.from, pl.to) }}
@@ -117,7 +141,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
             <tr v-for="a in section.rows" :key="a.id" class="border-t border-default">
               <td class="px-4 py-2">
                 <span v-if="a.fromClio" title="A line from Clio Accounting that matches no account here">{{ a.name }} <span class="text-xs text-muted">from Clio</span></span>
-                <NuxtLink v-else :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
+                <NuxtLink v-else :to="registerLink(a.id)" class="hover:underline"><span class="tabular-nums text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
               </td>
               <td class="px-4 py-2 text-right tabular-nums">
                 {{ money(a.balanceCents) }}
@@ -148,7 +172,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
               </template>
             </tr>
           </template>
-          <tr class="border-t-2 border-default font-semibold text-base">
+          <tr class="border-t border-accented font-semibold">
             <td class="px-4 py-3">
               Net income
             </td>
@@ -165,11 +189,11 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
             </template>
           </tr>
         </tbody>
-      </table>
-      <p v-if="pl.prior?.usesHistory" class="px-4 py-3 text-xs text-muted border-t border-default">
+      </table></div>
+      <p v-if="pl.prior?.usesHistory" class="px-4 py-3 text-sm text-muted border-t border-default">
         The earlier figures include the profit and loss brought in from Clio Accounting, counted by whole month. They are for comparison and are not in these books.
       </p>
-      <p v-else-if="pl.prior" class="px-4 py-3 text-xs text-muted border-t border-default">
+      <p v-else-if="pl.prior" class="px-4 py-3 text-sm text-muted border-t border-default">
         No figures from Clio Accounting cover the earlier period. You can bring in 2026 under Settings > Switch off Clio.
       </p>
     </UCard>
@@ -185,7 +209,10 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
               As of {{ date(bs.asOf) }} · cash basis
             </p>
           </div>
-          <UBadge :color="bs.balances ? 'success' : 'error'" variant="subtle" :label="bs.balances ? 'In balance' : 'Out of balance'" />
+          <span class="flex items-center gap-1.5 text-sm" :class="bs.balances ? 'text-muted' : 'font-medium text-error'">
+            <UIcon :name="bs.balances ? 'i-lucide-circle-check' : 'i-lucide-triangle-alert'" class="size-4" :class="bs.balances ? 'text-success' : ''" />
+            {{ bs.balances ? 'In balance' : 'Out of balance' }}
+          </span>
         </div>
       </template>
       <table class="w-full text-sm" data-testid="report-bs">
@@ -198,7 +225,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
             </tr>
             <tr v-for="a in section.rows" :key="a.id" class="border-t border-default">
               <td class="px-4 py-2">
-                <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
+                <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="tabular-nums text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
               </td>
               <td class="px-4 py-2 text-right tabular-nums">
                 {{ money(a.balanceCents) }}
@@ -220,7 +247,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
           </tr>
           <tr v-for="a in bs.equity" :key="a.id" class="border-t border-default">
             <td class="px-4 py-2">
-              <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
+              <NuxtLink :to="registerLink(a.id)" class="hover:underline"><span class="tabular-nums text-muted mr-2">{{ a.code }}</span>{{ a.name }}</NuxtLink>
             </td>
             <td class="px-4 py-2 text-right tabular-nums">
               {{ money(a.balanceCents) }}
@@ -250,7 +277,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
               {{ money(bs.equityCents) }}
             </td>
           </tr>
-          <tr class="border-t-2 border-default font-semibold">
+          <tr class="border-t border-accented font-semibold">
             <td class="px-4 py-3">
               Total liabilities and equity
             </td>
@@ -285,7 +312,10 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
               As of {{ date(tb.asOf) }}
             </p>
           </div>
-          <UBadge :color="tb.balances ? 'success' : 'error'" variant="subtle" :label="tb.balances ? 'In balance' : 'Out of balance'" />
+          <span class="flex items-center gap-1.5 text-sm" :class="tb.balances ? 'text-muted' : 'font-medium text-error'">
+            <UIcon :name="tb.balances ? 'i-lucide-circle-check' : 'i-lucide-triangle-alert'" class="size-4" :class="tb.balances ? 'text-success' : ''" />
+            {{ tb.balances ? 'In balance' : 'Out of balance' }}
+          </span>
         </div>
       </template>
       <table class="w-full text-sm">
@@ -305,7 +335,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
         <tbody class="divide-y divide-default">
           <tr v-for="r in tb.rows" :key="r.id">
             <td class="px-4 py-2">
-              <NuxtLink :to="registerLink(r.id)" class="hover:underline"><span class="font-mono text-muted mr-2">{{ r.code }}</span>{{ r.name }}</NuxtLink>
+              <NuxtLink :to="registerLink(r.id)" class="hover:underline"><span class="tabular-nums text-muted mr-2">{{ r.code }}</span>{{ r.name }}</NuxtLink>
             </td>
             <td class="px-4 py-2 text-right tabular-nums">
               {{ r.debitCents ? formatCents(r.debitCents) : '' }}
@@ -329,7 +359,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
       </table>
     </UCard>
 
-    <UCard v-if="report === 'payees' && payees" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="report === 'payees' && payees && !failed" class="max-w-3xl" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <h2 class="font-semibold">
           Payments by payee
@@ -338,7 +368,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
           Calendar year {{ payees.year }} · from bank and card lines that name who was paid
         </p>
       </template>
-      <table v-if="payees.rows.length" class="w-full text-sm">
+      <div v-if="payees.rows.length" class="overflow-x-auto"><table class="w-full min-w-[36rem] text-sm">
         <thead class="bg-elevated/50 text-muted">
           <tr>
             <th class="px-4 py-2 text-left font-medium">
@@ -371,7 +401,7 @@ const registerLink = (id: string) => ({ path: `/accounting/accounts/${id}`, quer
             </td>
           </tr>
         </tbody>
-      </table>
+      </table></div>
       <p v-else class="px-4 py-6 text-sm text-muted">
         No payments name a payee in {{ payees.year }} yet. Choose "Paid to" when entering a bank line, and it will be counted here.
       </p>

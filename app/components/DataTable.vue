@@ -16,10 +16,14 @@ const props = defineProps<{
   data: T[]
   columns: DataColumn<T>[]
   loading?: boolean
+  /** The list could not be read. Says so, rather than looking like an empty list. */
+  failed?: boolean
   onSelect?: (e: Event, row: TableRow<T>) => void
   /** Sort applied until the user picks their own. */
   defaultSort?: { id: string, desc: boolean }
 }>()
+
+defineEmits<{ retry: [] }>()
 
 defineSlots<Record<string, (props: { row: TableRow<T> }) => any>>()
 const slots = useSlots() as Record<string, ((props?: unknown) => unknown) | undefined>
@@ -47,12 +51,13 @@ const sized = (id: string) => {
 }
 const cols = computed(() => props.columns.map((c) => {
   const id = idOf(c)
-  const { label: _l, sortable, fixed: _f, hidden: _h, ...rest } = c
+  const { label: _l, sortable, fixed: _f, hidden: _h, wrap, ...rest } = c
+  const cls = (rest.meta as { class?: { th?: string, td?: string } } | undefined)?.class
   return {
     ...rest,
     enableSorting: sortable !== false,
     sortUndefined: 'last',
-    meta: { ...rest.meta, style: { th: () => sized(id), td: () => sized(id) } }
+    meta: { ...rest.meta, class: wrap ? { ...cls, td: `${cls?.td ?? ''} whitespace-normal min-w-44` } : cls, style: { th: () => sized(id), td: () => sized(id) } }
   } as TableColumn<T>
 }))
 
@@ -103,7 +108,16 @@ function resetWidth(id: string) {
         <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-columns-3" label="Columns" :class="changed ? 'text-primary' : ''" />
       </UDropdownMenu>
     </div>
+    <UAlert
+      v-if="failed"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="This list could not be loaded."
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', loading, onClick: () => $emit('retry') }]"
+    />
     <UTable
+      v-else
       v-model:sorting="sorting"
       v-model:column-visibility="visibility"
       :data="data"

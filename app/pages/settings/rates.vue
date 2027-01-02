@@ -106,21 +106,24 @@ async function follow() {
     </template>
     <template #body>
       <div v-if="data" class="max-w-4xl space-y-6">
-        <p class="text-muted">
+        <p class="text-sm text-muted">
           A matter uses its own hourly rate if it has one, then its client's, then your standard rate. A change applies to time you enter from then on. Time already entered and invoices keep their rate.
         </p>
 
         <UCard>
           <form class="flex flex-wrap items-end gap-3" @submit.prevent="saveStandard">
-            <UFormField label="Standard hourly rate" help="Used for every client and matter without a rate of its own.">
+            <UFormField label="Standard hourly rate">
               <UInput v-model="amount" inputmode="decimal" placeholder="0.00" class="w-44">
                 <template #leading>
                   <span class="text-muted">$</span>
                 </template>
               </UInput>
             </UFormField>
-            <UButton type="submit" label="Save" :loading="savingStandard" class="mb-6" />
+            <UButton type="submit" label="Save" :loading="savingStandard" />
           </form>
+          <p class="mt-2 text-sm text-muted">
+            Used for every client and matter without a rate of its own.
+          </p>
         </UCard>
 
         <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -140,7 +143,7 @@ async function follow() {
             None yet. Every client follows your standard rate.
           </p>
           <form class="flex flex-wrap items-center gap-2 border-t border-default px-4 py-3" @submit.prevent="addClient">
-            <PickOrAdd v-model="newClient" kind="client" :items="contacts" label-key="displayName" placeholder="Choose a client" icon="i-lucide-search" virtualize class="w-72" @created="c => added.push({ id: c.id, displayName: c.label })" />
+            <PickOrAdd v-model="newClient" kind="client" :items="contacts" label-key="displayName" placeholder="Choose a client" icon="i-lucide-search" virtualize class="w-full sm:w-72" @created="c => added.push({ id: c.id, displayName: c.label })" />
             <UInput v-model="newRate" inputmode="decimal" placeholder="0.00" class="w-32" aria-label="Rate for this client">
               <template #leading>
                 <span class="text-muted">$</span>
@@ -161,17 +164,17 @@ async function follow() {
                   Tick the ones that should follow the client or standard rate. Leave your exceptions unticked.
                 </p>
               </div>
-              <UButton :label="chosen.length ? `Remove own rate (${chosen.length})` : 'Remove own rate'" :disabled="!chosen.length" @click="confirming = true" />
+              <UButton color="neutral" variant="outline" :label="chosen.length ? `Remove own rate (${chosen.length})` : 'Remove own rate'" :disabled="!chosen.length" @click="confirming = true" />
             </div>
           </template>
           <div class="flex flex-wrap items-center gap-4 border-b border-default px-4 py-2">
             <UCheckbox :model-value="all ? true : chosen.length ? 'indeterminate' : false" label="All shown" :disabled="!rows.length" @update:model-value="v => tick(rows.map(m => m.id), v === true)" />
-            <UInput v-model="q" icon="i-lucide-search" size="sm" placeholder="Filter by client or matter" class="w-60" />
+            <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by client or matter" class="w-full sm:w-60" />
             <USwitch v-if="closedCount" v-model="showClosed" size="sm" :label="`Include closed (${closedCount})`" />
             <span class="ml-auto text-sm text-muted">{{ rows.length }} shown</span>
           </div>
-          <table v-if="rows.length" class="w-full text-sm">
-            <thead class="text-left text-muted">
+          <div v-if="rows.length" class="overflow-x-auto"><table class="w-full min-w-[32rem] text-sm">
+            <thead class="bg-elevated/50 text-left text-muted">
               <tr>
                 <th class="w-10" />
                 <th class="py-2 pr-3 font-medium">
@@ -212,7 +215,7 @@ async function follow() {
                 </td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
           <p v-else class="px-4 py-4 text-sm text-muted">
             {{ data.matters.length ? 'Nothing matches.' : 'None. Every matter follows its client or your standard rate.' }}
           </p>

@@ -129,7 +129,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
     <template #body>
       <form class="space-y-5" @submit.prevent="save">
         <section class="space-y-3">
-          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">
+          <h3 class="text-sm font-semibold text-highlighted">
             When a bank line
           </h3>
           <UFormField label="Description">
@@ -164,7 +164,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
         </section>
 
         <section class="space-y-3">
-          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">
+          <h3 class="text-sm font-semibold text-highlighted">
             Then suggest
           </h3>
           <div class="grid gap-3 sm:grid-cols-2">

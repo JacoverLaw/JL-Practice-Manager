@@ -65,11 +65,11 @@ async function save() {
           <UInput v-model="date" type="date" :max="today()" class="w-48" />
         </UFormField>
         <div v-for="section in SECTIONS" :key="section.type" class="space-y-2">
-          <p class="text-xs font-medium uppercase tracking-wide text-muted">
+          <p class="text-sm font-semibold text-highlighted">
             {{ section.title }}
           </p>
           <div v-for="a in rows.filter(r => r.type === section.type)" :key="a.id" class="grid grid-cols-[1fr_9rem] gap-3 items-center text-sm">
-            <span><span class="font-mono text-muted mr-2">{{ a.code }}</span>{{ a.name }}<span v-if="a.type === 'liability'" class="text-muted"> (amount owed)</span></span>
+            <span><span class="tabular-nums text-muted mr-2">{{ a.code }}</span>{{ a.name }}<span v-if="a.type === 'liability'" class="text-muted"> (amount owed)</span></span>
             <UInput v-model="amounts[a.id]" inputmode="decimal" placeholder="0.00" :ui="{ base: 'text-right' }" :aria-label="`Opening balance, ${a.name}`" />
           </div>
         </div>

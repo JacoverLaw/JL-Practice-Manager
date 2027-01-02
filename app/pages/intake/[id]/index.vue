@@ -169,9 +169,11 @@ const status = computed(() => {
   if (!open.value) return { label: INTAKE_STAGES[intake.value.stage].label, color: 'neutral' as const }
   return CLIENT_STATUSES.prospect
 })
-const stepClass = (state: string) => state === 'done'
-  ? 'bg-success/10 text-success'
-  : state === 'now' ? 'bg-primary/10 text-primary' : 'text-muted'
+const STEP = {
+  done: { icon: 'i-lucide-circle-check', tone: 'text-success', word: 'Done' },
+  now: { icon: 'i-lucide-circle-dot', tone: 'text-primary', word: 'Next' }
+}
+const stepOf = (state: string, n: number) => STEP[state as keyof typeof STEP] ?? { icon: 'i-lucide-circle', tone: 'text-dimmed', word: `Step ${n + 1}` }
 const peopleItems = computed(() => d.value.people.map(p => ({ label: p.displayName, value: p.id })))
 const roles = INTAKE_PARTY_ROLES as readonly string[] as string[]
 const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''
@@ -180,12 +182,16 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="d.contact.displayName">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/intake" aria-label="Back to intake" />
-        </template>
+      <AppNavbar :title="d.contact.displayName" :parent="{ label: 'Intake', to: '/intake' }">
         <template #trailing>
           <UBadge :color="status.color" variant="subtle" :label="status.label" />
+        </template>
+        <template #detail>
+          <NuxtLink :to="`/contacts/${d.contact.id}`" class="text-default font-medium hover:underline">{{ d.contact.type === 'company' ? 'Company' : 'Contact' }} page</NuxtLink>
+          <span v-if="d.person">Contact: <NuxtLink :to="`/contacts/${d.person.id}`" class="hover:underline">{{ d.person.displayName }}</NuxtLink></span>
+          <span v-if="(d.person ?? d.contact).email" class="wrap-anywhere">{{ (d.person ?? d.contact).email }}</span>
+          <span v-if="(d.person ?? d.contact).phone">{{ (d.person ?? d.contact).phone }}</span>
+          <span v-if="intake.source">{{ intake.source }}<template v-if="intake.referredBy">, {{ intake.referredBy }}</template></span>
         </template>
         <template #right>
           <template v-if="open">
@@ -205,15 +211,7 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
     </template>
 
     <template #body>
-      <div class="space-y-5 max-w-7xl">
-        <div class="text-sm text-muted flex flex-wrap gap-x-3 gap-y-1">
-          <NuxtLink :to="`/contacts/${d.contact.id}`" class="hover:underline">{{ d.contact.displayName }}</NuxtLink>
-          <span v-if="d.person">Contact: <NuxtLink :to="`/contacts/${d.person.id}`" class="hover:underline">{{ d.person.displayName }}</NuxtLink></span>
-          <span v-if="(d.person ?? d.contact).email">{{ (d.person ?? d.contact).email }}</span>
-          <span v-if="(d.person ?? d.contact).phone">{{ (d.person ?? d.contact).phone }}</span>
-          <span v-if="intake.source">{{ intake.source }}<template v-if="intake.referredBy">, {{ intake.referredBy }}</template></span>
-        </div>
-
+      <div class="space-y-6 max-w-7xl">
         <UAlert
           v-if="!open && intake.stage !== 'converted'"
           color="neutral"
@@ -223,19 +221,22 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
           description="They stay in your contacts and in conflict checks as a prospective client who did not hire you."
         />
 
-        <ol class="grid grid-cols-2 sm:grid-cols-5 rounded-lg border border-default overflow-hidden">
-          <li v-for="(s, n) in d.steps" :key="s.name" class="px-3 py-2 border-r border-default last:border-r-0" :class="stepClass(s.state)">
-            <div class="text-xs font-semibold">
-              {{ s.state === 'done' ? 'Done' : s.state === 'now' ? 'Next' : `Step ${n + 1}` }}
-            </div>
-            <div class="text-sm font-medium">
-              {{ s.name }}
+        <ol class="flex flex-wrap gap-x-8 gap-y-3 rounded-lg border border-default px-4 py-3">
+          <li v-for="(s, n) in d.steps" :key="s.name" class="flex items-start gap-2 text-sm" :aria-current="s.state === 'now' ? 'step' : undefined">
+            <UIcon :name="stepOf(s.state, n).icon" class="mt-0.5 size-4 shrink-0" :class="stepOf(s.state, n).tone" aria-hidden="true" />
+            <div>
+              <p :class="s.state === 'now' ? 'font-medium text-highlighted' : s.state === 'done' ? 'text-default' : 'text-muted'">
+                {{ s.name }}
+              </p>
+              <p class="text-xs text-muted">
+                {{ stepOf(s.state, n).word }}
+              </p>
             </div>
           </li>
         </ol>
 
-        <div class="grid gap-5 lg:grid-cols-2 items-start">
-          <div class="space-y-5">
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
+          <div class="min-w-0 space-y-6">
             <UCard>
               <template #header>
                 <h2 class="font-semibold">
@@ -280,9 +281,9 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                       Such as the owner of a conflicting mark or the other side. They are searched in the conflict check.
                     </p>
                     <div class="space-y-2">
-                      <div v-for="(p, n) in details.otherParties" :key="n" class="flex gap-2">
-                        <UInput v-model="p.name" placeholder="Name" class="flex-1" />
-                        <USelect v-model="p.role" :items="roles" class="w-56" />
+                      <div v-for="(p, n) in details.otherParties" :key="n" class="flex flex-wrap gap-2">
+                        <UInput v-model="p.name" placeholder="Name" class="w-full sm:w-auto sm:flex-1" />
+                        <USelect v-model="p.role" :items="roles" class="flex-1 sm:flex-none sm:w-56" />
                         <UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Remove" @click="details.otherParties.splice(n, 1)" />
                       </div>
                       <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-plus" label="Add a name" @click="details.otherParties.push({ name: '', role: 'Opposing party' })" />
@@ -290,7 +291,7 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                   </div>
                 </fieldset>
                 <div v-if="open" class="flex justify-end">
-                  <UButton type="submit" label="Save details" :loading="saving === 'details'" />
+                  <UButton type="submit" color="neutral" variant="outline" label="Save details" :loading="saving === 'details'" />
                 </div>
               </form>
             </UCard>
@@ -314,14 +315,14 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                   </UFormField>
                 </fieldset>
                 <div v-if="open" class="flex justify-end gap-2">
-                  <UButton color="neutral" variant="outline" icon="i-lucide-sparkles" label="Pull in meeting notes" @click="notesOpen = true" />
-                  <UButton type="submit" label="Save consult" :loading="saving === 'consult'" />
+                  <UButton color="neutral" variant="ghost" icon="i-lucide-sparkles" label="Pull in meeting notes" @click="notesOpen = true" />
+                  <UButton type="submit" color="neutral" variant="outline" label="Save consult" :loading="saving === 'consult'" />
                 </div>
               </form>
             </UCard>
           </div>
 
-          <div class="space-y-5">
+          <div class="min-w-0 space-y-6">
             <UCard>
               <template #header>
                 <div class="flex items-baseline justify-between gap-2">
@@ -364,7 +365,7 @@ const when = (iso: string | Date | null) => iso ? new Date(iso).toLocaleString('
                   <div v-if="open && d.checkCurrent && !intake.conflictClearedAt" class="space-y-3 border-t border-default pt-3">
                     <UTextarea v-model="clearNotes" :rows="2" autoresize placeholder="Notes on what you reviewed (optional)" class="w-full" />
                     <UCheckbox v-model="reviewed" label="I reviewed these results and there is no conflict" />
-                    <UButton label="Clear conflict check" icon="i-lucide-shield-check" :disabled="!reviewed" @click="clearCheck" />
+                    <UButton color="neutral" variant="outline" label="Clear conflict check" icon="i-lucide-shield-check" :disabled="!reviewed" @click="clearCheck" />
                   </div>
                   <p v-if="d.check.notes" class="text-sm text-muted">
                     Notes: {{ d.check.notes }}

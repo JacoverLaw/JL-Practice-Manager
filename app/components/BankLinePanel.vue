@@ -260,22 +260,22 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
 
 <template>
   <aside v-if="line" class="rounded-lg border border-default bg-default" aria-label="Selected transaction">
-    <header class="px-5 py-4 border-b border-default space-y-1">
+    <header class="px-4 py-3 border-b border-default space-y-1">
       <div class="flex items-baseline gap-3">
         <h2 class="flex-1 min-w-0 truncate text-lg font-semibold text-highlighted">
           {{ bankDisplayName(line.description) }}
         </h2>
-        <span class="text-xl font-semibold tabular-nums" :class="line.amountCents > 0 ? 'text-success' : 'text-highlighted'">{{ line.amountCents > 0 ? '+' : '−' }}{{ formatCents(total) }}</span>
+        <span class="text-2xl font-semibold text-highlighted">{{ line.amountCents > 0 ? '+' : '−' }}{{ formatCents(total) }}</span>
         <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" aria-label="Close" @click="emit('close')" />
       </div>
-      <div class="text-xs text-muted">
+      <div class="text-sm text-muted">
         {{ date(line.postedOn) }} · {{ line.amountCents > 0 ? 'Money in' : 'Money out' }}{{ line.checkNumber ? ` · Check ${line.checkNumber}` : '' }}
       </div>
-      <div class="text-xs text-muted font-mono break-words">
+      <div class="text-xs text-muted break-words">
         {{ line.description }}
       </div>
     </header>
-    <div class="p-5">
+    <div class="p-4">
       <div class="space-y-4">
         <UTabs v-if="!trust" v-model="mode" :items="[{ label: 'Enter in the books', value: 'split' }, { label: `Already in the books (${line.candidates.length})`, value: 'match' }, ...(showInvoices ? [{ label: 'Pays an invoice', value: 'invoice' }] : []), ...(showBills ? [{ label: 'Pays an expense', value: 'bill' }] : [])]" :content="false" size="xs" />
 
@@ -290,8 +290,8 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             <span class="flex-1" />
             <span :class="left === 0 ? 'text-success' : 'text-error'">{{ left === 0 ? 'Adds up' : `${formatCents(Math.abs(left))} ${left > 0 ? 'left to assign' : 'too much'}` }}</span>
           </div>
-          <div v-if="canDoSimilar" class="rounded-md border border-success/30 bg-success/5 px-3 py-2.5 space-y-1.5 text-sm">
-            <div class="font-medium text-success">
+          <div v-if="canDoSimilar" class="rounded-md border border-default bg-elevated/50 px-3 py-2.5 space-y-1.5 text-sm">
+            <div class="font-medium text-highlighted">
               {{ similar!.length === 1 ? '1 more line looks the same' : `${similar!.length} more lines look the same` }}
             </div>
             <ul class="text-xs text-muted space-y-0.5">
@@ -340,7 +340,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <ul v-if="listed.length" class="divide-y divide-default rounded-md border border-default text-sm max-h-72 overflow-y-auto">
             <li v-for="i in listed" :key="i.id" class="flex items-center gap-3 px-3 py-2">
               <UCheckbox :model-value="i.id in invoiceAmounts" :aria-label="`Invoice ${i.number}`" @update:model-value="toggleInvoice(i)" />
-              <span class="font-mono text-muted">{{ i.number }}</span>
+              <span class="tabular-nums text-muted">{{ i.number }}</span>
               <span class="flex-1 min-w-0 truncate">{{ i.client }} <span class="text-muted">· {{ i.matter }}</span></span>
               <span class="tabular-nums text-muted whitespace-nowrap">owes {{ formatCents(i.balanceCents) }}</span>
               <UInput v-if="i.id in invoiceAmounts" v-model="invoiceAmounts[i.id]" size="sm" inputmode="decimal" class="w-28" :ui="{ base: 'text-right' }" :aria-label="`Amount for invoice ${i.number}`" />
@@ -370,8 +370,8 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
           <p class="text-sm text-muted">
             Tick the expense or expenses this paid. The payment is recorded on each, entered in the books, and tied to this line in one step. Expenses already marked paid are listed first. An expense in another currency is paid in full by the dollars given to it, and changed to that amount.
           </p>
-          <p v-if="!line.bills.length && line.billSet?.length" class="flex items-start gap-2 rounded-md border border-info/40 bg-info/5 px-3 py-2 text-sm">
-            <UIcon name="i-lucide-layers" class="size-4 mt-0.5 text-info shrink-0" />
+          <p v-if="!line.bills.length && line.billSet?.length" class="flex items-start gap-2 rounded-md border border-default bg-elevated/50 px-3 py-2 text-sm">
+            <UIcon name="i-lucide-layers" class="size-4 mt-0.5 text-muted shrink-0" />
             <span>{{ line.billSet.length }} expenses {{ new Set(line.billSet.map(b => b.vendorId)).size === 1 ? `from ${line.billSet[0]!.vendor}` : '' }} add up to this {{ line.billSet.some(b => b.markedPaidOn) ? 'and were marked paid together' : 'payment' }}, so they are ticked. Untick any it did not pay.</span>
           </p>
           <UInput v-model="billSearch" icon="i-lucide-search" placeholder="Search by vendor or their invoice number" class="w-full" />
@@ -390,7 +390,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
             No unpaid expenses match. Add it under Accounting, Accounts payable, or use "Enter in the books".
           </p>
           <template v-if="line.costs?.length">
-            <div class="text-xs font-medium text-muted uppercase tracking-wide pt-1">
+            <div class="text-sm font-medium text-highlighted pt-1">
               Other expenses on a matter for {{ formatCents(total) }}
             </div>
             <ul class="divide-y divide-default rounded-md border border-default text-sm">
@@ -459,7 +459,7 @@ const SOURCE: Record<string, string> = { trust: 'Trust', payment: 'Payment', man
         <form class="space-y-4" @submit.prevent="recordInvoicePayment(true)">
           <ul class="divide-y divide-default rounded-md border border-default text-sm">
             <li v-for="i in shortInvoices" :key="i.id" class="flex items-baseline gap-3 px-3 py-2">
-              <span class="font-mono text-muted">{{ i.number }}</span>
+              <span class="tabular-nums text-muted">{{ i.number }}</span>
               <span class="flex-1 min-w-0 truncate">{{ i.client }}</span>
               <span class="tabular-nums text-muted whitespace-nowrap">{{ formatCents(i.payingCents) }} paid of {{ formatCents(i.balanceCents) }}</span>
               <span class="tabular-nums font-medium whitespace-nowrap">{{ formatCents(i.shortCents) }} short</span>

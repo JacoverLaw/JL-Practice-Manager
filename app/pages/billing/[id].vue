@@ -248,12 +248,13 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="inv.number ? `Invoice ${inv.number}` : 'Draft invoice'">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/billing" aria-label="Back to invoices and billing" />
-        </template>
+      <AppNavbar :title="inv.number ? `Invoice ${inv.number}` : 'Draft invoice'" :parent="{ label: 'Invoices and Billing', to: '/billing' }">
         <template #trailing>
           <UBadge :color="state.color" variant="subtle" :label="state.label" />
+        </template>
+        <template #detail>
+          <span class="text-default font-medium">{{ data!.clientName }}</span>
+          <span>{{ data!.matterTitle }}</span>
         </template>
         <template #right>
           <template v-if="isDraft">
@@ -278,8 +279,8 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
     </template>
 
     <template #body>
-      <div class="grid gap-6 lg:grid-cols-3">
-        <div class="lg:col-span-2 space-y-6">
+      <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div class="min-w-0 space-y-6">
           <UAlert
             v-if="unpaid.length && inv.status !== 'void'" color="warning" variant="subtle" icon="i-lucide-triangle-alert"
             :title="unpaid.length === 1 ? 'A cost on this invoice is from a vendor not paid yet' : `${unpaid.length} costs on this invoice are from vendors not paid yet`"
@@ -318,14 +319,16 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
               <template v-for="g in groups" :key="g.key">
                 <thead>
                   <tr class="bg-elevated/50 text-muted text-left">
-                    <th class="px-4 py-2 font-medium w-28">
+                    <th class="hidden sm:table-cell px-4 py-2 font-medium w-28">
                       {{ g.title }}
                     </th>
-                    <th class="px-4 py-2 font-medium" />
-                    <th class="px-4 py-2 font-medium text-right w-20">
+                    <th class="py-2 pl-4 sm:pl-0 font-medium">
+                      <span class="sm:hidden">{{ g.title }}</span>
+                    </th>
+                    <th class="hidden sm:table-cell px-4 py-2 font-medium text-right w-20">
                       {{ g.key === 'time' ? 'Hours' : '' }}
                     </th>
-                    <th class="px-4 py-2 font-medium text-right w-24">
+                    <th class="hidden sm:table-cell px-4 py-2 font-medium text-right w-24">
                       {{ g.key === 'time' ? 'Rate' : '' }}
                     </th>
                     <th class="px-4 py-2 font-medium text-right w-28">
@@ -336,16 +339,17 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                 </thead>
                 <tbody class="divide-y divide-default">
                   <tr v-for="l in g.lines" :key="l.id" class="align-top">
-                    <td class="px-4 py-2 whitespace-nowrap text-muted">
+                    <td class="hidden sm:table-cell px-4 py-2 whitespace-nowrap text-muted">
                       {{ date(l.date) }}
                     </td>
-                    <td class="px-4 py-2 whitespace-pre-line">
-                      {{ l.description || 'No description' }}
+                    <td class="py-2 pl-4 sm:pl-0">
+                      <span class="whitespace-pre-line">{{ l.description || 'No description' }}</span>
+                      <span class="block text-muted sm:hidden">{{ date(l.date) }}<template v-if="l.minutes"> · {{ formatHours(l.minutes) }} h</template><template v-if="l.kind === 'time' && l.rateCents != null"> at {{ formatCents(l.rateCents) }}</template></span>
                     </td>
-                    <td class="px-4 py-2 text-right tabular-nums">
+                    <td class="hidden sm:table-cell px-4 py-2 text-right tabular-nums">
                       {{ l.minutes ? formatHours(l.minutes) : '' }}
                     </td>
-                    <td class="px-4 py-2 text-right tabular-nums">
+                    <td class="hidden sm:table-cell px-4 py-2 text-right tabular-nums">
                       {{ l.kind === 'time' && l.rateCents != null ? formatCents(l.rateCents) : '' }}
                     </td>
                     <td class="px-4 py-2 text-right tabular-nums">
@@ -445,7 +449,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                 <p class="text-muted">
                   Let the client pay {{ formatCents(balance) }} by card or bank transfer. A link is also made by itself when you email this invoice.
                 </p>
-                <UButton icon="i-lucide-link" label="Make a payment link" :loading="busy" @click="makeLink" />
+                <UButton color="neutral" variant="outline" icon="i-lucide-link" label="Make a payment link" :loading="busy" @click="makeLink" />
               </template>
               <p v-else-if="link?.status === 'paid'" class="text-muted">
                 Paid through the payment link, which is now closed. Each online payment is listed under Payments and waits for its Confido deposit on the Bank tab.
@@ -493,7 +497,7 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
             <ul v-if="data!.emails.length" class="divide-y divide-default text-sm">
               <li v-for="e in data!.emails" :key="e.id">
                 <button type="button" class="w-full text-left flex items-center gap-3 px-4 py-2.5 hover:bg-elevated/50" @click="reading = e">
-                  <span class="w-40 shrink-0 text-muted">{{ stamp.format(new Date(e.at)) }}</span>
+                  <span class="w-24 sm:w-40 shrink-0 text-muted">{{ stamp.format(new Date(e.at)) }}</span>
                   <span class="flex-1 min-w-0">
                     <span class="block truncate">{{ KIND_LABEL[e.kind] ?? e.kind }}<span v-if="e.templateName" class="text-muted"> · {{ e.templateName }}</span></span>
                     <span class="block text-xs text-muted truncate">{{ e.status === 'failed' ? e.error : `To ${e.toAddresses}` }}</span>
@@ -510,6 +514,16 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
 
         <div class="space-y-6">
           <UCard>
+            <div class="mb-4 border-b border-default pb-4">
+              <p class="text-sm text-muted">
+                {{ inv.status === 'issued' ? 'Balance due' : isDraft ? 'Draft total' : 'Total' }}
+              </p>
+              <DashboardFigure :value="formatCents(inv.status === 'issued' ? balance : inv.totalCents)">
+                <template v-if="inv.status === 'issued' && balance !== inv.totalCents">
+                  of {{ formatCents(inv.totalCents) }}
+                </template>
+              </DashboardFigure>
+            </div>
             <dl class="space-y-3 text-sm">
               <div>
                 <dt class="text-muted">
@@ -532,8 +546,8 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
                   <ULink :to="`/matters/${inv.matterId}`" class="text-primary">
                     {{ data!.matterTitle }}
                   </ULink>
-                  <div class="font-mono text-xs text-muted">
-                    #{{ data!.matterNumber }}
+                  <div class="text-muted tabular-nums">
+                    {{ data!.matterNumber }}
                   </div>
                 </dd>
               </div>
@@ -563,8 +577,13 @@ const methodLabel = (m: string) => PAYMENT_METHODS.find(x => x.value === m)?.lab
           </UCard>
 
           <UCard v-if="isDraft">
+            <template #header>
+              <h2 class="font-semibold">
+                Dates and discount
+              </h2>
+            </template>
             <form class="space-y-3" @submit.prevent="saveDetails">
-              <div class="grid grid-cols-2 gap-3">
+              <div class="grid sm:grid-cols-2 lg:grid-cols-1 gap-3">
                 <UFormField label="Invoice date" hint="Today if blank">
                   <UInput v-model="details.issuedOn" type="date" class="w-full" />
                 </UFormField>

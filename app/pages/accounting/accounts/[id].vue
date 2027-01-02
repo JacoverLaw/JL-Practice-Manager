@@ -42,30 +42,30 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="`${account.code} ${account.name}`">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/accounting" aria-label="Back to accounting" />
-        </template>
+      <AppNavbar :title="`${account.code} ${account.name}`" :parent="{ label: 'Accounts', to: '/accounting' }">
         <template #trailing>
           <UBadge color="neutral" variant="subtle" :label="typeLabel" />
+        </template>
+        <template #detail>
+          {{ isDebitNormal(account.type) ? 'Debits increase this account' : 'Credits increase this account' }}
         </template>
         <template #right>
           <UButton color="neutral" variant="outline" icon="i-lucide-download" label="Export" :to="exportUrl" external />
         </template>
       </AppNavbar>
-      <UDashboardToolbar>
+      <UDashboardToolbar class="flex-wrap py-2">
         <USelect v-model="period" :items="periods" class="w-36" />
         <template v-if="period === 'custom'">
           <UInput v-model="customFrom" type="date" aria-label="From" />
           <UInput v-model="customTo" type="date" aria-label="To" />
         </template>
-        <span class="ml-auto text-sm text-muted">{{ isDebitNormal(account.type) ? 'Debits increase this account' : 'Credits increase this account' }}</span>
+        <span class="ml-auto flex items-baseline gap-2 text-sm text-muted">Closing balance <span class="text-2xl font-semibold text-highlighted">{{ money(data!.closingCents) }}</span></span>
       </UDashboardToolbar>
     </template>
 
     <template #body>
       <UCard :ui="{ body: 'p-0 sm:p-0' }">
-        <table class="w-full text-sm">
+        <div class="overflow-x-auto"><table class="w-full min-w-[44rem] text-sm">
           <thead class="bg-elevated/50 text-muted">
             <tr>
               <th class="px-4 py-2 text-left font-medium">
@@ -105,8 +105,8 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
                 {{ date(l.date) }}
               </td>
               <td class="px-4 py-2 align-top">
-                {{ l.memo }}
-                <UBadge color="neutral" variant="outline" size="sm" :label="SOURCE[l.source] ?? l.source" class="ml-1" />
+                <span class="text-highlighted">{{ l.memo }}</span>
+                <span class="block text-muted">{{ SOURCE[l.source] ?? l.source }}</span>
               </td>
               <td class="px-4 py-2 text-muted align-top">
                 {{ l.against }}
@@ -135,7 +135,7 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
               </td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </UCard>
     </template>
   </UDashboardPanel>

@@ -82,7 +82,8 @@ const t = computed(() => plan.value.totals)
 
 /** Typed in by hand, the withdrawals follow the figures until changed. */
 const touchedWithdrawals = ref(false)
-watch(() => [t.value.netPayCents, t.value.employeeTaxesCents, t.value.employerTaxesCents], () => {
+// One getter each: a single getter returning a new array counts as a change every time, and setting the withdrawals would then run this forever.
+watch([() => t.value.netPayCents, () => t.value.employeeTaxesCents, () => t.value.employerTaxesCents], () => {
   if (touchedWithdrawals.value || props.draft?.provider === 'gusto') return
   form.withdrawals = defaultWithdrawals(t.value).map(w => ({ label: w.label, amount: dollars(w.amountCents) }))
 })

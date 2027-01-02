@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { addDays, type CaptureItemView, type DraftEntry } from '#shared/timeCapture'
+import { addDays, CaptureRunInput, type CaptureItemView, type DraftEntry } from '#shared/timeCapture'
 import { formatHours } from '#shared/time'
 import type { LoggedEntry } from '~/components/CaptureDraft.vue'
 
@@ -33,7 +33,10 @@ watch([from, to], ([f, t]) => {
 const { load: loadMatters } = useMatterOptions()
 onMounted(() => loadMatters().catch(() => {}))
 
-const { data, refresh, status } = await useFetch<CaptureData>('/api/time-capture', { query: computed(() => ({ from: from.value, to: to.value })) })
+const { data, refresh, status, error } = await useFetch<CaptureData>('/api/time-capture', { query: computed(() => ({ from: from.value, to: to.value })) })
+
+// Why these dates can't be read, such as too many days at once.
+const rangeProblem = computed(() => CaptureRunInput.safeParse({ from: from.value, to: to.value }).error?.issues[0]?.message)
 
 const reading = ref(false)
 async function read() {
@@ -119,7 +122,7 @@ const QUICK = computed(() => {
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar title="Capture time" />
+      <AppNavbar title="Capture time" :parent="{ label: 'Time and expenses', to: '/time' }" />
     </template>
     <template #body>
       <div class="max-w-4xl space-y-5">
@@ -161,7 +164,16 @@ const QUICK = computed(() => {
           </template>
         </p>
 
-        <div v-if="status === 'pending' && !data" class="py-10 text-center text-muted">
+        <UAlert
+          v-if="error"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          title="These days could not be loaded."
+          :description="rangeProblem && `${rangeProblem}.`"
+          :actions="rangeProblem ? [] : [{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+        />
+        <div v-else-if="status === 'pending' && !data" class="py-10 text-center text-muted">
           Loading…
         </div>
         <div v-else-if="!byDay.length && data?.connected" class="rounded-lg border border-dashed border-default py-12 text-center text-muted">

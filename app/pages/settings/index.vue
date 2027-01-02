@@ -12,21 +12,19 @@ const groups = useSettingsNav()
     <template #body>
       <div class="max-w-4xl space-y-8">
         <section v-for="g in groups" :key="g.section">
-          <h2 class="text-sm font-semibold text-muted mb-3">
+          <h2 class="text-base font-semibold text-highlighted mb-3">
             {{ g.section }}
           </h2>
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <NuxtLink
               v-for="item in g.items"
               :key="item.to"
               :to="item.to"
-              class="flex items-start gap-3 rounded-lg border border-default p-4 hover:bg-elevated/50 transition-colors"
+              class="flex items-start gap-3 rounded-lg border border-default p-4 hover:bg-elevated/50"
             >
-              <div class="size-9 shrink-0 rounded-md bg-primary/10 text-primary flex items-center justify-center">
-                <UIcon :name="item.icon" class="size-5" />
-              </div>
+              <UIcon :name="item.icon" class="mt-0.5 size-5 shrink-0 text-muted" />
               <div class="min-w-0">
-                <p class="font-medium">
+                <p class="font-medium text-highlighted">
                   {{ item.label }}
                 </p>
                 <p class="text-sm text-muted">

@@ -87,10 +87,10 @@ const people = (i: CaptureItemView) => i.people.map(p => p.name || p.email).join
 </script>
 
 <template>
-  <div class="rounded-lg border bg-default" :class="matterId ? 'border-default' : 'border-warning/60'">
+  <div class="rounded-lg border border-default bg-default">
     <div class="p-4 space-y-3">
       <div class="flex flex-wrap items-start gap-3">
-        <div class="flex-1 min-w-64 space-y-1">
+        <div class="flex-1 min-w-60 space-y-1">
           <PickOrAdd
             v-model="matterId"
             kind="matter"
@@ -153,8 +153,8 @@ const people = (i: CaptureItemView) => i.people.map(p => p.name || p.email).join
         </li>
       </ul>
     </div>
-    <div class="flex items-center gap-2 border-t border-default px-4 py-2.5 bg-elevated/30 rounded-b-lg">
-      <UButton :label="into ? 'Add to that entry' : 'Add time'" icon="i-lucide-check" :loading="busy" @click="accept" />
+    <div class="flex items-center gap-2 border-t border-default px-4 py-2.5">
+      <UButton :label="into ? 'Add to that entry' : 'Add time'" color="neutral" variant="outline" icon="i-lucide-check" :loading="busy" @click="accept" />
       <UDropdownMenu :items="dismissItems">
         <UButton color="neutral" variant="ghost" label="Not billable" trailing-icon="i-lucide-chevron-down" />
       </UDropdownMenu>

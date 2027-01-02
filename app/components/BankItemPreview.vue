@@ -47,13 +47,13 @@ const wide = computed(() => !!(data.value?.pdfUrl || file.value))
       <div v-if="loading" class="flex items-center justify-center gap-2 py-16 text-sm text-muted">
         <UIcon name="i-lucide-loader-circle" class="animate-spin" /> Loading
       </div>
-      <UAlert v-else-if="error" color="error" variant="subtle" :title="error" class="m-5" />
+      <UAlert v-else-if="error" color="error" variant="subtle" :title="error" class="m-4" />
       <div v-else-if="data" class="grid" :class="wide ? 'lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]' : ''">
-        <div class="p-5 space-y-5 min-w-0">
+        <div class="p-4 space-y-5 min-w-0">
           <div class="flex items-center gap-2">
             <UBadge color="neutral" variant="subtle" :label="KIND[data.kind]" />
             <span class="flex-1" />
-            <span class="text-lg font-semibold tabular-nums">{{ formatCents(data.amountCents) }}</span>
+            <span class="text-2xl font-semibold text-highlighted">{{ formatCents(data.amountCents) }}</span>
           </div>
           <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
             <template v-for="f in data.facts" :key="f.label">
@@ -66,11 +66,11 @@ const wide = computed(() => !!(data.value?.pdfUrl || file.value))
             </template>
           </dl>
           <div v-for="t in data.tables" :key="t.title" class="space-y-1.5">
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">
+            <h3 class="text-sm font-semibold text-highlighted">
               {{ t.title }}
             </h3>
             <div class="rounded-md border border-default overflow-x-auto">
-              <table class="w-full text-xs">
+              <table class="w-full text-sm">
                 <thead class="bg-elevated/50 text-muted">
                   <tr>
                     <th v-for="(c, i) in t.columns" :key="c" class="px-2.5 py-1.5 font-medium" :class="i === t.columns.length - 1 || c === 'Credit' || c === 'Debit' || c === 'Hours' ? 'text-right' : 'text-left'">
@@ -94,7 +94,7 @@ const wide = computed(() => !!(data.value?.pdfUrl || file.value))
             </div>
           </div>
           <div v-if="data.files.length" class="space-y-1.5">
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">
+            <h3 class="text-sm font-semibold text-highlighted">
               Files
             </h3>
             <div class="flex flex-wrap gap-2">
@@ -107,7 +107,7 @@ const wide = computed(() => !!(data.value?.pdfUrl || file.value))
           <div class="flex items-center gap-2 pt-1">
             <UButton v-if="data.openUrl" :to="data.openUrl" target="_blank" color="neutral" variant="outline" size="sm" icon="i-lucide-external-link" label="Open in a new tab" />
             <span class="flex-1" />
-            <UButton size="sm" label="Close" @click="open = false" />
+            <UButton size="sm" color="neutral" variant="ghost" label="Close" @click="open = false" />
           </div>
         </div>
         <div v-if="wide" class="min-h-[60vh] border-t lg:border-t-0 lg:border-l border-default bg-elevated/40">

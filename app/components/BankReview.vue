@@ -20,7 +20,7 @@ const accountId = ref<string | undefined>(setup.value?.accounts[0]?.id)
 const account = computed(() => setup.value?.accounts.find(a => a.id === accountId.value) ?? null)
 const isTrust = computed(() => account.value?.kind === 'trust')
 const view = ref<'new' | 'done' | 'ignored'>('new')
-const { data: lines, refresh: refreshLines, status } = await useFetch<BankLine[]>('/api/bank/transactions', {
+const { data: lines, refresh: refreshLines, status, error: linesError } = await useFetch<BankLine[]>('/api/bank/transactions', {
   query: computed(() => ({ bankAccountId: accountId.value, status: view.value })),
   immediate: !!accountId.value,
   default: () => []
@@ -53,12 +53,12 @@ function kindOf(l: BankLine): Kind {
   if (!isTrust.value && l.suggestedAccountId) return 'rule'
   return 'none'
 }
-const KIND: Record<Exclude<Kind, 'none'>, { label: string, color: 'primary' | 'success' | 'info' | 'neutral', action: string }> = {
-  match: { label: 'Already in the books', color: 'primary', action: 'Match' },
-  invoice: { label: 'Pays an invoice', color: 'success', action: 'Record payment' },
-  bill: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
-  cost: { label: 'Pays an expense', color: 'info', action: 'Record payment' },
-  rule: { label: 'Remembered choice', color: 'neutral', action: 'Enter' }
+const KIND: Record<Exclude<Kind, 'none'>, { label: string, action: string }> = {
+  match: { label: 'Already in the books', action: 'Match' },
+  invoice: { label: 'Pays an invoice', action: 'Record payment' },
+  bill: { label: 'Pays an expense', action: 'Record payment' },
+  cost: { label: 'Pays an expense', action: 'Record payment' },
+  rule: { label: 'Remembered choice', action: 'Enter' }
 }
 function hintText(l: BankLine) {
   const k = kindOf(l)
@@ -354,62 +354,70 @@ const VIEWS = computed(() => [
 ])
 const DIRECTIONS = [{ label: 'All', value: 'all' }, { label: 'Money in', value: 'in' }, { label: 'Money out', value: 'out' }]
 // With the panel open the list keeps to date, name, amount and a tag; the detail is in the panel.
+/** The bank's own wording is shown only when it says more than the tidied name. */
+const sameName = (l: BankLine) => l.description.trim().toLowerCase() === bankDisplayName(l.description).toLowerCase()
 const cols = computed(() => selected.value
-  ? 'grid-cols-[4.5rem_minmax(0,1fr)_7rem_minmax(0,10rem)]'
+  ? 'grid-cols-[5.5rem_minmax(0,1fr)_7rem_minmax(0,10rem)]'
   : view.value === 'new'
-    ? 'grid-cols-[1.25rem_4.5rem_minmax(11rem,1.3fr)_7rem_minmax(12rem,1.2fr)_11rem] min-w-[47rem]'
+    ? 'grid-cols-[1.25rem_5.5rem_minmax(11rem,1.3fr)_7rem_minmax(12rem,1.2fr)_11rem] min-w-[48rem]'
     : 'grid-cols-[5.5rem_minmax(14rem,1.2fr)_7.5rem_minmax(18rem,1.4fr)_6rem] min-w-[56rem]')
 </script>
 
 <template>
   <div class="space-y-4">
-    <div class="grid sm:grid-cols-3 gap-3">
+    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
       <button
         v-for="a in setup?.accounts ?? []"
         :key="a.id"
         type="button"
-        class="rounded-lg border px-4 py-3 text-left transition-colors bg-default"
-        :class="a.id === accountId ? 'border-primary ring-1 ring-primary' : 'border-default hover:bg-elevated/50'"
+        class="flex flex-col justify-start rounded-lg border px-4 py-3 text-left bg-default"
+        :class="a.id === accountId ? 'border-inverted ring-1 ring-inverted' : 'border-default hover:bg-elevated/50'"
         :aria-pressed="a.id === accountId"
         @click="accountId = a.id"
       >
         <div class="flex items-center gap-2">
           <UIcon :name="a.kind === 'credit_card' ? 'i-lucide-credit-card' : a.kind === 'trust' ? 'i-lucide-shield' : 'i-lucide-landmark'" class="text-muted" />
           <span class="font-medium flex-1 truncate">{{ a.name }}</span>
-          <UBadge v-if="a.toReview" color="warning" variant="subtle" size="sm" :label="`${a.toReview} to review`" />
-          <UBadge v-else-if="a.latest" color="success" variant="subtle" size="sm" label="All reviewed" />
+          <span v-if="a.toReview" class="text-sm font-medium text-default">{{ a.toReview }} to review</span>
+          <span v-else-if="a.latest" class="flex items-center gap-1 text-sm text-muted"><UIcon name="i-lucide-check" class="text-success" /> All reviewed</span>
         </div>
-        <div class="mt-1 text-xl font-semibold tabular-nums text-highlighted">
+        <div class="mt-1 font-semibold text-highlighted" :class="a.id === accountId ? 'text-2xl' : 'text-lg leading-8'">
           {{ formatCents(a.booksCents) }}
         </div>
-        <div class="text-xs text-muted">
+        <div class="text-sm text-muted">
           {{ a.kind === 'credit_card' ? 'Owed by the books' : a.kind === 'trust' ? 'Held for clients, by the books' : 'Balance by the books' }}<span v-if="a.latest"> · bank activity through {{ date(a.latest) }}</span>
         </div>
-        <div v-if="feedFor(a.id)" class="mt-1 flex items-center gap-1.5 text-xs" :class="feedFor(a.id)!.status === 'ok' ? 'text-muted' : 'text-error'">
-          <UIcon name="i-lucide-radio-tower" class="size-3.5 shrink-0" />
+        <div v-if="feedFor(a.id)" class="mt-1 flex items-start gap-1.5 text-sm" :class="feedFor(a.id)!.status === 'ok' ? 'text-muted' : 'text-error'">
+          <UIcon name="i-lucide-radio-tower" class="mt-0.5 size-4 shrink-0" />
           <span v-if="feedFor(a.id)!.status === 'login_required'">Bank feed needs you to sign in again</span>
           <span v-else-if="feedFor(a.id)!.status === 'wrong_mode'">Bank feed needs connecting again (Settings, Integrations)</span>
-          <span v-else class="truncate">
+          <span v-else>
             <template v-if="feedFor(a.id)!.currentCents != null">{{ feedFor(a.id)!.institution === 'Wise' ? 'Wise says' : 'Bank says' }} {{ formatCents(feedFor(a.id)!.currentCents!) }}<template v-if="feedFor(a.id)!.currentCents !== a.booksCents"> ({{ formatCents(Math.abs(feedFor(a.id)!.currentCents! - a.booksCents)) }} apart)</template> · </template>{{ since(feedFor(a.id)!.lastSyncedAt) }}
           </span>
         </div>
       </button>
     </div>
 
+    <div v-if="account" class="flex flex-wrap items-center gap-x-3 gap-y-2 pt-2">
+      <div class="mr-auto flex items-baseline gap-3">
+        <h2 class="font-semibold text-highlighted">
+          {{ account.name }}
+        </h2>
+        <span v-if="total" class="text-sm text-muted">{{ reviewed }} of {{ total }} reviewed</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <UButton v-if="!isTrust" color="neutral" variant="ghost" icon="i-lucide-list-filter" :label="setup?.rules.length ? `Rules (${setup.rules.length})` : 'Rules'" title="See and edit the rules that suggest accounts" to="/accounting/rules" />
+        <UButton v-if="isTrust" color="neutral" variant="outline" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
+        <UButton v-else color="neutral" variant="outline" icon="i-lucide-scale" label="Reconcile" @click="reconcileOpen = true" />
+        <UButton v-if="anyFeed" color="neutral" variant="outline" icon="i-lucide-refresh-cw" label="Check the bank" :loading="syncing" @click="syncFeed" />
+        <UButton color="neutral" variant="outline" icon="i-lucide-upload" label="Bring in a file" @click="importOpen = true" />
+      </div>
+    </div>
+
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <UTabs v-model="view" :items="VIEWS" :content="false" size="xs" />
-      <UTabs v-model="direction" :items="DIRECTIONS" :content="false" size="xs" variant="link" />
-      <UInput v-model="q" icon="i-lucide-search" placeholder="Search description, name or amount" size="sm" class="w-56" aria-label="Search transactions" />
-      <span class="flex-1" />
-      <div v-if="total" class="flex items-center gap-2 text-xs text-muted">
-        <span>{{ reviewed }} of {{ total }} reviewed</span>
-        <UProgress :model-value="reviewed" :max="total" size="xs" color="success" class="w-16 hidden 2xl:block" aria-hidden="true" />
-      </div>
-      <UButton v-if="!isTrust" color="neutral" variant="ghost" size="sm" icon="i-lucide-list-filter" :label="setup?.rules.length ? `Rules (${setup.rules.length})` : 'Rules'" title="See and edit the rules that suggest accounts" to="/accounting/rules" />
-      <UButton v-if="isTrust" color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile in Trust" to="/trust?tab=reconcile" />
-      <UButton v-else color="neutral" variant="subtle" icon="i-lucide-scale" label="Reconcile" :disabled="!account" @click="reconcileOpen = true" />
-      <UButton v-if="anyFeed" color="neutral" variant="subtle" icon="i-lucide-refresh-cw" label="Check the bank" :loading="syncing" @click="syncFeed" />
-      <UButton icon="i-lucide-upload" label="Bring in a file" :disabled="!account" :color="feed ? 'neutral' : 'primary'" :variant="feed ? 'subtle' : 'solid'" @click="importOpen = true" />
+      <UTabs v-model="direction" :items="DIRECTIONS" :content="false" size="xs" />
+      <UInput v-model="q" icon="i-lucide-search" placeholder="Search description, name or amount" class="w-full sm:w-64" aria-label="Search transactions" />
     </div>
 
     <div v-if="feed?.pending.length" class="rounded-lg border border-dashed border-default text-sm">
@@ -431,7 +439,7 @@ const cols = computed(() => selected.value
 
     <div ref="columns" class="flex flex-col xl:flex-row gap-5 xl:gap-0 items-start" :class="resizing ? 'select-none cursor-col-resize' : ''">
       <div class="w-full xl:flex-1 min-w-0 space-y-3">
-        <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+        <div v-if="ticked.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-default bg-elevated/50 px-3 py-2 text-sm">
           <span class="font-medium">{{ ticked.length }} ticked</span>
           <PickOrAdd v-model="bulkAccount" kind="account" @created="refreshSetup()" :items="choices" placeholder="Choose an account for all of them" size="sm" class="w-72" aria-label="Account for the ticked lines" />
           <UButton size="sm" :label="`Enter ${ticked.length}`" :disabled="!bulkAccount" :loading="busy === 'bulk'" @click="enterTicked" />
@@ -441,8 +449,12 @@ const cols = computed(() => selected.value
         </div>
 
         <UCard :ui="{ body: 'p-0 sm:p-0' }">
-          <div v-if="ordered.length" class="overflow-x-auto text-sm">
-            <div class="grid items-center gap-x-4 px-4 h-9 border-b border-default bg-elevated/50 text-xs font-medium uppercase tracking-wide text-muted" :class="cols">
+          <div v-if="linesError" class="flex flex-col items-center gap-3 py-10 text-sm text-muted">
+            These lines could not be loaded.
+            <UButton color="neutral" variant="outline" label="Try again" @click="refreshLines()" />
+          </div>
+          <div v-else-if="ordered.length" class="overflow-x-auto text-sm">
+            <div class="grid items-center gap-x-4 px-4 h-9 border-b border-default bg-elevated/50 font-medium text-muted" :class="cols">
               <span v-if="view === 'new' && !selected" />
               <span>Date</span>
               <span>Description</span>
@@ -452,9 +464,9 @@ const cols = computed(() => selected.value
             </div>
 
             <template v-for="s in sections" :key="s.key">
-              <div v-if="s.title" class="flex items-center gap-3 px-4 py-2 border-b border-default" :class="[s.key === 'ready' ? 'bg-primary/5' : 'bg-elevated/40', selected ? '' : view === 'new' ? 'min-w-[47rem]' : '']">
+              <div v-if="s.title" class="flex items-center gap-3 px-4 py-2 border-b border-default" :class="['bg-elevated/25', selected ? '' : view === 'new' ? 'min-w-[48rem]' : '']">
                 <span class="font-medium text-highlighted">{{ s.title }}</span>
-                <span class="flex-1 truncate text-xs text-muted">{{ s.rows.length }} {{ s.rows.length === 1 ? 'line' : 'lines' }}<template v-if="!selected"> · {{ s.note }}</template></span>
+                <span class="flex-1 truncate text-muted">{{ s.rows.length }} {{ s.rows.length === 1 ? 'line' : 'lines' }}<template v-if="!selected"> · {{ s.note }}</template></span>
                 <UButton v-if="s.key === 'ready' && acceptable.length > 1" size="xs" icon="i-lucide-check-check" :label="`Accept all ${acceptable.length}`" :loading="busy === 'all'" @click="acceptAll" />
               </div>
 
@@ -463,7 +475,7 @@ const cols = computed(() => selected.value
                 :id="`bank-line-${l.id}`"
                 :key="l.id"
                 class="grid items-center gap-x-4 px-4 py-2.5 min-h-14 border-b border-default last:border-b-0"
-                :class="[cols, view === 'new' ? 'cursor-pointer' : '', l.id === selectedId ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--ui-primary)]' : view === 'new' ? 'hover:bg-elevated/50' : '']"
+                :class="[cols, view === 'new' ? 'cursor-pointer' : '', l.id === selectedId ? 'bg-elevated shadow-[inset_3px_0_0_var(--ui-primary)]' : view === 'new' ? 'hover:bg-elevated/50' : '']"
                 @click="view === 'new' && select(l)"
               >
                 <span v-if="view === 'new' && !selected" class="flex" @click.stop>
@@ -474,17 +486,17 @@ const cols = computed(() => selected.value
                   <div class="font-medium text-highlighted truncate">
                     {{ bankDisplayName(l.description) }}
                   </div>
-                  <div class="text-xs text-muted truncate" :title="l.description">
-                    {{ l.description }}<span v-if="l.checkNumber"> · Check {{ l.checkNumber }}</span>
+                  <div v-if="l.checkNumber || !sameName(l)" class="text-xs text-muted truncate" :title="l.description">
+                    <template v-if="!sameName(l)">{{ l.description }}</template><span v-if="l.checkNumber">{{ sameName(l) ? '' : ' · ' }}Check {{ l.checkNumber }}</span>
                   </div>
                 </div>
-                <span class="text-right tabular-nums font-semibold" :class="l.amountCents > 0 ? 'text-success' : 'text-highlighted'">{{ money(l.amountCents) }}</span>
+                <span class="text-right tabular-nums font-medium text-highlighted">{{ money(l.amountCents) }}</span>
 
                 <template v-if="view === 'new'">
                   <div class="min-w-0" @click.stop="selected && select(l)">
                     <template v-if="kindOf(l) !== 'none'">
-                      <UBadge :color="KIND[kindOf(l) as 'match'].color" variant="subtle" size="sm" :label="KIND[kindOf(l) as 'match'].label" />
-                      <div v-if="!selected" class="mt-0.5 truncate" :title="hintText(l)">
+                      <span class="block truncate text-highlighted">{{ KIND[kindOf(l) as 'match'].label }}</span>
+                      <div v-if="!selected" class="text-xs text-muted truncate" :title="hintText(l)">
                         {{ hintText(l) }}
                       </div>
                     </template>
@@ -492,9 +504,9 @@ const cols = computed(() => selected.value
                     <PickOrAdd v-else v-model="chosen[l.id]" kind="account" @created="refreshSetup()" :account-type="l.amountCents > 0 ? 'income' : 'expense'" :items="choices" placeholder="Choose an account" size="sm" class="w-full" :aria-label="`Account for ${bankDisplayName(l.description)}`" />
                   </div>
                   <div v-if="!selected" class="flex justify-end items-center gap-1" @click.stop>
-                    <UButton v-if="kindOf(l) !== 'none'" size="xs" :color="kindOf(l) === 'rule' ? 'primary' : 'primary'" :variant="oneClick(l) ? 'solid' : 'outline'" :label="oneClick(l) ? KIND[kindOf(l) as 'match'].action : 'Choose'" :loading="busy === l.id" @click="accept(l)" />
+                    <UButton v-if="kindOf(l) !== 'none'" size="xs" color="neutral" variant="outline" :label="oneClick(l) ? KIND[kindOf(l) as 'match'].action : 'Choose'" :loading="busy === l.id" @click="accept(l)" />
                     <UButton v-else-if="isTrust" size="xs" color="neutral" variant="subtle" label="Find it" @click="select(l)" />
-                    <UButton v-else size="xs" label="Enter" :variant="chosen[l.id] ? 'solid' : 'outline'" :loading="busy === l.id" @click="enter(l)" />
+                    <UButton v-else size="xs" color="neutral" variant="outline" label="Enter" :loading="busy === l.id" @click="enter(l)" />
                     <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-panel-right-open" :aria-label="`Open ${bankDisplayName(l.description)}`" @click="select(l)" />
                   </div>
                 </template>
@@ -510,7 +522,7 @@ const cols = computed(() => selected.value
             </template>
           </div>
           <div v-else-if="status !== 'pending'" class="flex flex-col items-center text-center gap-2 py-14 px-4">
-            <UIcon :name="view === 'new' && account?.latest && !q && direction === 'all' ? 'i-lucide-circle-check' : 'i-lucide-inbox'" class="size-9" :class="view === 'new' && account?.latest && !q && direction === 'all' ? 'text-success' : 'text-muted'" />
+            <UIcon :name="view === 'new' && account?.latest && !q && direction === 'all' ? 'i-lucide-circle-check' : 'i-lucide-inbox'" class="size-6" :class="view === 'new' && account?.latest && !q && direction === 'all' ? 'text-success' : 'text-dimmed'" />
             <p class="font-medium">
               {{ q || direction !== 'all' ? 'No lines match.' : view === 'new' ? (account?.latest ? 'Nothing left to review.' : 'Nothing here yet.') : view === 'done' ? 'Nothing has been entered or matched yet.' : 'Nothing has been left out.' }}
             </p>
@@ -521,7 +533,7 @@ const cols = computed(() => selected.value
         </UCard>
 
         <UCard v-if="view === 'new' && recent.length" :ui="{ body: 'p-0 sm:p-0' }">
-          <div class="px-4 py-2 border-b border-default bg-elevated/40 text-sm font-medium text-highlighted">
+          <div class="px-4 py-2 border-b border-default bg-elevated/25 text-sm font-medium text-highlighted">
             Just done
           </div>
           <ul class="divide-y divide-default text-sm">

@@ -7,7 +7,7 @@ import type { PayrollDraft } from '~/components/PayrollRunModal.vue'
 const emit = defineEmits<{ changed: [] }>()
 const toast = useToast()
 const year = ref<number | null>(null)
-const { data, refresh } = await useFetch('/api/payroll', { query: computed(() => (year.value ? { year: year.value } : {})) })
+const { data, error, refresh } = await useFetch('/api/payroll', { query: computed(() => (year.value ? { year: year.value } : {})) })
 watch(data, d => { if (d && !year.value) year.value = d.year }, { immediate: true })
 const t = computed(() => data.value?.totals)
 
@@ -39,49 +39,23 @@ const period = (a: string | null, b: string | null) => a && b ? `${short.format(
 
 <template>
   <div class="space-y-4">
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Gross wages in {{ data?.year }}
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.grossCents ?? 0) }}
-        </div>
-        <div class="text-xs text-muted">
-          {{ t?.runs === 1 ? '1 payroll run' : `${t?.runs ?? 0} payroll runs` }}
-        </div>
-      </div>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Employer taxes
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.employerTaxesCents ?? 0) }}
-        </div>
-        <div class="text-xs text-muted">
-          Withheld from pay {{ formatCents((t?.employeeTaxesCents ?? 0) + (t?.deductionsCents ?? 0)) }}
-        </div>
-      </div>
-      <div class="rounded-lg border border-default px-4 py-3">
-        <div class="text-xs text-muted">
-          Net pay
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(t?.netPayCents ?? 0) }}
-        </div>
-      </div>
-      <div class="rounded-lg border px-4 py-3" :class="data?.owedCents ? 'border-warning/40' : 'border-default'">
-        <div class="text-xs text-muted">
-          Payroll liabilities owed
-        </div>
-        <div class="text-xl font-semibold tabular-nums">
-          {{ formatCents(data?.owedCents ?? 0) }}
-        </div>
-        <div class="text-xs text-muted">
-          Held back, not yet paid on
-        </div>
-      </div>
-    </div>
+    <UAlert
+      v-if="error"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="Payroll could not be loaded."
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+    />
+    <FigureRow
+      v-else
+      :items="[
+        { label: `Gross wages in ${data?.year}`, value: formatCents(t?.grossCents ?? 0), detail: t?.runs === 1 ? '1 payroll run' : `${t?.runs ?? 0} payroll runs` },
+        { label: 'Employer taxes', value: formatCents(t?.employerTaxesCents ?? 0), detail: `Withheld from pay ${formatCents((t?.employeeTaxesCents ?? 0) + (t?.deductionsCents ?? 0))}` },
+        { label: 'Net pay', value: formatCents(t?.netPayCents ?? 0) },
+        { label: 'Payroll liabilities owed', value: formatCents(data?.owedCents ?? 0), warn: !!data?.owedCents, detail: 'Held back, not yet paid on' }
+      ]"
+    />
 
     <div class="flex flex-wrap items-center gap-2">
       <div class="flex items-center gap-1">
@@ -90,15 +64,15 @@ const period = (a: string | null, b: string | null) => a && b ? `${short.format(
         <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-chevron-right" aria-label="Later year" @click="year = (year ?? 0) + 1" />
       </div>
       <span class="flex-1" />
-      <UButton color="neutral" variant="subtle" icon="i-lucide-pencil" label="Enter by hand" @click="review(null)" />
+      <UButton color="neutral" variant="outline" icon="i-lucide-pencil" label="Enter by hand" @click="review(null)" />
       <UButton icon="i-lucide-upload" label="Bring in from Gusto" @click="importOpen = true" />
     </div>
 
-    <UCard :ui="{ body: 'p-0 sm:p-0' }">
+    <UCard v-if="!error" :ui="{ body: 'p-0 sm:p-0' }">
       <div v-if="data?.rows.length" class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="w-full min-w-[52rem] text-sm">
           <thead>
-            <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
+            <tr class="text-left text-muted bg-elevated/50 border-b border-default">
               <th class="py-2 px-4 font-medium">
                 Payday
               </th>
@@ -155,7 +129,7 @@ const period = (a: string | null, b: string | null) => a && b ? `${short.format(
         </table>
       </div>
       <div v-else class="flex flex-col items-center text-center gap-2 py-16 px-4">
-        <UIcon name="i-lucide-users" class="size-9 text-muted" />
+        <UIcon name="i-lucide-users" class="size-6 text-dimmed" />
         <p class="font-medium">
           No payroll in {{ year }} yet.
         </p>

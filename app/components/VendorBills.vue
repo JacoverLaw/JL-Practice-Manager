@@ -89,7 +89,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
     <div v-if="rows.length" class="overflow-x-auto">
       <table class="w-full text-sm">
         <thead>
-          <tr class="text-left text-xs text-muted uppercase tracking-wide border-b border-default">
+          <tr class="text-left text-xs text-muted border-b border-default">
             <th class="py-2 px-4 font-medium">
               Dated
             </th>

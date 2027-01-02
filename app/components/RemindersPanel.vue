@@ -10,7 +10,7 @@ const emit = defineEmits<{ sent: [] }>()
 
 interface Inv { id: string, number: string | null, matterId: string, matterTitle: string, issuedOn: string | null, dueOn: string | null, totalCents: number, balanceCents: number, sentAt: string | null, remindedAt: string | null, reminders: number }
 interface Client { clientId: string, clientName: string, email: string | null, cc: string | null, balanceCents: number, invoices: Inv[] }
-const { data, refresh, status } = await useFetch<{ clients: Client[], totals: { invoices: number, balanceCents: number } }>('/api/reminders')
+const { data, refresh, status, error } = await useFetch<{ clients: Client[], totals: { invoices: number, balanceCents: number } }>('/api/reminders')
 
 const now = today()
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
@@ -78,10 +78,17 @@ const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-baseline gap-3">
-      <span class="text-2xl font-semibold tabular-nums">{{ formatCents(data?.totals.balanceCents ?? 0) }}</span>
-      <span class="text-muted">owed on {{ data?.totals.invoices ?? 0 }} unpaid {{ data?.totals.invoices === 1 ? 'invoice' : 'invoices' }} from {{ data?.clients.length ?? 0 }} {{ data?.clients.length === 1 ? 'client' : 'clients' }}</span>
-    </div>
+    <UAlert
+      v-if="error"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="Unpaid invoices could not be loaded."
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+    />
+    <DashboardFigure v-else :value="formatCents(data?.totals.balanceCents ?? 0)">
+      owed on {{ data?.totals.invoices ?? 0 }} unpaid {{ data?.totals.invoices === 1 ? 'invoice' : 'invoices' }} from {{ data?.clients.length ?? 0 }} {{ data?.clients.length === 1 ? 'client' : 'clients' }}
+    </DashboardFigure>
 
     <div class="flex flex-wrap items-center gap-2">
       <UTabs
@@ -90,17 +97,17 @@ const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric
         :content="false"
         size="xs"
       />
-      <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by client, matter or invoice" class="w-64" aria-label="Filter" />
-      <span class="flex-1" />
+      <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by client, matter or invoice" class="w-full sm:w-64" aria-label="Filter" />
+      <span class="hidden sm:block flex-1" />
       <USelect
         v-model="order"
         :items="[{ label: 'Clients A to Z', value: 'client' }, { label: 'Largest balance first', value: 'balance' }, { label: 'Most overdue first', value: 'oldest' }]"
-        class="w-48"
+        class="w-full sm:w-48"
         aria-label="Order"
       />
     </div>
 
-    <div class="flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm" :class="chosen.length ? 'border-primary/40 bg-primary/5' : 'border-default'">
+    <div class="flex flex-wrap items-center gap-3 rounded-lg border border-default px-4 py-2 text-sm min-h-12">
       <UCheckbox :model-value="allState" :disabled="!visibleIds.length" label="Select all shown" @update:model-value="v => setPicked(visibleIds, v === true)" />
       <span class="flex-1" />
       <template v-if="chosen.length">
@@ -121,58 +128,56 @@ const short = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric
 
     <div v-if="visible.length" class="rounded-lg border border-default divide-y divide-default overflow-hidden">
       <section v-for="c in visible" :key="c.clientId">
-        <header class="flex items-center gap-3 px-4 py-2.5 bg-elevated/40">
+        <header class="flex items-center gap-3 px-4 py-2.5 bg-elevated/50">
           <UCheckbox :model-value="clientState(c)" :aria-label="`Select all invoices for ${c.clientName}`" @update:model-value="v => setPicked(c.invoices.map(i => i.id), v === true)" />
-          <NuxtLink :to="`/contacts/${c.clientId}`" class="font-medium text-highlighted hover:underline truncate">{{ c.clientName }}</NuxtLink>
-          <span v-if="c.email" class="text-sm text-muted truncate" :title="c.cc ? `Cc ${c.cc}` : undefined">{{ c.email }}<template v-if="c.cc"> · Cc {{ c.cc }}</template></span>
-          <UBadge v-else color="warning" variant="subtle" size="sm" icon="i-lucide-mail-warning" label="No email on the client" />
-          <span class="flex-1" />
-          <span class="text-sm text-muted whitespace-nowrap">{{ c.invoices.length }} {{ c.invoices.length === 1 ? 'invoice' : 'invoices' }}</span>
-          <span class="font-medium tabular-nums w-28 text-right">{{ formatCents(c.balanceCents) }}</span>
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+            <NuxtLink :to="`/contacts/${c.clientId}`" class="font-medium text-highlighted hover:underline">{{ c.clientName }}</NuxtLink>
+            <span v-if="c.email" class="text-sm text-muted wrap-anywhere">{{ c.email }}<template v-if="c.cc"> · Cc {{ c.cc }}</template></span>
+            <UBadge v-else color="warning" variant="subtle" size="sm" icon="i-lucide-mail-warning" label="No email on the client" />
+          </div>
+          <span v-if="c.invoices.length > 1" class="hidden sm:inline text-sm text-muted whitespace-nowrap">{{ c.invoices.length }} invoices</span>
+          <span class="font-medium text-highlighted tabular-nums text-right">{{ formatCents(c.balanceCents) }}</span>
         </header>
-        <table class="w-full text-sm table-fixed">
-          <tbody class="divide-y divide-default">
-            <tr v-for="i in c.invoices" :key="i.id" class="hover:bg-elevated/30 cursor-pointer" @click="setPicked([i.id], !picked.has(i.id))">
-              <td class="pl-4 pr-3 py-2 w-11" @click.stop>
-                <UCheckbox :model-value="picked.has(i.id)" :aria-label="`Select invoice ${i.number}`" @update:model-value="v => setPicked([i.id], v === true)" />
-              </td>
-              <td class="py-2 pr-4 w-24 font-mono">
-                <NuxtLink :to="`/billing/${i.id}`" class="hover:underline" @click.stop>{{ i.number }}</NuxtLink>
-              </td>
-              <td class="py-2 pr-4 truncate">
+        <ul class="divide-y divide-default border-t border-default text-sm">
+          <li v-for="i in c.invoices" :key="i.id" class="flex cursor-pointer items-start gap-3 px-4 py-2.5 hover:bg-elevated/30" @click="setPicked([i.id], !picked.has(i.id))">
+            <span class="mt-0.5" @click.stop>
+              <UCheckbox :model-value="picked.has(i.id)" :aria-label="`Select invoice ${i.number}`" @update:model-value="v => setPicked([i.id], v === true)" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <p>
+                <NuxtLink :to="`/billing/${i.id}`" class="mr-2 tabular-nums font-medium text-highlighted hover:underline" @click.stop>{{ i.number }}</NuxtLink>
                 {{ i.matterTitle }}
-              </td>
-              <td class="py-2 pr-4 whitespace-nowrap text-muted w-44">
-                Due {{ date(i.dueOn) }}
-              </td>
-              <td class="py-2 pr-4 whitespace-nowrap w-36">
-                <UBadge v-if="overdueDays(i)" color="error" variant="subtle" size="sm" :label="`${overdueDays(i)} ${overdueDays(i) === 1 ? 'day' : 'days'} overdue`" />
-                <span v-else class="text-muted">Not due yet</span>
-              </td>
-              <td class="py-2 pr-4 whitespace-nowrap text-muted w-56">
+              </p>
+              <p class="text-muted">
+                Due {{ date(i.dueOn) }} ·
+                <span v-if="overdueDays(i)" class="text-error">{{ overdueDays(i) }} {{ overdueDays(i) === 1 ? 'day' : 'days' }} overdue</span>
+                <template v-else>
+                  not due yet
+                </template>
+                ·
                 <template v-if="i.remindedAt">
-                  {{ i.reminders > 1 ? `${i.reminders} reminders, last` : 'Reminded' }} {{ short.format(new Date(i.remindedAt)) }}
+                  {{ i.reminders > 1 ? `${i.reminders} reminders, last` : 'reminded' }} {{ short.format(new Date(i.remindedAt)) }}
                 </template>
                 <template v-else-if="i.sentAt">
-                  Emailed {{ short.format(new Date(i.sentAt)) }}, no reminder yet
+                  emailed {{ short.format(new Date(i.sentAt)) }}, no reminder yet
                 </template>
                 <template v-else>
-                  Never emailed
+                  never emailed
                 </template>
-              </td>
-              <td class="py-2 pr-4 text-right tabular-nums w-28">
-                {{ formatCents(i.balanceCents) }}
-                <div v-if="i.balanceCents !== i.totalCents" class="text-xs text-muted">
-                  of {{ formatCents(i.totalCents) }}
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              </p>
+            </div>
+            <div class="text-right tabular-nums">
+              {{ formatCents(i.balanceCents) }}
+              <p v-if="i.balanceCents !== i.totalCents" class="text-xs text-muted">
+                of {{ formatCents(i.totalCents) }}
+              </p>
+            </div>
+          </li>
+        </ul>
       </section>
     </div>
-    <div v-else-if="status !== 'pending'" class="flex flex-col items-center text-center gap-2 py-20">
-      <UIcon name="i-lucide-circle-check" class="size-9 text-success" />
+    <div v-else-if="status !== 'pending' && !error" class="flex flex-col items-center text-center gap-2 py-20">
+      <UIcon name="i-lucide-circle-check" class="size-6 text-success" />
       <p class="font-medium">
         {{ data?.totals.invoices ? 'No unpaid invoices match.' : 'No unpaid invoices.' }}
       </p>

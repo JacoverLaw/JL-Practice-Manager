@@ -224,6 +224,8 @@ async function copyLink() {
         <UButton
           v-else-if="open"
           size="sm"
+          color="neutral"
+          variant="outline"
           icon="i-lucide-file-plus"
           label="Make letter"
           :disabled="!intake.conflictClearedAt || !state?.canWrite"
