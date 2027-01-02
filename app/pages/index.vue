@@ -12,15 +12,18 @@ const META = Object.fromEntries(WIDGETS.map(w => [w.id, w])) as Record<WidgetId,
 /** Widgets that fetch for themselves rather than through /api/dashboard. */
 const OWN_DATA: WidgetId[] = ['timers', 'tasks']
 
-const { data: saved } = await useFetch<DashboardLayout>('/api/dashboard/layout')
+const { data: saved, error: layoutError, refresh: reloadLayout } = await useFetch<DashboardLayout>('/api/dashboard/layout')
 const layout = ref<LayoutWidget[]>(saved.value?.widgets ?? [])
 watch(saved, v => { if (v) layout.value = v.widgets })
 
 const shown = computed(() => layout.value.filter(w => w.shown))
 const wanted = computed(() => shown.value.map(w => w.id).filter(id => !OWN_DATA.includes(id)).sort().join(','))
-const { data, status, refresh } = await useFetch('/api/dashboard', { query: computed(() => ({ w: wanted.value })) })
+// Lazy, so the page and its cards appear at once and fill in.
+const { data, status, error, refresh } = await useFetch('/api/dashboard', { query: computed(() => ({ w: wanted.value })), lazy: true })
 const widgets = computed(() => data.value?.widgets ?? {})
 const today = computed(() => data.value?.today ?? new Date().toLocaleDateString('en-CA'))
+
+const captureLink = computed(() => `/time/capture?from=${addDays(today.value, -30)}&to=${today.value}`)
 
 // Worked out in the browser, which knows the person's own time of day.
 const greeting = ref('Hello')
@@ -30,16 +33,13 @@ onMounted(() => {
 })
 const firstName = computed(() => user.value?.name?.split(' ')[0] ?? '')
 const dateLine = computed(() => new Date(`${today.value}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }))
-const subtitle = computed(() => {
-  const n = nudges.value.join(', ')
-  return n ? `${dateLine.value}. ${n.charAt(0).toUpperCase()}${n.slice(1)}.` : `${dateLine.value}.`
-})
+/** What is waiting, each with a link to where it is dealt with. */
 const nudges = computed(() => {
   const w = widgets.value
-  const out: string[] = []
-  if (w.invoices?.overdueCount) out.push(`${w.invoices.overdueCount} ${w.invoices.overdueCount === 1 ? 'invoice is' : 'invoices are'} overdue`)
-  if (w.bank?.waiting) out.push(`${w.bank.waiting} bank ${w.bank.waiting === 1 ? 'line is' : 'lines are'} waiting`)
-  if (w.capture?.count) out.push(`${w.capture.count} captured time ${w.capture.count === 1 ? 'draft needs' : 'drafts need'} review`)
+  const out: { text: string, to: string }[] = []
+  if (w.invoices?.overdueCount) out.push({ text: `${w.invoices.overdueCount} ${w.invoices.overdueCount === 1 ? 'invoice' : 'invoices'} overdue`, to: '/billing?tab=reminders' })
+  if (w.bank?.waiting) out.push({ text: `${w.bank.waiting} bank ${w.bank.waiting === 1 ? 'line' : 'lines'} to review`, to: '/accounting?tab=bank' })
+  if (w.capture?.count) out.push({ text: `${w.capture.count} captured time ${w.capture.count === 1 ? 'draft' : 'drafts'} to review`, to: captureLink.value })
   return out
 })
 
@@ -91,24 +91,30 @@ const library = computed(() => (['Practice', 'Money'] as const)
   .map(group => ({ group, items: layout.value.filter(w => META[w.id].group === group) }))
   .filter(g => g.items.length))
 
-const SPAN = { 1: 'lg:col-span-1', 2: 'lg:col-span-2', 3: 'lg:col-span-3' } as const
+// Columns follow the room the cards have, not the window, as the sidebar can be
+// folded or resized. Two columns fill gaps with the next card that fits.
+const SPAN = { 1: '', 2: '@2xl:col-span-2', 3: '@2xl:col-span-2 @5xl:col-span-3' } as const
 const firstShown = computed(() => shown.value[0]?.id)
 const lastShown = computed(() => shown.value.at(-1)?.id)
 
-const LINKS: Partial<Record<WidgetId, { to: string, label: string }>> = {
-  timers: { to: '/time', label: 'Time and expenses' },
-  unbilled: { to: '/billing', label: 'Billing' },
-  capture: { to: '/time/capture', label: 'All drafts' },
-  invoices: { to: '/billing?tab=invoices', label: 'Invoices' },
-  aging: { to: '/reports?report=receivables', label: 'Aging report' },
-  pl: { to: '/reports?report=profit-and-loss', label: 'Full report' },
-  cash: { to: '/accounting?tab=bank', label: 'Bank' },
-  bank: { to: '/accounting?tab=bank', label: 'Bank tab' },
-  bills: { to: '/accounting?tab=bills', label: 'Bills' },
-  trust: { to: '/trust', label: 'Trust' },
-  hours: { to: '/time', label: 'Time' },
-  matters: { to: '/matters', label: 'Matters' }
-}
+/** Each card's one button. `action` marks work that is waiting there. */
+const links = computed<Partial<Record<WidgetId, { to: string, label: string, action?: boolean }>>>(() => {
+  const w = widgets.value
+  return {
+    timers: { to: '/time', label: 'Time and expenses' },
+    unbilled: w.unbilled?.matters.length ? { to: '/billing', label: 'Make invoices', action: true } : { to: '/billing', label: 'Billing' },
+    capture: w.capture?.count ? { to: captureLink.value, label: 'Review drafts', action: true } : { to: captureLink.value, label: 'Open capture' },
+    invoices: { to: '/billing?tab=invoices', label: 'Invoices' },
+    aging: { to: '/reports?report=receivables', label: 'Aging report' },
+    pl: { to: '/reports?report=profit-and-loss', label: 'Full report' },
+    cash: { to: '/accounting?tab=bank', label: 'Bank' },
+    bank: w.bank?.waiting ? { to: '/accounting?tab=bank', label: 'Review', action: true } : { to: '/accounting?tab=bank', label: 'Bank tab' },
+    bills: { to: '/accounting?tab=bills', label: 'Bills' },
+    trust: { to: '/trust', label: 'Trust' },
+    hours: { to: '/time', label: 'Time' },
+    matters: { to: '/matters', label: 'Matters' }
+  }
+})
 </script>
 
 <template>
@@ -118,105 +124,121 @@ const LINKS: Partial<Record<WidgetId, { to: string, label: string }>> = {
     </template>
 
     <template #body>
-      <div class="space-y-4 max-w-screen-2xl">
+      <div class="space-y-4 max-w-[100rem]">
         <UAlert
           v-if="user && !user.totpEnabled"
           color="warning"
           variant="subtle"
           icon="i-lucide-shield-alert"
+          orientation="horizontal"
           title="Turn on two-step sign-in"
           description="Add an authenticator app to keep client and financial data safe."
-          :actions="[{ label: 'Set up', to: '/settings/security' }]"
+          :actions="[{ label: 'Set up', to: '/settings/security', color: 'neutral', variant: 'outline' }]"
         />
 
-        <div class="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 class="text-2xl font-bold">
+        <div>
+          <div class="flex items-center justify-between gap-3">
+            <p class="text-2xl font-semibold text-highlighted">
               {{ greeting }}, {{ firstName }}
-            </h1>
-            <p class="text-muted">
-              {{ subtitle }}
             </p>
+            <div v-if="!editing" class="flex gap-2">
+              <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" aria-label="Refresh" :loading="status === 'pending'" @click="refresh()" />
+              <UButton color="neutral" variant="outline" icon="i-lucide-layout-grid" aria-label="Customize" @click="editing = true">
+                <span class="hidden sm:inline">Customize</span>
+              </UButton>
+            </div>
           </div>
-          <div class="flex gap-2">
-            <UButton v-if="!editing" color="neutral" variant="outline" icon="i-lucide-refresh-cw" aria-label="Refresh" :loading="status === 'pending'" @click="refresh()" />
-            <UButton v-if="!editing" icon="i-lucide-layout-grid" label="Customize" @click="editing = true" />
-          </div>
+          <p class="mt-1 text-sm text-muted flex flex-wrap gap-x-4 gap-y-1">
+            <span>{{ dateLine }}</span>
+            <NuxtLink v-for="n in nudges" :key="n.to" :to="n.to" class="text-default underline decoration-(--ui-border-accented) underline-offset-4 hover:text-primary hover:decoration-current">{{ n.text }}</NuxtLink>
+          </p>
         </div>
 
-        <div v-if="editing" class="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-4">
+        <UAlert
+          v-if="layoutError || error"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          orientation="horizontal"
+          :title="layoutError ? 'Your dashboard could not be loaded' : 'The figures could not be loaded'"
+          :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => layoutError ? reloadLayout() : refresh() }]"
+        />
+
+        <div v-if="editing" class="rounded-lg border border-default bg-default p-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div class="font-semibold">
+              <h2 class="text-sm font-semibold text-highlighted">
                 Customize your dashboard
-              </div>
-              <div class="text-sm text-muted">
+              </h2>
+              <p class="text-sm text-muted">
                 Tick the widgets to show. On each widget, move it earlier or later, or change its width. Saved for you only.
-              </div>
+              </p>
             </div>
             <div class="flex gap-2">
               <UButton color="neutral" variant="outline" label="Reset to default" @click="reset" />
               <UButton label="Done" @click="editing = false" />
             </div>
           </div>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div v-for="g in library" :key="g.group" class="space-y-1.5">
-              <div class="text-sm font-semibold text-primary">
+          <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            <fieldset v-for="g in library" :key="g.group">
+              <legend class="text-xs font-medium text-muted mb-2">
                 {{ g.group }}
+              </legend>
+              <div class="grid gap-x-4 xl:grid-cols-2">
+                <UCheckbox v-for="w in g.items" :key="w.id" :model-value="w.shown" :label="META[w.id].title" class="py-1.5" @update:model-value="v => setShown(w.id, !!v)" />
               </div>
-              <label v-for="w in g.items" :key="w.id" class="flex items-center gap-3 rounded-md border border-default bg-default px-3 py-2 text-sm cursor-pointer">
-                <UCheckbox :model-value="w.shown" @update:model-value="v => setShown(w.id, !!v)" />
-                <span class="flex-1">{{ META[w.id].title }}</span>
-                <span v-if="!w.shown" class="text-xs text-muted">Hidden</span>
-              </label>
-            </div>
+            </fieldset>
           </div>
         </div>
 
-        <p v-if="!shown.length" class="text-muted">
+        <p v-if="!shown.length && !layoutError" class="text-muted">
           No widgets are shown. Press Customize to choose some.
         </p>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <DashboardCard
-            v-for="w in shown"
-            :key="w.id"
-            :class="SPAN[w.size]"
-            :title="META[w.id].title"
-            :to="LINKS[w.id]?.to"
-            :link-label="LINKS[w.id]?.label"
-            :size="w.size"
-            :editing="editing"
-            :first="w.id === firstShown"
-            :last="w.id === lastShown"
-            @move="by => move(w.id, by)"
-            @resize="resize(w.id)"
-            @hide="setShown(w.id, false)"
-          >
-            <DashboardTimers v-if="w.id === 'timers'" />
-            <DashboardTasks v-else-if="w.id === 'tasks'" />
-            <template v-else-if="widgets[w.id]">
-              <DashboardNumbers v-if="w.id === 'numbers'" :data="widgets.numbers!" />
-              <DashboardUnbilled v-else-if="w.id === 'unbilled'" :data="widgets.unbilled!" />
-              <DashboardCapture v-else-if="w.id === 'capture'" :data="widgets.capture!" :from="addDays(today, -30)" :to="today" />
-              <DashboardInvoices v-else-if="w.id === 'invoices'" :data="widgets.invoices!" @changed="refresh()" />
-              <DashboardAging v-else-if="w.id === 'aging'" :data="widgets.aging!" />
-              <DashboardPl v-else-if="w.id === 'pl'" :data="widgets.pl!" />
-              <DashboardCash v-else-if="w.id === 'cash'" :data="widgets.cash!" />
-              <DashboardBank v-else-if="w.id === 'bank'" :data="widgets.bank!" />
-              <DashboardBills v-else-if="w.id === 'bills'" :data="widgets.bills!" />
-              <DashboardTrust v-else-if="w.id === 'trust'" :data="widgets.trust!" />
-              <DashboardHours v-else-if="w.id === 'hours'" :data="widgets.hours!" />
-              <DashboardMatters v-else-if="w.id === 'matters'" :data="widgets.matters!" />
-            </template>
-            <div v-else-if="status === 'pending'" class="space-y-2">
-              <USkeleton v-for="i in 3" :key="i" class="h-5 w-full" />
-            </div>
-            <p v-else class="text-sm text-muted">
-              This could not be loaded.
-              <UButton size="xs" color="neutral" variant="ghost" label="Try again" @click="refresh()" />
-            </p>
-          </DashboardCard>
+        <div class="@container">
+          <div class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @2xl:grid-flow-dense @5xl:grid-cols-3 @5xl:grid-flow-row">
+            <DashboardCard
+              v-for="w in shown"
+              :key="w.id"
+              :class="SPAN[w.size]"
+              :title="META[w.id].title"
+              :to="links[w.id]?.to"
+              :link-label="links[w.id]?.label"
+              :action="links[w.id]?.action"
+              :untitled="w.id === 'numbers'"
+              :size="w.size"
+              :editing="editing"
+              :first="w.id === firstShown"
+              :last="w.id === lastShown"
+              @move="by => move(w.id, by)"
+              @resize="resize(w.id)"
+              @hide="setShown(w.id, false)"
+            >
+              <DashboardTimers v-if="w.id === 'timers'" />
+              <DashboardTasks v-else-if="w.id === 'tasks'" />
+              <template v-else-if="widgets[w.id]">
+                <DashboardNumbers v-if="w.id === 'numbers'" :data="widgets.numbers!" />
+                <DashboardUnbilled v-else-if="w.id === 'unbilled'" :data="widgets.unbilled!" />
+                <DashboardCapture v-else-if="w.id === 'capture'" :data="widgets.capture!" />
+                <DashboardInvoices v-else-if="w.id === 'invoices'" :data="widgets.invoices!" @changed="refresh()" />
+                <DashboardAging v-else-if="w.id === 'aging'" :data="widgets.aging!" />
+                <DashboardPl v-else-if="w.id === 'pl'" :data="widgets.pl!" />
+                <DashboardCash v-else-if="w.id === 'cash'" :data="widgets.cash!" />
+                <DashboardBank v-else-if="w.id === 'bank'" :data="widgets.bank!" />
+                <DashboardBills v-else-if="w.id === 'bills'" :data="widgets.bills!" />
+                <DashboardTrust v-else-if="w.id === 'trust'" :data="widgets.trust!" />
+                <DashboardHours v-else-if="w.id === 'hours'" :data="widgets.hours!" :today="today" />
+                <DashboardMatters v-else-if="w.id === 'matters'" :data="widgets.matters!" />
+              </template>
+              <div v-else-if="status === 'pending' || status === 'idle'" class="space-y-3" aria-busy="true">
+                <USkeleton class="h-8 w-32" />
+                <USkeleton v-for="i in 2" :key="i" class="h-4 w-full" />
+              </div>
+              <p v-else class="text-sm text-muted">
+                Not loaded.
+              </p>
+            </DashboardCard>
+          </div>
         </div>
       </div>
     </template>

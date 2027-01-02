@@ -7,7 +7,19 @@ const { user, clear } = useUserSession()
 const searchOpen = ref(false)
 
 const route = useRoute()
-const main = computed(() => nav.value.filter(e => !e.section))
+// The dashboard, then each group under its heading.
+// Each stays highlighted on the pages under it, such as one matter's page.
+const main = computed(() => {
+  const pages = nav.value.filter(e => !e.section).map(e => ({ ...e, active: route.path === e.to || route.path.startsWith(`${e.to}/`) }))
+  return [
+    pages.filter(e => !e.group),
+    ...NAV_GROUPS.map(g => pages.filter(e => e.group === g)).filter(g => g.length).map(g => [{ label: g[0]!.group!, type: 'label' as const }, ...g])
+  ]
+})
+const NAV_UI = {
+  label: 'text-muted font-medium pt-3',
+  link: 'data-active:font-semibold'
+}
 // All settings pages sit behind one Settings button, which stays highlighted
 // on any of them.
 const settings = computed(() => [{
@@ -80,7 +92,8 @@ const userMenu = computed(() => [[
 
 <template>
   <UDashboardGroup>
-    <UDashboardSidebar collapsible resizable :ui="{ footer: 'border-t border-default' }">
+    <!-- Its width is a share of the window, so a floor keeps the page names whole on small laptops. -->
+    <UDashboardSidebar collapsible resizable class="lg:data-[collapsed=false]:min-w-52" :ui="{ footer: 'border-t border-default' }">
       <template #header="{ collapsed }">
         <div class="flex items-center gap-2.5 min-w-0">
           <div class="size-7 shrink-0 rounded-lg bg-primary text-inverted text-xs font-bold flex items-center justify-center">
@@ -92,8 +105,8 @@ const userMenu = computed(() => [[
 
       <template #default="{ collapsed }">
         <UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" />
-        <UNavigationMenu :collapsed="collapsed" tooltip :items="main" orientation="vertical" />
-        <UNavigationMenu :collapsed="collapsed" tooltip :items="settings" orientation="vertical" class="mt-auto" />
+        <UNavigationMenu :collapsed="collapsed" tooltip :items="main" orientation="vertical" :ui="{ ...NAV_UI, separator: collapsed ? '' : 'hidden' }" />
+        <UNavigationMenu :collapsed="collapsed" tooltip :items="settings" orientation="vertical" :ui="NAV_UI" class="mt-auto" />
       </template>
 
       <template #footer="{ collapsed }">
