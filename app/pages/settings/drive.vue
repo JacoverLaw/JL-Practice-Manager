@@ -201,12 +201,9 @@ async function reload() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar title="Match folders in Google Drive">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/settings/integrations?i=drive" aria-label="Back to integrations" />
-        </template>
+      <AppNavbar title="Match folders in Google Drive" :parent="{ label: 'Integrations', to: '/settings/integrations?i=drive' }">
         <template #right>
-          <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" label="Read Drive again" :loading="reloading" class="hidden md:inline-flex" @click="reload" />
+          <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" label="Read Drive again" :loading="reloading" @click="reload" />
           <UButton icon="i-lucide-save" :label="changed ? `Save ${changed} change${changed === 1 ? '' : 's'}` : 'Save'" :disabled="!changed" :loading="saving" @click="save" />
         </template>
       </AppNavbar>
@@ -219,13 +216,14 @@ async function reload() {
       <template v-else-if="data">
         <UAlert
           v-if="!data.google.hasDrive || !data.root"
+          class="shrink-0"
           color="warning"
           variant="subtle"
           icon="i-lucide-plug"
           :title="!data.google.hasDrive ? 'Google is not allowed to read Drive yet' : 'Choose the folder holding the client folders first'"
           :actions="[{ label: 'Open Drive settings', to: '/settings/integrations?i=drive', color: 'neutral', variant: 'outline' }]"
         />
-        <UAlert v-if="data.problem" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="data.problem" />
+        <UAlert v-if="data.problem" class="shrink-0" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="data.problem" />
 
         <p class="text-muted max-w-3xl text-sm">
           Each client has a folder inside <span class="text-default">{{ data.root?.name ?? 'the chosen folder' }}</span>, and each matter a folder inside its client's.
@@ -239,11 +237,11 @@ async function reload() {
           <span class="text-sm text-muted flex-1">
             {{ counts.clients }} of {{ clients.length }} clients and {{ counts.matters }} of {{ matters.length }} matters tied · {{ spare.length }} client folder{{ spare.length === 1 ? '' : 's' }} not used
           </span>
-          <UButton v-if="offers" color="primary" variant="soft" icon="i-lucide-wand-sparkles" :label="`Accept ${offers} proposal${offers === 1 ? '' : 's'}`" @click="acceptAll" />
+          <UButton v-if="offers" color="neutral" variant="outline" icon="i-lucide-wand-sparkles" :label="`Accept ${offers} proposal${offers === 1 ? '' : 's'}`" @click="acceptAll" />
         </div>
 
         <div class="shrink-0 overflow-x-auto rounded-lg border border-default">
-          <table class="w-full text-sm">
+          <table class="w-full min-w-[38rem] text-sm">
             <thead class="bg-elevated/50 text-left text-muted">
               <tr>
                 <th class="px-3 py-2 font-medium">
@@ -257,7 +255,7 @@ async function reload() {
             </thead>
             <tbody class="divide-y divide-default">
               <template v-for="g in groups" :key="g.client.id">
-                <tr :class="`client:${g.client.id}` in drafts ? 'bg-primary/5' : 'bg-elevated/25'">
+                <tr :class="`client:${g.client.id}` in drafts ? 'bg-elevated/60' : 'bg-elevated/25'">
                   <td class="px-3 py-2 align-top">
                     <NuxtLink :to="`/contacts/${g.client.id}`" class="font-semibold text-highlighted hover:underline">{{ g.client.name }}</NuxtLink>
                   </td>
@@ -272,15 +270,15 @@ async function reload() {
                     <span v-else class="text-dimmed">None yet</span>
                   </td>
                   <td class="px-3 py-2 align-top text-right whitespace-nowrap">
-                    <UButton v-if="offer('client', g.client.id)" color="primary" variant="soft" size="xs" label="Accept" @click="accept('client', g.client.id)" />
+                    <UButton v-if="offer('client', g.client.id)" color="neutral" variant="outline" size="xs" label="Accept" @click="accept('client', g.client.id)" />
                     <UButton v-if="current('client', g.client.id)" color="neutral" variant="ghost" size="xs" icon="i-lucide-external-link" :to="driveFolderUrl(current('client', g.client.id)!)" target="_blank" :aria-label="`Open ${g.client.name} in Drive`" />
                     <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :aria-label="`Choose the folder for ${g.client.name}`" @click="edit('client', g.client.id)" />
                   </td>
                 </tr>
-                <tr v-for="m in g.matters" :key="m.id" :class="`matter:${m.id}` in drafts ? 'bg-primary/5' : ''">
+                <tr v-for="m in g.matters" :key="m.id" :class="`matter:${m.id}` in drafts ? 'bg-elevated/60' : ''">
                   <td class="py-2 pr-3 pl-8 align-top">
                     <div class="flex items-baseline gap-2">
-                      <span class="font-mono text-xs text-muted w-8 shrink-0">#{{ m.number }}</span>
+                      <span class="tabular-nums text-xs text-muted whitespace-nowrap shrink-0">#{{ m.number }}</span>
                       <NuxtLink :to="`/matters/${m.id}`" class="hover:underline truncate max-w-80">{{ m.title }}</NuxtLink>
                       <span v-if="m.closed" class="text-xs text-muted">closed</span>
                     </div>
@@ -296,7 +294,7 @@ async function reload() {
                     <span v-else class="text-dimmed">None yet</span>
                   </td>
                   <td class="px-3 py-2 align-top text-right whitespace-nowrap">
-                    <UButton v-if="offer('matter', m.id)" color="primary" variant="soft" size="xs" label="Accept" @click="accept('matter', m.id)" />
+                    <UButton v-if="offer('matter', m.id)" color="neutral" variant="outline" size="xs" label="Accept" @click="accept('matter', m.id)" />
                     <UButton v-if="current('matter', m.id)" color="neutral" variant="ghost" size="xs" icon="i-lucide-external-link" :to="driveFolderUrl(current('matter', m.id)!)" target="_blank" :aria-label="`Open #${m.number} in Drive`" />
                     <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :aria-label="`Choose the folder for #${m.number}`" @click="edit('matter', m.id)" />
                   </td>

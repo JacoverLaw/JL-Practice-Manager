@@ -56,7 +56,7 @@ async function run() {
     <template #body>
       <UAlert v-if="loadError" color="error" variant="subtle" :title="(loadError.data as { statusMessage?: string } | undefined)?.statusMessage || 'This could not be loaded.'" />
       <div v-else-if="preview" class="max-w-3xl space-y-6">
-        <p class="text-muted">
+        <p class="text-sm text-muted">
           Deletes the trial entries dated before {{ day(preview.cutoverDay) }} so the books here begin that day. 2026 stays in Clio Accounting. Do this before entering opening balances, or after: entries dated {{ day(preview.cutoverDay) }} or later are not touched.
         </p>
 
@@ -139,7 +139,7 @@ async function run() {
             <UButton color="error" icon="i-lucide-trash-2" label="Clear the 2026 books" :disabled="!ready" :loading="busy" @click="run" />
           </div>
         </UCard>
-        <p v-else-if="!done" class="text-muted">
+        <p v-else-if="!done" class="text-sm text-muted">
           There is nothing dated before {{ day(preview.cutoverDay) }} to clear.
         </p>
       </div>

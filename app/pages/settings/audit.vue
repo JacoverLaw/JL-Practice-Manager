@@ -48,7 +48,7 @@ const columns: DataColumn<Row>[] = [
       <AppNavbar title="Audit log" />
     </template>
     <template #body>
-      <p class="text-muted">
+      <p class="text-sm text-muted">
         A permanent record of every sign-in and change. Entries cannot be edited or deleted.
       </p>
       <DataTable name="audit" :data="rows" :columns="columns" :loading="loading" />

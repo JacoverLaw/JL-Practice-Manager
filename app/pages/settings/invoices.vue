@@ -125,7 +125,7 @@ const SWATCHES = ['#1f2937', '#c2410c', '#1d4ed8', '#0f766e', '#7c2d12', '#00000
     </template>
 
     <template #body>
-      <div class="grid gap-6 xl:grid-cols-2">
+      <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <div class="space-y-6">
           <UAlert v-if="error" color="error" variant="subtle" :title="error" />
 
@@ -250,7 +250,7 @@ const SWATCHES = ['#1f2937', '#c2410c', '#1d4ed8', '#0f766e', '#7c2d12', '#00000
                       :key="c"
                       type="button"
                       class="size-6 rounded-full border border-default"
-                      :class="form.layout.accentColor.toLowerCase() === c ? 'ring-2 ring-primary ring-offset-2 ring-offset-default' : ''"
+                      :class="form.layout.accentColor.toLowerCase() === c ? 'ring-2 ring-inverted ring-offset-2 ring-offset-default' : ''"
                       :style="{ backgroundColor: c }"
                       :aria-label="`Use ${c}`"
                       @click="form.layout.accentColor = c"

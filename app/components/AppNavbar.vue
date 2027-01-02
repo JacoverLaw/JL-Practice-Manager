@@ -21,12 +21,12 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ title?: string, parent?: { label: string, to: string } }>()
 const slots = useSlots()
 const OWN = ['right', 'toggle', 'detail', 'tabs']
-const passed = computed(() => props.parent ? [] : Object.keys(slots).filter(n => !OWN.includes(n)))
+const passed = computed(() => up.value ? [] : Object.keys(slots).filter(n => !OWN.includes(n)))
 const narrow = useMediaQuery('(max-width: 1179px)')
 const { user } = useUserSession()
 const route = useRoute()
-// Settings pages get a way back to the Settings page, unless the page has its own.
-const backToSettings = computed(() => route.path.startsWith('/settings/') && !slots.leading)
+/** What the page sits under. Settings pages sit under Settings unless they name something closer. */
+const up = computed(() => props.parent ?? (route.path.startsWith('/settings/') ? { label: 'Settings', to: '/settings' } : undefined))
 // On a phone the open section can start out past the edge of the tab row.
 const sections = useTemplateRef<HTMLElement>('sections')
 onMounted(() => nextTick(() => sections.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' })))
@@ -45,20 +45,17 @@ const showTimers = computed(() => !!user.value && canAccess(user.value.role, 'pr
     <template v-for="name in passed" #[name]="scope" :key="name">
       <slot :name="name" v-bind="scope ?? {}" />
     </template>
-    <template v-if="parent" #left>
-      <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" :to="parent.to" class="min-w-0" :label="parent.label" :aria-label="`Back to ${parent.label}`" />
-    </template>
-    <template v-if="backToSettings" #leading>
-      <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/settings" aria-label="Back to settings" />
+    <template v-if="up" #left>
+      <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" :to="up.to" class="min-w-0" :label="up.label" :aria-label="`Back to ${up.label}`" />
     </template>
     <template #right>
-      <slot v-if="!parent && !narrow" name="right" />
+      <slot v-if="!up && !narrow" name="right" />
       <NewMenu />
       <TimerMenu v-if="showTimers" />
     </template>
   </UDashboardNavbar>
 
-  <div v-if="parent" class="shrink-0 border-b border-default px-4 sm:px-6">
+  <div v-if="up" class="shrink-0 border-b border-default px-4 sm:px-6">
     <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-4">
       <div class="min-w-0 flex-1 basis-80">
         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -82,7 +79,7 @@ const showTimers = computed(() => !!user.value && canAccess(user.value.role, 'pr
   <div v-else-if="slots.tabs" ref="sections" class="shrink-0 overflow-x-auto border-b border-default px-4 pt-1.5 sm:px-6">
     <slot name="tabs" />
   </div>
-  <div v-if="!parent && narrow && slots.right" class="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-default px-4 py-2 sm:px-6 empty:hidden">
+  <div v-if="!up && narrow && slots.right" class="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-default px-4 py-2 sm:px-6 empty:hidden">
     <slot name="right" />
   </div>
 </template>

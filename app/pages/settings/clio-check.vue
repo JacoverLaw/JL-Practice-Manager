@@ -59,7 +59,7 @@ async function run() {
     </template>
     <template #body>
       <div class="max-w-4xl space-y-6">
-        <p class="text-muted">
+        <p class="text-sm text-muted">
           Adds up the same totals from Clio and from this app and puts them side by side. It only reads; nothing is changed here or in Clio. Run it right after a copy from Clio, since anything entered in Clio since then will show as a difference.
         </p>
 
@@ -102,7 +102,7 @@ async function run() {
                 Today
               </h2>
             </template>
-            <table class="w-full text-sm">
+            <div class="overflow-x-auto"><table class="w-full min-w-[34rem] text-sm">
               <thead class="bg-elevated/50 text-muted">
                 <tr>
                   <th class="px-4 py-2 text-left font-medium" />
@@ -135,7 +135,7 @@ async function run() {
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </UCard>
 
           <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -147,7 +147,7 @@ async function run() {
                 A check mark means both sides agree. Where they differ, Clio's figure is on top and this app's is below.
               </p>
             </template>
-            <table class="w-full text-sm">
+            <div class="overflow-x-auto"><table class="w-full min-w-[34rem] text-sm">
               <thead class="bg-elevated/50 text-muted">
                 <tr>
                   <th class="px-4 py-2 text-left font-medium">
@@ -182,7 +182,7 @@ async function run() {
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </UCard>
 
           <UCard v-for="block in [{ title: 'Unpaid balance by client', what: 'clients', data: check.owing }, { title: 'Unbilled time and expenses by matter', what: 'matters', data: check.unbilled }]" :key="block.title" :ui="{ body: block.data.differ.length ? 'p-0 sm:p-0' : '' }">
@@ -196,7 +196,7 @@ async function run() {
               All {{ block.data.same.toLocaleString() }} {{ block.what }} with a balance match Clio.
             </p>
             <template v-else>
-              <table class="w-full text-sm">
+              <div class="overflow-x-auto"><table class="w-full min-w-[34rem] text-sm">
                 <thead class="bg-elevated/50 text-muted">
                   <tr>
                     <th class="px-4 py-2 text-left font-medium" />
@@ -227,7 +227,7 @@ async function run() {
                     </td>
                   </tr>
                 </tbody>
-              </table>
+              </table></div>
               <p class="px-4 py-2 text-xs text-muted">
                 {{ block.data.same.toLocaleString() }} other {{ block.what }} match.
               </p>
@@ -243,7 +243,7 @@ async function run() {
                 The preview of the Clio copy on the Integrations page says why each one was left out.
               </p>
             </template>
-            <table class="w-full text-sm">
+            <div class="overflow-x-auto"><table class="w-full min-w-[34rem] text-sm">
               <tbody class="divide-y divide-default">
                 <tr v-for="m in check.missingInvoices" :key="m.number">
                   <td class="px-4 py-2 font-medium">
@@ -260,7 +260,7 @@ async function run() {
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </UCard>
         </template>
       </div>

@@ -64,7 +64,7 @@ async function run() {
     </template>
     <template #body>
       <div class="max-w-3xl space-y-6">
-        <p class="text-muted">
+        <p class="text-sm text-muted">
           Clears the contacts, matters and money records so you can make one clean copy from Clio. Your settings and connections stay as they are.
         </p>
 
@@ -139,7 +139,7 @@ async function run() {
             <UButton color="error" icon="i-lucide-trash-2" :label="`Delete ${n(preview.total)} records and start fresh`" :disabled="!ready" :loading="busy" @click="run" />
           </div>
         </UCard>
-        <p v-else-if="!done" class="text-muted">
+        <p v-else-if="!done" class="text-sm text-muted">
           There is nothing to clear.
         </p>
       </div>

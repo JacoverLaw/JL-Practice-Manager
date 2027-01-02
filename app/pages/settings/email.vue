@@ -128,7 +128,7 @@ async function deleteTemplate() {
       <AppNavbar title="Email" />
     </template>
     <template #body>
-      <div class="grid gap-6 xl:grid-cols-2 items-start">
+      <div class="grid grid-cols-1 gap-6 xl:grid-cols-2 items-start">
         <UCard>
           <template #header>
             <div class="flex items-center justify-between gap-3">
@@ -146,7 +146,7 @@ async function deleteTemplate() {
           </template>
 
           <form class="space-y-4" @submit.prevent="save">
-            <UAlert color="info" variant="subtle" icon="i-lucide-info" title="Using Google Workspace or Gmail?">
+            <UAlert color="neutral" variant="subtle" icon="i-lucide-info" title="Using Google Workspace or Gmail?">
               <template #description>
                 <p>
                   Press the button to fill in Google's server, then use an app password, not your normal password. Create one at
@@ -173,7 +173,7 @@ async function deleteTemplate() {
 
             <div class="grid sm:grid-cols-6 gap-4">
               <UFormField label="Mail server" class="sm:col-span-3">
-                <UInput v-model="form.host" class="w-full font-mono" placeholder="smtp.gmail.com" spellcheck="false" />
+                <UInput v-model="form.host" class="w-full" placeholder="smtp.gmail.com" spellcheck="false" />
               </UFormField>
               <UFormField label="Security" class="sm:col-span-2">
                 <USelect v-model="form.security" :items="SECURITY" class="w-full" />
@@ -234,7 +234,7 @@ async function deleteTemplate() {
                     <span class="block text-sm font-medium text-highlighted truncate">{{ t.name }}</span>
                     <span class="block text-xs text-muted truncate">{{ t.subject }}</span>
                   </span>
-                  <UBadge v-if="t.isDefault" color="primary" variant="subtle" size="sm" label="Default" />
+                  <UBadge v-if="t.isDefault" color="neutral" variant="subtle" size="sm" label="Default" />
                   <UIcon name="i-lucide-chevron-right" class="size-4 text-muted" />
                 </button>
               </li>

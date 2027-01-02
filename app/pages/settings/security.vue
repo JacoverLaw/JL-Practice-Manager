@@ -81,12 +81,12 @@ async function changePassword() {
           </div>
         </template>
 
-        <p v-if="user?.totpEnabled" class="text-muted">
+        <p v-if="user?.totpEnabled" class="text-sm text-muted">
           You are asked for a code from your authenticator app each time you sign in.
         </p>
 
         <div v-else-if="!setup" class="space-y-4">
-          <p class="text-muted">
+          <p class="text-sm text-muted">
             Use an authenticator app such as 1Password, Google Authenticator or Authy to generate a code at each sign-in.
           </p>
           <UButton label="Set up authenticator" :loading="busy" @click="start" />
@@ -124,7 +124,7 @@ async function changePassword() {
             <UInput v-model="pw.again" type="password" autocomplete="new-password" required class="w-full" />
           </UFormField>
           <UAlert v-if="pwError" color="error" variant="subtle" :title="pwError" />
-          <UButton type="submit" label="Change password" :loading="pwBusy" />
+          <UButton type="submit" color="neutral" variant="outline" label="Change password" :loading="pwBusy" />
         </form>
       </UCard>
     </template>

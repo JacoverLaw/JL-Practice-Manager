@@ -168,7 +168,7 @@ const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 
         <UAlert
           v-if="preview.expenses.fromTime"
-          color="info"
+          color="neutral"
           variant="subtle"
           icon="i-lucide-arrow-right-left"
           :title="`${preview.expenses.fromTime.toLocaleString()} expenses were filed as time by an earlier import. Importing moves them to expenses and removes the mistaken time entries.`"

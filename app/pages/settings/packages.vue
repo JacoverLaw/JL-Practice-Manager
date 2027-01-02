@@ -101,7 +101,7 @@ const price = (t: Template) => [
       </AppNavbar>
     </template>
     <template #body>
-      <p class="text-muted max-w-2xl">
+      <p class="text-sm text-muted max-w-2xl">
         Standard pieces of work with a set fee. Choose one when opening a matter and its details and billing are filled in for you. Changing a package never changes matters already opened from it.
       </p>
 
@@ -109,10 +109,10 @@ const price = (t: Template) => [
         <UCard v-for="t in data.rows" :key="t.id" :class="t.archived ? 'opacity-60' : ''">
           <div class="flex items-start gap-2">
             <div class="flex-1 min-w-0">
-              <h2 class="font-semibold truncate">
+              <h2 class="font-semibold wrap-anywhere">
                 {{ t.name }}
               </h2>
-              <p class="text-lg font-semibold text-primary tabular-nums">
+              <p class="text-2xl font-semibold text-highlighted">
                 {{ price(t) }}
               </p>
             </div>
@@ -125,21 +125,21 @@ const price = (t: Template) => [
             {{ t.description }}
           </p>
           <div class="flex items-center gap-2 mt-4">
-            <span class="text-xs text-muted flex-1">Used on {{ t.matterCount }} {{ t.matterCount === 1 ? 'matter' : 'matters' }}</span>
+            <span class="text-sm text-muted flex-1">Used on {{ t.matterCount }} {{ t.matterCount === 1 ? 'matter' : 'matters' }}</span>
             <UButton color="neutral" variant="ghost" size="xs" :label="t.archived ? 'Restore' : 'Archive'" @click="setArchived(t, !t.archived)" />
             <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-pencil" label="Edit" @click="start(t)" />
           </div>
         </UCard>
       </div>
-      <div v-else class="rounded-lg border border-dashed border-default py-16 text-center">
-        <UIcon name="i-lucide-package" class="size-8 text-muted" />
+      <div v-else class="rounded-lg border border-default px-4 py-14 text-center">
+        <UIcon name="i-lucide-package" class="size-6 text-dimmed" />
         <p class="mt-2 font-medium">
           No packages yet
         </p>
         <p class="text-sm text-muted">
           Add one for each standard service, such as a one-class trademark application.
         </p>
-        <UButton class="mt-4" icon="i-lucide-plus" label="New package" @click="start('new')" />
+        <UButton class="mt-4" color="neutral" variant="outline" icon="i-lucide-plus" label="New package" @click="start('new')" />
       </div>
 
       <UModal v-model:open="open" :title="editing === 'new' ? 'New package' : 'Edit package'" description="A standard piece of work and what it costs." :ui="{ content: 'sm:max-w-2xl' }">
@@ -148,7 +148,7 @@ const price = (t: Template) => [
             <UFormField label="Package name" required>
               <UInput v-model="form.name" placeholder="e.g. Trademark application, one class" class="w-full" autofocus />
             </UFormField>
-            <div class="grid sm:grid-cols-3 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <UFormField label="Billing">
                 <USelect v-model="form.billingMode" :items="BILLING" class="w-full" />
               </UFormField>

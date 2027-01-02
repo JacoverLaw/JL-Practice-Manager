@@ -55,7 +55,7 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
     </template>
     <template #body>
       <div v-if="s" class="max-w-3xl space-y-4">
-        <p class="text-muted">
+        <p class="text-sm text-muted">
           The steps for moving from Clio to this app for good, in order. {{ day(s.lastClioDay) }} is the last day in Clio and the books here begin on {{ day(s.cutoverDay) }}. Everything before that stays as a record and is never entered in the books.
         </p>
 
@@ -82,7 +82,7 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
             <p>
               After your last entry in Clio, copy everything across once more.
             </p>
-            <p class="text-muted">
+            <p class="text-sm text-muted">
               {{ s.lastImport.at ? `Last copied ${when.format(new Date(s.lastImport.at))}.` : 'Nothing has been copied yet.' }}
             </p>
             <template #actions>
@@ -111,7 +111,7 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
               The highest invoice from Clio is {{ s.invoiceNumber.highestClio }}. The next invoice here will be {{ s.invoiceNumber.next }}.
             </p>
             <template v-if="!s.invoiceNumber.done" #actions>
-              <UButton :label="`Start at ${s.invoiceNumber.highestClio! + 1}`" :loading="busy === 'number'" :disabled="!isOwner" @click="continueNumbers" />
+              <UButton color="neutral" variant="outline" :label="`Start at ${s.invoiceNumber.highestClio! + 1}`" :loading="busy === 'number'" :disabled="!isOwner" @click="continueNumbers" />
             </template>
           </CutoverStep>
         </UCard>
@@ -135,7 +135,7 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
             <p>
               Take Clio Accounting's balance sheet for {{ day(s.lastClioDay) }} and type what each account held: bank, card, and anything owed. Date it {{ day(s.cutoverDay) }}. Unpaid invoices are not entered; on cash basis they become income when the money arrives.
             </p>
-            <p v-if="s.opening.done" class="text-muted">
+            <p v-if="s.opening.done" class="text-sm text-muted">
               Opening balances are recorded, dated {{ day(s.opening.date!) }}.
             </p>
             <p v-if="s.opening.entriesBefore" class="text-warning">
@@ -157,11 +157,11 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
             <p>
               Stops anything from being entered in the books with a 2026 date, so 2026 stays in Clio Accounting alone. Payments recorded on older invoices from now on must carry a 2027 date.
             </p>
-            <p v-if="s.lock.through" class="text-muted">
+            <p v-if="s.lock.through" class="text-sm text-muted">
               The books are closed through {{ day(s.lock.through) }}.
             </p>
             <template v-if="!s.lock.done" #actions>
-              <UButton label="Close the books" :loading="busy === 'lock'" :disabled="!isOwner || !s.started" @click="closeBooks" />
+              <UButton color="neutral" variant="outline" label="Close the books" :loading="busy === 'lock'" :disabled="!isOwner || !s.started" @click="closeBooks" />
               <span v-if="!s.started" class="text-sm text-muted">Available from {{ day(s.cutoverDay) }}.</span>
             </template>
           </CutoverStep>
@@ -173,7 +173,7 @@ const doneCount = computed(() => s.value ? [s.value.lastImport.done, s.value.inv
               Once you start working here, a copy from Clio could overwrite records with Clio's older version. Switching it off prevents that. The check against Clio keeps working, and you can switch copying back on here.
             </p>
             <template #actions>
-              <UButton v-if="!s.importOff" label="Switch off copying" :loading="busy === 'import'" :disabled="!isOwner" @click="setImport(true)" />
+              <UButton v-if="!s.importOff" color="neutral" variant="outline" label="Switch off copying" :loading="busy === 'import'" :disabled="!isOwner" @click="setImport(true)" />
               <UButton v-else color="neutral" variant="outline" label="Switch copying back on" :loading="busy === 'import'" :disabled="!isOwner" @click="setImport(false)" />
             </template>
           </CutoverStep>

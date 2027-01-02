@@ -11,26 +11,22 @@ definePageMeta({ area: 'settings' })
 const route = useRoute()
 const { data: statuses } = await useFetch<IntegrationStatus[]>('/api/integrations', { key: 'integrations', default: () => [] })
 
-const GROUPS = [
-  { title: 'Bank and books', items: [{ key: 'plaid', name: 'Bank feed', by: 'Plaid', icon: 'i-lucide-landmark' }] },
-  { title: 'Getting paid', items: [{ key: 'confido', name: 'Online invoice payments', by: 'Confido', icon: 'i-lucide-credit-card' }] },
-  { title: 'Paying vendors', items: [{ key: 'wise', name: 'International vendor payments', by: 'Wise', icon: 'i-lucide-globe' }, { key: 'bill', name: 'Vendor bill payments', by: 'BILL', icon: 'i-lucide-send' }] },
-  { title: 'Capturing time', items: [{ key: 'google', name: 'Gmail and Calendar', by: 'Google', icon: 'i-lucide-mail-search' }] },
-  { title: 'Client folders', items: [{ key: 'drive', name: 'Client and matter folders', by: 'Google Drive', icon: 'i-lucide-folder-tree' }] },
-  { title: 'Notes and tasks', items: [{ key: 'notion', name: 'Notes and tasks', by: 'Notion', icon: 'i-lucide-notebook-pen' }] },
-  { title: 'Claude', items: [{ key: 'anthropic', name: 'Receipt scanning and Ask your books', by: 'Claude', icon: 'i-lucide-sparkles' }] },
-  { title: 'Moving from Clio', items: [{ key: 'clio', name: 'Clio import', by: 'Clio', icon: 'i-lucide-import' }] }
+const ITEMS = [
+  { key: 'plaid', name: 'Bank feed', by: 'Plaid', icon: 'i-lucide-landmark' },
+  { key: 'confido', name: 'Online invoice payments', by: 'Confido', icon: 'i-lucide-credit-card' },
+  { key: 'wise', name: 'International vendor payments', by: 'Wise', icon: 'i-lucide-globe' },
+  { key: 'bill', name: 'Vendor bill payments', by: 'BILL', icon: 'i-lucide-send' },
+  { key: 'google', name: 'Gmail and Calendar', by: 'Google', icon: 'i-lucide-mail-search' },
+  { key: 'drive', name: 'Client and matter folders', by: 'Google Drive', icon: 'i-lucide-folder-tree' },
+  { key: 'notion', name: 'Notes and tasks', by: 'Notion', icon: 'i-lucide-notebook-pen' },
+  { key: 'anthropic', name: 'Receipt scanning and Ask your books', by: 'Claude', icon: 'i-lucide-sparkles' },
+  { key: 'clio', name: 'Clio import', by: 'Clio', icon: 'i-lucide-import' }
 ] as const
-type Key = typeof GROUPS[number]['items'][number]['key']
-const KEYS = GROUPS.flatMap(g => g.items.map(i => i.key)) as Key[]
+type Key = typeof ITEMS[number]['key']
+const KEYS = ITEMS.map(i => i.key) as Key[]
 
 const statusOf = (key: Key) => statuses.value?.find(s => s.key === key)
-const STATE = {
-  ok: { color: 'success', dot: 'bg-success' },
-  test: { color: 'warning', dot: 'bg-warning' },
-  attention: { color: 'error', dot: 'bg-error' },
-  off: { color: 'neutral', dot: 'bg-(--ui-border-accented)' }
-} as const
+const STATE = { ok: 'success', test: 'warning', attention: 'error', off: 'neutral' } as const
 
 /** Opens what the address asks for; else the first one needing attention; else the first. */
 const selected = computed<Key>(() => {
@@ -42,6 +38,8 @@ const choose = (key: Key) => navigateTo({ query: { i: key } }, { replace: true }
 
 const needs = computed(() => (statuses.value ?? []).filter(s => s.state === 'attention').length)
 const working = computed(() => (statuses.value ?? []).filter(s => s.state === 'ok' || s.state === 'test').length)
+// On phones and tablets the list is one menu, so the chosen service's settings are on the first screen.
+const menu = computed(() => ITEMS.map(i => ({ value: i.key, icon: i.icon, label: `${i.name}${statusOf(i.key) ? ` · ${statusOf(i.key)!.label}` : ''}` })))
 </script>
 
 <template>
@@ -57,30 +55,27 @@ const working = computed(() => (statuses.value ?? []).filter(s => s.state === 'o
               · <span class="text-error font-medium">{{ needs }} {{ needs === 1 ? 'needs' : 'need' }} attention</span>
             </template>
           </p>
-          <div v-for="g in GROUPS" :key="g.title" class="space-y-1">
-            <h3 class="px-1 text-xs font-medium uppercase tracking-wide text-muted">
-              {{ g.title }}
-            </h3>
-            <button
-              v-for="item in g.items"
-              :key="item.key"
-              type="button"
-              class="w-full rounded-lg border px-3 py-2.5 text-left transition-colors bg-default focus-visible:outline-2 focus-visible:outline-primary"
-              :class="item.key === selected ? 'border-primary ring-1 ring-primary' : 'border-default hover:bg-elevated/50'"
-              :aria-current="item.key === selected ? 'page' : undefined"
-              @click="choose(item.key)"
-            >
-              <div class="flex items-center gap-2">
-                <UIcon :name="item.icon" class="size-4 text-muted shrink-0" />
-                <span class="font-medium text-highlighted flex-1 truncate">{{ item.name }}</span>
-                <UBadge v-if="statusOf(item.key)" :color="STATE[statusOf(item.key)!.state].color" variant="subtle" size="sm" :label="statusOf(item.key)!.label" />
-              </div>
-              <div class="mt-1 flex items-start gap-2 text-xs text-muted">
-                <span class="mt-1 size-1.5 rounded-full shrink-0" :class="STATE[statusOf(item.key)?.state ?? 'off'].dot" aria-hidden="true" />
-                <span class="min-w-0"><span class="text-default">{{ item.by }}</span> · {{ statusOf(item.key)?.detail }}</span>
-              </div>
-            </button>
-          </div>
+          <USelect :model-value="selected" :items="menu" class="w-full lg:hidden" aria-label="Integration" @update:model-value="v => choose(v as Key)" />
+          <ul class="hidden lg:block divide-y divide-default rounded-lg border border-default">
+            <li v-for="item in ITEMS" :key="item.key" class="first:*:rounded-t-lg last:*:rounded-b-lg">
+              <button
+                type="button"
+                class="flex w-full items-start gap-3 px-4 py-3 text-left"
+                :class="item.key === selected ? 'bg-elevated' : 'hover:bg-elevated/50'"
+                :aria-current="item.key === selected ? 'page' : undefined"
+                @click="choose(item.key)"
+              >
+                <UIcon :name="item.icon" class="mt-0.5 size-4 text-muted shrink-0" />
+                <span class="min-w-0 flex-1 text-sm">
+                  <span class="flex items-start gap-2">
+                    <span class="flex-1 font-medium text-highlighted">{{ item.name }}</span>
+                    <UBadge v-if="statusOf(item.key)" :color="STATE[statusOf(item.key)!.state]" variant="subtle" size="sm" :label="statusOf(item.key)!.label" />
+                  </span>
+                  <span class="mt-0.5 block text-muted">{{ item.by }} · {{ statusOf(item.key)?.detail }}</span>
+                </span>
+              </button>
+            </li>
+          </ul>
         </nav>
 
         <div class="w-full min-w-0 flex-1">

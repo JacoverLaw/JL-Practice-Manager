@@ -215,12 +215,9 @@ async function reload() {
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar title="Match matters to Notion">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/settings/integrations?i=notion" aria-label="Back to integrations" />
-        </template>
+      <AppNavbar title="Match matters to Notion" :parent="{ label: 'Integrations', to: '/settings/integrations?i=notion' }">
         <template #right>
-          <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" label="Read Notion again" :loading="reloading" class="hidden md:inline-flex" @click="reload" />
+          <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" label="Read Notion again" :loading="reloading" @click="reload" />
           <UButton color="neutral" variant="outline" icon="i-lucide-clipboard-paste" label="Paste the names sheet" @click="pasting = true; pasteResult = null" />
           <UButton icon="i-lucide-save" :label="changed ? `Save ${changed} change${changed === 1 ? '' : 's'}` : 'Save'" :disabled="!changed" :loading="saving" @click="save" />
         </template>
@@ -234,6 +231,7 @@ async function reload() {
       <template v-else-if="data">
         <UAlert
           v-if="!data.ready"
+          class="shrink-0"
           color="warning"
           variant="subtle"
           icon="i-lucide-plug"
@@ -241,7 +239,7 @@ async function reload() {
           description="Names can still be set here, but pages and tags can only be chosen once Notion is connected."
           :actions="[{ label: 'Open Notion settings', to: '/settings/integrations?i=notion', color: 'neutral', variant: 'outline' }]"
         />
-        <UAlert v-if="data.problem" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="data.problem" />
+        <UAlert v-if="data.problem" class="shrink-0" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="data.problem" />
 
         <p class="text-muted max-w-3xl text-sm">
           Each matter has one page in the Client Hub and one tag on its tasks, both under the same short name.
@@ -256,11 +254,11 @@ async function reload() {
           <span class="text-sm text-muted flex-1">
             {{ counts.tied }} of {{ matters.length }} matters tied · {{ counts.withPage }} with a page · {{ spare.length }} Client Hub page{{ spare.length === 1 ? '' : 's' }} not used
           </span>
-          <UButton v-if="solid.length" color="primary" variant="soft" icon="i-lucide-wand-sparkles" :label="`Accept ${solid.length} proposal${solid.length === 1 ? '' : 's'}`" @click="acceptAll" />
+          <UButton v-if="solid.length" color="neutral" variant="outline" icon="i-lucide-wand-sparkles" :label="`Accept ${solid.length} proposal${solid.length === 1 ? '' : 's'}`" @click="acceptAll" />
         </div>
 
         <div class="shrink-0 overflow-x-auto rounded-lg border border-default">
-          <table class="w-full text-sm">
+          <table class="w-full min-w-[52rem] text-sm">
             <thead class="bg-elevated/50 text-left text-muted">
               <tr>
                 <th class="px-3 py-2 font-medium">
@@ -279,10 +277,10 @@ async function reload() {
               </tr>
             </thead>
             <tbody class="divide-y divide-default">
-              <tr v-for="m in rows" :key="m.id" :class="drafts[m.id] ? 'bg-primary/5' : ''">
+              <tr v-for="m in rows" :key="m.id" :class="drafts[m.id] ? 'bg-elevated/60' : ''">
                 <td class="px-3 py-2 align-top">
                   <div class="flex items-baseline gap-2">
-                    <span class="font-mono text-xs text-muted w-8 shrink-0">#{{ m.number }}</span>
+                    <span class="tabular-nums text-xs text-muted whitespace-nowrap shrink-0">#{{ m.number }}</span>
                     <div class="min-w-0">
                       <NuxtLink :to="`/matters/${m.id}`" class="font-medium text-highlighted hover:underline">{{ m.clientName }}</NuxtLink>
                       <div class="text-muted truncate max-w-64">
@@ -312,7 +310,7 @@ async function reload() {
                   </td>
                 </template>
                 <td class="px-3 py-2 align-top text-right whitespace-nowrap">
-                  <UButton v-if="offer(m)" color="primary" variant="soft" size="xs" label="Accept" @click="accept(m)" />
+                  <UButton v-if="offer(m)" color="neutral" variant="outline" size="xs" label="Accept" @click="accept(m)" />
                   <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :aria-label="`Change ${m.clientName}, ${m.title}`" @click="edit(m)" />
                 </td>
               </tr>
@@ -352,7 +350,7 @@ async function reload() {
           </div>
           <ul v-if="showWrong && activity.wrong.length" class="divide-y divide-default max-h-72 overflow-y-auto border-t border-default">
             <li v-for="w in activity.wrong" :key="w.pageId" class="px-4 py-2 flex items-center gap-2 text-sm">
-              <span class="font-mono text-xs text-muted w-8 shrink-0">#{{ w.number }}</span>
+              <span class="tabular-nums text-xs text-muted whitespace-nowrap shrink-0">#{{ w.number }}</span>
               <span class="flex-1 truncate">{{ w.pageTitle }}</span>
               <span class="text-muted">{{ w.now || 'blank' }} → <span class="text-highlighted">{{ w.want }}</span></span>
             </li>
