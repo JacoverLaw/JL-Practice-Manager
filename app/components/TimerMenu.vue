@@ -149,7 +149,7 @@ const addingMatter = ref(false)
         >
           <span class="font-mono tabular-nums" :class="shown.startedAt ? 'text-primary font-semibold' : 'text-muted'">{{ clock(shown) }}</span>
           <span class="hidden md:inline truncate max-w-48 text-muted">{{ shown.matterLabel || shown.description || 'No matter yet' }}</span>
-          <UBadge v-if="timers.length > 1" color="neutral" variant="subtle" size="sm" :label="String(timers.length)" />
+          <UBadge v-if="timers.length > 1" color="neutral" variant="subtle" size="sm" class="hidden sm:inline-flex" :label="String(timers.length)" />
           <UIcon name="i-lucide-chevron-down" class="size-4 text-dimmed shrink-0" />
         </button>
       </div>

@@ -93,8 +93,8 @@ const nobodyAddressed = computed(() => draft.value.length > 0 && !draft.value.so
 <template>
   <UCard v-if="data">
     <template #header>
-      <div class="flex items-center gap-3">
-        <div class="flex-1 min-w-0">
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="flex-1 basis-52 min-w-0">
           <h2 class="font-semibold">
             Invoice recipients
           </h2>

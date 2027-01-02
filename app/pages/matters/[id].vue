@@ -185,18 +185,19 @@ const showConflict = ref(false)
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="matter.title">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/matters" aria-label="Back to matters" />
-        </template>
+      <AppNavbar :title="matter.title" :parent="{ label: 'Matters', to: '/matters' }">
         <template #trailing>
-          <span class="font-mono text-sm text-muted" title="Matter number">#{{ matter.number }}</span>
           <UDropdownMenu :items="statusMenu">
             <UButton :color="(data!.status.color as any)" variant="subtle" size="xs" :label="data!.status.name" trailing-icon="i-lucide-chevron-down" />
           </UDropdownMenu>
         </template>
+        <template #detail>
+          <NuxtLink :to="`/contacts/${data!.client.id}`" class="text-default font-medium hover:underline">{{ data!.client.displayName }}</NuxtLink>
+          <span title="Matter number">{{ matter.number }}</span>
+          <span v-if="matter.practiceArea">{{ matter.practiceArea }}</span>
+        </template>
         <template #right>
-          <UButton v-if="matter.driveFolderId" color="neutral" variant="outline" icon="i-lucide-folder-open" label="Drive" trailing-icon="i-lucide-external-link" :to="driveFolderUrl(matter.driveFolderId)" target="_blank" class="hidden md:inline-flex" title="Open this matter's folder in Google Drive" />
+          <UButton v-if="matter.driveFolderId" color="neutral" variant="outline" icon="i-lucide-folder-open" label="Drive" trailing-icon="i-lucide-external-link" :to="driveFolderUrl(matter.driveFolderId)" target="_blank" title="Open this matter's folder in Google Drive" />
           <UButton color="neutral" variant="outline" icon="i-lucide-timer" label="Start timer" class="hidden md:inline-flex" @click="startTimer" />
           <UDropdownMenu
             :items="[[
@@ -213,33 +214,25 @@ const showConflict = ref(false)
           </UDropdownMenu>
           <UButton color="neutral" variant="outline" icon="i-lucide-pencil" label="Edit" @click="startEdit" />
         </template>
+        <template #tabs>
+          <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="sm" class="w-max -mx-2.5" :ui="{ list: 'border-b-0 mb-0 pt-0' }" />
+        </template>
       </AppNavbar>
-      <UDashboardToolbar>
-        <template #left>
-          <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="sm" class="-mb-px" />
-        </template>
-        <template #right>
-          <span class="hidden lg:inline text-sm text-muted truncate">
-            <NuxtLink :to="`/contacts/${data!.client.id}`" class="text-highlighted font-medium hover:underline">{{ data!.client.displayName }}</NuxtLink>
-            <span v-if="matter.practiceArea"> · {{ matter.practiceArea }}</span>
-          </span>
-        </template>
-      </UDashboardToolbar>
     </template>
 
     <template #body>
       <div v-show="tab === 'overview'" class="space-y-6">
         <MatterMoney :money="money" :billing-mode="matter.billingMode" :starting="startingInvoice" @invoice="startInvoice" @open="open" />
 
-        <div class="grid gap-6 lg:grid-cols-3">
-          <div class="lg:col-span-2 space-y-6">
+        <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div class="min-w-0 space-y-6">
             <UCard>
               <template #header>
                 <div class="flex items-center justify-between gap-3">
                   <h2 class="font-semibold">
                     Recent activity
                   </h2>
-                  <UButton color="neutral" variant="ghost" size="xs" label="Timeline" trailing-icon="i-lucide-arrow-right" @click="tab = 'timeline'" />
+                  <UButton color="neutral" variant="ghost" size="xs" label="Timeline" trailing-icon="i-lucide-chevron-right" @click="tab = 'timeline'" />
                 </div>
               </template>
               <MatterActivity ref="recent" :matter-id="matter.id" compact @all="tab = 'timeline'" />
@@ -252,7 +245,7 @@ const showConflict = ref(false)
                     Open tasks
                     <span v-if="notionOk && notion!.tasks.length" class="ml-1 text-muted font-normal tabular-nums">{{ notion!.tasks.length }}</span>
                   </h2>
-                  <UButton color="neutral" variant="ghost" size="xs" label="Tasks" trailing-icon="i-lucide-arrow-right" @click="tab = 'tasks'" />
+                  <UButton color="neutral" variant="ghost" size="xs" label="Tasks" trailing-icon="i-lucide-chevron-right" @click="tab = 'tasks'" />
                 </div>
               </template>
               <NotionState :notion="notion" :loading="notionLoading" :matter-number="matter.number" @created="reloadNotion" />
@@ -391,7 +384,7 @@ const showConflict = ref(false)
                     <NuxtLink :to="`/contacts/${data!.client.id}`" class="font-medium text-highlighted hover:underline truncate">
                       {{ data!.client.displayName }}
                     </NuxtLink>
-                    <UBadge color="primary" variant="subtle" size="sm" label="Client" />
+                    <UBadge color="neutral" variant="subtle" size="sm" label="Client" />
                   </div>
                   <div v-if="data!.client.email || data!.client.phone" class="text-sm text-muted flex flex-wrap gap-x-3">
                     <a v-if="data!.client.email" :href="`mailto:${data!.client.email}`" class="hover:underline truncate">{{ data!.client.email }}</a>
@@ -473,7 +466,7 @@ const showConflict = ref(false)
             <span class="font-medium text-highlighted tabular-nums">{{ formatCents(money.outstanding.cents) }}</span> is owed on this matter.
           </p>
           <UButton v-if="money.drafts.latestId" color="neutral" variant="outline" label="Open draft" :to="`/billing/${money.drafts.latestId}`" />
-          <UButton v-else icon="i-lucide-file-plus" label="Start invoice" :disabled="!money.unbilled.totalCents" :loading="startingInvoice" @click="startInvoice" />
+          <UButton v-else color="neutral" variant="outline" icon="i-lucide-file-plus" label="Start invoice" :disabled="!money.unbilled.totalCents" :loading="startingInvoice" @click="startInvoice" />
         </div>
         <MatterInvoices :matter-id="matter.id" />
         <InvoiceRecipients :matter-id="matter.id" class="max-w-3xl" />

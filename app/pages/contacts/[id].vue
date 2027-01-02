@@ -41,13 +41,14 @@ async function setArchived(archived: boolean) {
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="contact.displayName">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/contacts" aria-label="Back to contacts" />
-        </template>
+      <AppNavbar :title="contact.displayName" :parent="{ label: 'Contacts', to: '/contacts' }">
         <template #trailing>
           <UBadge v-if="data!.clientStatus" :color="CLIENT_STATUSES[data!.clientStatus].color" variant="subtle" :label="CLIENT_STATUSES[data!.clientStatus].label" />
           <UBadge v-if="contact.archived" color="neutral" variant="subtle" label="Archived" />
+        </template>
+        <template #detail>
+          <a v-if="contact.email" :href="`mailto:${contact.email}`" class="wrap-anywhere hover:underline">{{ contact.email }}</a>
+          <a v-if="contact.phone" :href="`tel:${contact.phone}`" class="hover:underline">{{ contact.phone }}</a>
         </template>
         <template #right>
           <UButton v-if="contact.driveFolderId" color="neutral" variant="outline" icon="i-lucide-folder-open" label="Drive" trailing-icon="i-lucide-external-link" :to="driveFolderUrl(contact.driveFolderId)" target="_blank" title="Open this client's folder in Google Drive" />
@@ -65,66 +66,28 @@ async function setArchived(archived: boolean) {
     </template>
 
     <template #body>
-      <div class="grid gap-6 lg:grid-cols-3">
-        <UCard class="lg:col-span-1 h-fit">
-          <dl class="space-y-3 text-sm">
-            <div>
-              <dt class="text-muted">
-                Type
-              </dt>
-              <dd>
-                {{ contact.type === 'company' ? 'Company' : 'Person' }}
-                <UBadge v-if="contact.isVendor" color="neutral" variant="subtle" size="sm" label="Vendor" class="ml-1" />
-              </dd>
-            </div>
-            <div v-if="data!.company">
-              <dt class="text-muted">
-                Company
-              </dt>
-              <dd>
-                <ULink :to="`/contacts/${data!.company.id}`" class="text-primary">
-                  {{ data!.company.displayName }}
-                </ULink>
-                <span v-if="contact.jobTitle" class="text-muted"> · {{ contact.jobTitle }}</span>
-              </dd>
-            </div>
-            <div v-if="contact.email">
-              <dt class="text-muted">
-                Email
-              </dt>
-              <dd>
-                <a :href="`mailto:${contact.email}`" class="text-primary">{{ contact.email }}</a>
-              </dd>
-            </div>
-            <div v-if="contact.phone">
-              <dt class="text-muted">
-                Phone
-              </dt>
-              <dd>{{ contact.phone }}</dd>
-            </div>
-            <div v-if="contact.address">
-              <dt class="text-muted">
-                Address
-              </dt>
-              <dd class="whitespace-pre-line">
-                {{ contact.address }}
-              </dd>
-            </div>
-            <div v-if="contact.notes">
-              <dt class="text-muted">
-                Notes
-              </dt>
-              <dd class="whitespace-pre-line">
-                {{ contact.notes }}
-              </dd>
-            </div>
-          </dl>
-        </UCard>
-
-        <div class="lg:col-span-2 space-y-6">
-          <ClientRate v-if="canBilling && isClient" :client-id="contact.id" :client-name="contact.displayName" />
-
-          <InvoiceRecipients v-if="canBilling && isClient" :client-id="contact.id" />
+      <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div class="min-w-0 space-y-6">
+          <UCard :ui="{ body: 'p-0 sm:p-0' }">
+            <template #header>
+              <h2 class="font-semibold">
+                Matters
+              </h2>
+            </template>
+            <ul v-if="data!.matters.length" class="divide-y divide-default">
+              <li v-for="m in data!.matters" :key="m.id + m.role">
+                <NuxtLink :to="`/matters/${m.id}`" class="flex items-center gap-3 px-4 py-3 hover:bg-elevated/50">
+                  <span class="text-sm text-muted tabular-nums shrink-0 hidden sm:inline">{{ m.number }}</span>
+                  <span class="flex-1 min-w-0 font-medium text-highlighted">{{ m.role === 'Client' ? m.title : matterLabel(m) }}</span>
+                  <UBadge color="neutral" variant="outline" :label="m.role" />
+                  <UBadge :color="(m.statusColor as any)" variant="subtle" :label="m.status" />
+                </NuxtLink>
+              </li>
+            </ul>
+            <p v-else class="px-4 py-6 text-muted text-sm">
+              Not tied to any matters yet.
+            </p>
+          </UCard>
 
           <VendorBills v-if="canBills" :vendor-id="contact.id" :is-vendor="contact.isVendor" />
 
@@ -143,27 +106,6 @@ async function setArchived(archived: boolean) {
                 </NuxtLink>
               </li>
             </ul>
-          </UCard>
-
-          <UCard :ui="{ body: 'p-0 sm:p-0' }">
-            <template #header>
-              <h2 class="font-semibold">
-                Matters
-              </h2>
-            </template>
-            <ul v-if="data!.matters.length" class="divide-y divide-default">
-              <li v-for="m in data!.matters" :key="m.id + m.role">
-                <NuxtLink :to="`/matters/${m.id}`" class="flex items-center gap-3 px-4 py-3 hover:bg-elevated/50">
-                  <span class="font-mono text-sm text-muted w-10 shrink-0">#{{ m.number }}</span>
-                  <span class="flex-1 truncate font-medium text-highlighted">{{ m.role === 'Client' ? m.title : matterLabel(m) }}</span>
-                  <UBadge color="neutral" variant="outline" :label="m.role" />
-                  <UBadge :color="(m.statusColor as any)" variant="subtle" :label="m.status" />
-                </NuxtLink>
-              </li>
-            </ul>
-            <p v-else class="px-4 py-6 text-muted text-sm">
-              Not tied to any matters yet.
-            </p>
           </UCard>
 
           <template v-if="notionStatus === 'pending' && data!.matters.some(m => m.role === 'Client')">
@@ -186,7 +128,7 @@ async function setArchived(archived: boolean) {
               <div v-else class="space-y-4">
                 <template v-for="m in notionMatters" :key="m.matterId">
                   <div v-if="m.tasks.length">
-                    <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=tasks`" class="text-xs font-medium uppercase tracking-wide text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
+                    <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=tasks`" class="text-sm font-medium text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
                     <NotionTasks :tasks="m.tasks" />
                   </div>
                 </template>
@@ -203,7 +145,7 @@ async function setArchived(archived: boolean) {
                 <template v-for="m in notionMatters" :key="m.matterId">
                   <div v-if="m.pageUrl">
                     <div class="flex items-center justify-between gap-2">
-                      <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=notes`" class="text-xs font-medium uppercase tracking-wide text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
+                      <NuxtLink v-if="several" :to="`/matters/${m.matterId}?tab=notes`" class="text-sm font-medium text-muted hover:text-default">{{ m.notionName || m.matterTitle }}</NuxtLink>
                       <span v-else />
                       <UButton color="neutral" variant="ghost" size="xs" label="Open in Notion" trailing-icon="i-lucide-external-link" :to="m.pageUrl" target="_blank" />
                     </div>
@@ -237,6 +179,72 @@ async function setArchived(archived: boolean) {
               No people are linked to this company. Set the company on a person to list them here.
             </p>
           </UCard>
+        </div>
+
+        <div class="min-w-0 space-y-6">
+          <UCard>
+            <template #header>
+              <h2 class="font-semibold">
+                Details
+              </h2>
+            </template>
+            <dl class="space-y-3 text-sm">
+              <div>
+                <dt class="text-muted">
+                  Type
+                </dt>
+                <dd>
+                  {{ contact.type === 'company' ? 'Company' : 'Person' }}
+                  <UBadge v-if="contact.isVendor" color="neutral" variant="subtle" size="sm" label="Vendor" class="ml-1" />
+                </dd>
+              </div>
+              <div v-if="data!.company">
+                <dt class="text-muted">
+                  Company
+                </dt>
+                <dd>
+                  <ULink :to="`/contacts/${data!.company.id}`" class="text-primary">
+                    {{ data!.company.displayName }}
+                  </ULink>
+                  <span v-if="contact.jobTitle" class="text-muted"> · {{ contact.jobTitle }}</span>
+                </dd>
+              </div>
+              <div v-if="contact.email">
+                <dt class="text-muted">
+                  Email
+                </dt>
+                <dd>
+                  <a :href="`mailto:${contact.email}`" class="text-primary">{{ contact.email }}</a>
+                </dd>
+              </div>
+              <div v-if="contact.phone">
+                <dt class="text-muted">
+                  Phone
+                </dt>
+                <dd>{{ contact.phone }}</dd>
+              </div>
+              <div v-if="contact.address">
+                <dt class="text-muted">
+                  Address
+                </dt>
+                <dd class="whitespace-pre-line">
+                  {{ contact.address }}
+                </dd>
+              </div>
+              <div v-if="contact.notes">
+                <dt class="text-muted">
+                  Notes
+                </dt>
+                <dd class="whitespace-pre-line">
+                  {{ contact.notes }}
+                </dd>
+              </div>
+            </dl>
+          </UCard>
+
+          <ClientRate v-if="canBilling && isClient" :client-id="contact.id" :client-name="contact.displayName" />
+
+          <InvoiceRecipients v-if="canBilling && isClient" :client-id="contact.id" />
         </div>
       </div>
 

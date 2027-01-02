@@ -164,7 +164,7 @@ async function save() {
               1. Client
             </h2>
           </template>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <PickOrAdd
               v-model="clientId"
               kind="client"
@@ -174,7 +174,7 @@ async function save() {
               @created="c => remember(c.id, c.label)"
               placeholder="Search your contacts"
               icon="i-lucide-search"
-              class="flex-1"
+              class="w-full sm:w-auto sm:flex-1"
             />
             <UButton color="neutral" variant="outline" icon="i-lucide-plus" label="New contact" @click="adding = { target: 'client', type: 'company' }" />
           </div>
@@ -204,7 +204,7 @@ async function save() {
             </div>
           </template>
           <div class="space-y-2">
-            <div v-for="(p, i) in parties" :key="i" class="flex gap-2">
+            <div v-for="(p, i) in parties" :key="i" class="flex flex-wrap gap-2">
               <PickOrAdd
                 v-model="p.contactId"
                 kind="contact"
@@ -213,9 +213,9 @@ async function save() {
                 virtualize
                 @created="c => remember(c.id, c.label)"
                 placeholder="Search your contacts"
-                class="flex-1"
+                class="w-full sm:w-auto sm:flex-1"
               />
-              <USelect v-model="p.role" :items="[...MATTER_ROLES]" class="w-48" />
+              <USelect v-model="p.role" :items="[...MATTER_ROLES]" class="flex-1 sm:flex-none sm:w-48" />
               <UButton color="neutral" variant="ghost" icon="i-lucide-plus" aria-label="Add a new contact for this row" @click="adding = { target: i, type: 'person' }" />
               <UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Remove this party" @click="parties.splice(i, 1)" />
             </div>

@@ -41,8 +41,8 @@ function submit() {
 
 <template>
   <UCard v-if="data">
-    <div class="flex items-center gap-3">
-      <div class="flex-1 min-w-0">
+    <div class="flex flex-wrap items-center gap-3">
+      <div class="flex-1 basis-52 min-w-0">
         <h2 class="font-semibold">
           Hourly rate
         </h2>

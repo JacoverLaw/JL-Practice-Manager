@@ -7,6 +7,8 @@ export type DataColumn<T> = TableColumn<T> & {
   sortable?: boolean
   /** Cannot be hidden or resized. */
   fixed?: boolean
+  /** Long text: takes a second line when the list is short of room, instead of pushing other columns out of view. */
+  wrap?: boolean
   /** Off until switched on in the Columns menu. */
   hidden?: boolean
 }

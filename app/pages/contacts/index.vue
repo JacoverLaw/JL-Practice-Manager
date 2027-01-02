@@ -26,12 +26,12 @@ const query = computed(() => ({
   type: type.value === 'all' ? undefined : type.value,
   archived: String(archived.value)
 }))
-const { data, status, refresh } = await useFetch<{ rows: Row[] }>('/api/contacts', { query, watch: false })
+const { data, status, error, refresh } = await useFetch<{ rows: Row[] }>('/api/contacts', { query, watch: false })
 watchDebounced(query, () => refresh(), { debounce: 200 })
 
 const adding = ref(false)
 const columns: DataColumn<Row>[] = [
-  { accessorKey: 'displayName', header: 'Name' },
+  { accessorKey: 'displayName', header: 'Name', wrap: true },
   { id: 'type', accessorFn: r => r.type === 'company' ? 'Company' : 'Person', header: 'Type', hidden: true },
   { id: 'jobTitle', accessorFn: r => r.jobTitle ?? '', header: 'Job title', hidden: true },
   { id: 'email', accessorFn: r => r.email ?? '', header: 'Email' },
@@ -54,20 +54,19 @@ async function onSaved(c: { id: string }) {
           <UButton icon="i-lucide-plus" label="New contact" @click="adding = true" />
         </template>
       </AppNavbar>
-      <UDashboardToolbar>
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by name, email or phone" class="w-72" />
+      <UDashboardToolbar class="justify-start max-sm:flex-wrap max-sm:py-2">
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Filter by name, email or phone" class="w-full sm:w-72" />
         <USelect
           v-model="type"
           :items="[{ label: 'People and companies', value: 'all' }, { label: 'People', value: 'person' }, { label: 'Companies', value: 'company' }]"
-          class="w-52"
+          class="flex-1 sm:flex-none sm:w-52"
         />
         <USelect
           v-model="clientStatus"
           :items="[{ label: 'Any status', value: 'all' }, ...Object.entries(CLIENT_STATUSES).map(([value, s]) => ({ label: s.label, value }))]"
-          class="w-48"
+          class="flex-1 sm:flex-none sm:w-48"
         />
         <USwitch v-model="archived" label="Archived" />
-        <span class="ml-auto text-sm text-muted">{{ data?.rows.length ?? 0 }} shown</span>
       </UDashboardToolbar>
     </template>
 
@@ -77,10 +76,15 @@ async function onSaved(c: { id: string }) {
         :data="data?.rows ?? []"
         :columns="columns"
         :loading="status === 'pending'"
+        :failed="!!error"
+        @retry="refresh()"
         @select="(_e, row) => navigateTo(`/contacts/${row.original.id}`)"
       >
+        <template #toolbar>
+          <span v-if="!error" class="text-sm text-muted">{{ data?.rows.length ?? 0 }} {{ data?.rows.length === 1 ? 'contact' : 'contacts' }}</span>
+        </template>
         <template #displayName-cell="{ row }">
-          <div class="flex items-center gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-44">
             <UIcon :name="row.original.type === 'company' ? 'i-lucide-building-2' : 'i-lucide-user'" class="size-4 text-muted shrink-0" />
             <span class="font-medium text-highlighted">{{ row.original.displayName }}</span>
             <span v-if="row.original.jobTitle" class="text-muted">{{ row.original.jobTitle }}</span>
