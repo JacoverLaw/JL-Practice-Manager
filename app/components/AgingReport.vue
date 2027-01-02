@@ -46,20 +46,20 @@ const itemLink = (id: string) => receivables.value ? `/billing/${id}` : { path: 
           </p>
         </div>
         <div class="text-right">
-          <p class="text-xs text-muted">
+          <p class="text-sm text-muted">
             {{ receivables ? 'Clients owe' : 'The firm owes' }}
           </p>
-          <p class="font-semibold tabular-nums" :data-testid="`${kind}-total`">
+          <p class="text-2xl font-semibold text-highlighted" :data-testid="`${kind}-total`">
             {{ formatCents(report.owedCents) }}
           </p>
         </div>
       </div>
     </template>
     <div v-if="report.groups.length" class="overflow-x-auto">
-      <table class="w-full text-sm" :data-testid="`report-${kind}`">
+      <table class="w-full min-w-[40rem] text-sm" :data-testid="`report-${kind}`">
         <thead class="bg-elevated/50 text-muted">
           <tr>
-            <th class="px-4 py-2 text-left font-medium">
+            <th class="min-w-52 px-4 py-2 text-left font-medium">
               {{ receivables ? 'Client' : 'Vendor' }}
             </th>
             <th v-for="b in BUCKETS" :key="b.key" class="px-3 py-2 text-right font-medium whitespace-nowrap">
@@ -74,8 +74,10 @@ const itemLink = (id: string) => receivables.value ? `/billing/${id}` : { path: 
           <template v-for="g in report.groups" :key="g.id">
             <tr class="border-t border-default hover:bg-elevated/30 cursor-pointer" @click="open[g.id] = !open[g.id]">
               <td class="px-4 py-2">
-                <UIcon :name="open[g.id] ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" class="size-3.5 text-muted align-[-2px] mr-1" />
-                {{ g.name }} <span class="text-muted">· {{ g.items.length }}</span>
+                <button type="button" class="text-left" :aria-expanded="!!open[g.id]" @click.stop="open[g.id] = !open[g.id]">
+                  <UIcon :name="open[g.id] ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" class="size-3.5 text-muted align-[-2px] mr-1" />
+                  {{ g.name }} <span class="text-muted">· {{ g.items.length }}</span>
+                </button>
               </td>
               <td v-for="b in BUCKETS" :key="b.key" class="px-3 py-2 text-right tabular-nums" :class="b.key === 'over90' && g.buckets[b.key] ? 'text-error' : ''">
                 {{ cell(g.buckets[b.key] ?? 0) }}
@@ -105,7 +107,7 @@ const itemLink = (id: string) => receivables.value ? `/billing/${id}` : { path: 
               </tr>
             </template>
           </template>
-          <tr class="border-t-2 border-default font-semibold">
+          <tr class="border-t border-accented font-semibold">
             <td class="px-4 py-3">
               Total
             </td>

@@ -84,22 +84,21 @@ const paragraphs = (text: string) => text.split(/\n\s*\n/).map(p => p.trim()).fi
           :actions="status.canSetUp ? [{ label: 'Open Integrations', to: '/settings/integrations?i=anthropic', color: 'warning', variant: 'outline' }] : []"
         />
 
-        <div v-if="!turns.length" class="space-y-4 pt-6">
-          <div class="text-center space-y-1">
-            <UIcon name="i-lucide-messages-square" class="size-9 text-muted" />
-            <h1 class="text-lg font-semibold">
+        <div v-if="!turns.length" class="space-y-4">
+          <div class="space-y-1">
+            <h2 class="text-lg font-semibold text-highlighted">
               Ask a question about the books
-            </h1>
-            <p class="text-sm text-muted max-w-lg mx-auto">
+            </h2>
+            <p class="text-sm text-muted max-w-xl">
               Claude looks it up in the app's data and answers in plain English, showing how it found the figures. It can only read: nothing is changed.
             </p>
           </div>
-          <div class="grid sm:grid-cols-2 gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <button
               v-for="e in examples"
               :key="e"
               type="button"
-              class="text-left text-sm rounded-lg border border-default px-3 py-2 hover:bg-elevated disabled:opacity-50"
+              class="text-left text-sm rounded-lg border border-default px-3 py-2 hover:bg-elevated/50 disabled:opacity-50"
               :disabled="!status?.ready"
               @click="ask(e)"
             >
@@ -110,7 +109,7 @@ const paragraphs = (text: string) => text.split(/\n\s*\n/).map(p => p.trim()).fi
 
         <div v-for="(t, i) in turns" :key="i" class="space-y-3">
           <div class="flex justify-end">
-            <div class="rounded-2xl bg-elevated px-4 py-2 max-w-[85%] whitespace-pre-wrap">
+            <div class="rounded-lg bg-elevated px-4 py-2 max-w-[85%] whitespace-pre-wrap">
               {{ t.question }}
             </div>
           </div>
@@ -129,7 +128,7 @@ const paragraphs = (text: string) => text.split(/\n\s*\n/).map(p => p.trim()).fi
 
             <div v-if="t.reply.table && t.reply.table.rows.length" class="overflow-x-auto rounded-lg border border-default">
               <table class="min-w-full text-sm">
-                <thead class="bg-elevated/50">
+                <thead class="bg-elevated/50 text-muted">
                   <tr>
                     <th v-for="(c, k) in t.reply.table.columns" :key="k" class="px-3 py-2 text-left font-medium whitespace-nowrap">
                       {{ c }}
