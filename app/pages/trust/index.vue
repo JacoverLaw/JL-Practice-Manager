@@ -9,8 +9,8 @@ const route = useRoute()
 const toast = useToast()
 const tab = ref<'balances' | 'entries' | 'reconcile'>(route.query.tab === 'reconcile' ? 'reconcile' : 'balances')
 const showEmpty = ref(false)
-const { data, refresh: refreshSummary } = await useFetch('/api/trust')
-const { data: entries, refresh: refreshEntries } = await useFetch('/api/trust/transactions', { query: { limit: 2000 } })
+const { data, error, refresh: refreshSummary } = await useFetch('/api/trust')
+const { data: entries, error: entriesError, refresh: refreshEntries } = await useFetch('/api/trust/transactions', { query: { limit: 2000 } })
 const refresh = () => Promise.all([refreshSummary(), refreshEntries()])
 
 type Balance = NonNullable<typeof data.value>['balances'][number]
@@ -55,8 +55,8 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 
 const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
 const right = { class: { th: 'text-right', td: 'text-right tabular-nums' } }
 const balanceColumns: DataColumn<Balance>[] = [
-  { accessorKey: 'clientName', header: 'Client' },
-  { accessorKey: 'matterTitle', header: 'Matter' },
+  { accessorKey: 'clientName', header: 'Client', wrap: true },
+  { accessorKey: 'matterTitle', header: 'Matter', wrap: true },
   { id: 'matterNumber', accessorFn: r => Number(r.matterNumber) || 0, header: 'No.', hidden: true },
   { accessorKey: 'lastActivity', header: 'Last activity', cell: ({ row }) => date(row.original.lastActivity) },
   { accessorKey: 'entries', header: 'Entries', meta: right, hidden: true },
@@ -64,10 +64,10 @@ const balanceColumns: DataColumn<Balance>[] = [
 ]
 const entryColumns: DataColumn<Entry>[] = [
   { accessorKey: 'date', header: 'Date', cell: ({ row }) => date(row.original.date) },
-  { accessorKey: 'clientName', header: 'Client' },
-  { accessorKey: 'matterTitle', header: 'Matter' },
+  { accessorKey: 'clientName', header: 'Client', wrap: true },
+  { accessorKey: 'matterTitle', header: 'Matter', wrap: true },
   { accessorKey: 'kind', header: 'Entry' },
-  { accessorKey: 'party', header: 'From or to' },
+  { accessorKey: 'party', header: 'From or to', wrap: true },
   { accessorKey: 'memo', header: 'For', hidden: true },
   { accessorKey: 'reference', header: 'Reference', hidden: true },
   { accessorKey: 'amountCents', header: 'Amount', meta: right },
@@ -83,41 +83,21 @@ const entryColumns: DataColumn<Entry>[] = [
           <UButton color="neutral" variant="outline" icon="i-lucide-arrow-up-from-line" label="Pay out" :disabled="!withMoney" @click="add('disbursement')" />
           <UButton icon="i-lucide-arrow-down-to-line" label="Record deposit" @click="add('deposit')" />
         </template>
+        <template #tabs>
+          <UTabs v-model="tab" :items="[{ label: 'Balances', value: 'balances' }, { label: 'All entries', value: 'entries' }, { label: 'Reconciliation', value: 'reconcile' }]" :content="false" variant="link" size="md" class="w-max -mx-3" :ui="SECTION_TABS" />
+        </template>
       </AppNavbar>
-      <UDashboardToolbar>
-        <UTabs v-model="tab" :items="[{ label: 'Balances', value: 'balances' }, { label: 'All entries', value: 'entries' }, { label: 'Reconciliation', value: 'reconcile' }]" :content="false" size="xs" />
-        <USwitch v-if="tab === 'balances'" v-model="showEmpty" label="Show matters at zero" size="sm" />
-      </UDashboardToolbar>
     </template>
 
     <template #body>
-      <div class="grid gap-4 sm:grid-cols-3">
-        <UCard>
-          <div class="text-sm text-muted">
-            Held in trust for clients
-          </div>
-          <div class="text-2xl font-semibold tabular-nums" data-testid="trust-total">
-            {{ formatCents(data?.heldCents ?? 0) }}
-          </div>
-        </UCard>
-        <UCard>
-          <div class="text-sm text-muted">
-            Matters holding money
-          </div>
-          <div class="text-2xl font-semibold tabular-nums">
-            {{ withMoney }}
-          </div>
-        </UCard>
-        <UCard>
-          <div class="text-sm text-muted">
-            IOLTA account per the books
-          </div>
-          <div class="flex items-center gap-2">
-            <span class="text-2xl font-semibold tabular-nums">{{ formatCents(data?.bankCents ?? 0) }}</span>
-            <UBadge :color="agrees ? 'success' : 'error'" variant="subtle" :label="agrees ? 'Agrees with the ledgers' : 'Does not agree'" />
-          </div>
-        </UCard>
-      </div>
+      <FigureRow
+        v-if="!error"
+        :items="[
+          { label: 'Held in trust for clients', value: formatCents(data?.heldCents ?? 0), testid: 'trust-total' },
+          { label: 'IOLTA account per the books', value: formatCents(data?.bankCents ?? 0), late: !agrees, detail: agrees ? 'Agrees with the ledgers' : 'Does not agree with the ledgers' },
+          { label: 'Matters holding money', value: String(withMoney) }
+        ]"
+      />
 
       <DataTable
         v-if="tab === 'balances'"
@@ -125,8 +105,13 @@ const entryColumns: DataColumn<Entry>[] = [
         :data="balances"
         :columns="balanceColumns"
         :default-sort="{ id: 'clientName', desc: false }"
+        :failed="!!error"
+        @retry="refresh()"
         @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}?tab=trust`)"
       >
+        <template #toolbar>
+          <USwitch v-model="showEmpty" label="Show matters at zero" size="sm" />
+        </template>
         <template #matterTitle-cell="{ row }">
           <span class="font-medium text-highlighted">{{ row.original.matterTitle }}</span>
         </template>
@@ -143,6 +128,8 @@ const entryColumns: DataColumn<Entry>[] = [
         :data="entries?.rows ?? []"
         :columns="entryColumns"
         :default-sort="{ id: 'date', desc: true }"
+        :failed="!!entriesError"
+        @retry="refresh()"
         @select="(_e, row) => navigateTo(`/matters/${row.original.matterId}?tab=trust`)"
       >
         <template #kind-cell="{ row }">
@@ -150,7 +137,7 @@ const entryColumns: DataColumn<Entry>[] = [
           <UBadge v-if="row.original.reversedById" color="neutral" variant="subtle" size="sm" label="Reversed" class="ml-2" />
         </template>
         <template #amountCents-cell="{ row }">
-          <span :class="row.original.amountCents < 0 ? 'text-error' : ''">{{ row.original.amountCents < 0 ? '−' : '' }}{{ formatCents(Math.abs(row.original.amountCents)) }}</span>
+          <span class="text-highlighted">{{ row.original.amountCents < 0 ? '−' : '' }}{{ formatCents(Math.abs(row.original.amountCents)) }}</span>
         </template>
         <template #empty>
           <div class="py-10 text-center text-muted">
@@ -194,7 +181,7 @@ const entryColumns: DataColumn<Entry>[] = [
                 </template>
               </UInput>
             </UFormField>
-            <UButton type="submit" label="Start" :loading="starting" />
+            <UButton type="submit" color="neutral" variant="outline" label="Start" :loading="starting" />
           </form>
         </UCard>
 

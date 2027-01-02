@@ -49,7 +49,7 @@ const date = (d: string | null) => d ? day.format(new Date(`${d}T00:00:00Z`)) : 
         <tbody class="divide-y divide-default">
           <tr v-for="r in rows" :key="r.id" class="hover:bg-elevated/50 cursor-pointer" :class="r.status === 'void' ? 'text-muted' : ''" @click="navigateTo(`/billing/${r.id}`)">
             <td class="py-2.5 px-3">
-              <NuxtLink :to="`/billing/${r.id}`" class="font-mono text-highlighted hover:underline" @click.stop>{{ r.number ?? 'Draft' }}</NuxtLink>
+              <NuxtLink :to="`/billing/${r.id}`" class="tabular-nums text-highlighted hover:underline" @click.stop>{{ r.number ?? 'Draft' }}</NuxtLink>
             </td>
             <td class="py-2.5 px-3 whitespace-nowrap">
               {{ date(r.issuedOn) }}

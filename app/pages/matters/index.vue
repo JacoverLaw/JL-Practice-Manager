@@ -91,7 +91,7 @@ const columns: DataColumn<Row>[] = [
           <span v-if="!error" class="text-sm text-muted">{{ data?.rows.length ?? 0 }} {{ data?.rows.length === 1 ? 'matter' : 'matters' }}</span>
         </template>
         <template #number-cell="{ row }">
-          <span class="font-mono text-sm text-muted">{{ row.original.number }}</span>
+          <span class="tabular-nums text-muted">{{ row.original.number }}</span>
         </template>
         <template #title-cell="{ row }">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">

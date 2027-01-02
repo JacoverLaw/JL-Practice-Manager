@@ -14,7 +14,9 @@ if (route.query.tab === 'reports') await navigateTo('/reports', { replace: true 
 const tab = ref<'bank' | 'bills' | 'payroll' | 'accounts' | 'journal'>(TABS.some(t => t.value === route.query.tab) ? route.query.tab as any : 'accounts')
 watch(tab, t => router.replace({ query: { tab: t } }))
 
-const { data, refresh } = await useFetch('/api/accounting')
+const { data, error, refresh } = await useFetch('/api/accounting')
+
+const loadFailed = computed(() => !!error.value)
 
 // Accounts
 const showArchived = ref(false)
@@ -90,29 +92,39 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
     <template #header>
       <AppNavbar title="Accounting">
         <template #right>
-          <UButton v-if="tab === 'accounts'" color="neutral" variant="subtle" icon="i-lucide-flag" label="Opening balances" @click="openingOpen = true" />
+          <UButton v-if="tab === 'accounts'" color="neutral" variant="outline" icon="i-lucide-flag" label="Opening balances" @click="openingOpen = true" />
           <UButton v-if="tab === 'accounts'" icon="i-lucide-plus" label="Add account" @click="editAccount(null)" />
           <UButton v-if="tab === 'journal'" icon="i-lucide-plus" label="New entry" @click="entryOpen = true" />
           <UButton color="neutral" variant="ghost" icon="i-lucide-bar-chart-3" label="Reports" to="/reports" />
+          <BooksStatus v-if="data" class="lg:hidden" :closed="data.lockedThrough && date(data.lockedThrough)" :in-balance="inBalance" @lock="openLock" />
+        </template>
+        <template #tabs>
+          <div class="flex items-center">
+            <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="md" class="w-max -mx-3" :ui="SECTION_TABS" />
+            <BooksStatus v-if="data" class="ml-auto pb-1.5 hidden lg:flex" :closed="data.lockedThrough && date(data.lockedThrough)" :in-balance="inBalance" @lock="openLock" />
+          </div>
         </template>
       </AppNavbar>
-      <UDashboardToolbar>
-        <UTabs v-model="tab" :items="TABS" :content="false" size="xs" />
-        <USwitch v-if="tab === 'accounts'" v-model="showArchived" label="Show archived" size="sm" />
-        <span class="flex-1" />
-        <UButton color="neutral" variant="ghost" size="xs" :icon="data?.lockedThrough ? 'i-lucide-lock' : 'i-lucide-lock-open'" :label="data?.lockedThrough ? `Closed through ${date(data.lockedThrough)}` : 'No closed period'" @click="openLock" />
-        <UBadge :color="inBalance ? 'success' : 'error'" variant="subtle" :label="inBalance ? 'Books in balance' : 'Books out of balance'" />
-      </UDashboardToolbar>
     </template>
 
     <template #body>
+      <UAlert
+        v-if="loadFailed"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        title="The books could not be loaded."
+        :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: () => refresh() }]"
+      />
+
       <BankReview v-if="tab === 'bank'" @changed="refresh()" />
 
       <BillsPanel v-else-if="tab === 'bills'" @changed="refresh()" />
 
       <PayrollPanel v-else-if="tab === 'payroll'" @changed="refresh()" />
 
-      <div v-else-if="tab === 'accounts'" class="max-w-3xl space-y-6">
+      <div v-else-if="tab === 'accounts' && !loadFailed" class="max-w-3xl space-y-6">
+        <USwitch v-model="showArchived" label="Show archived" size="sm" />
         <UCard v-for="g in groups" :key="g.value" :ui="{ body: 'p-0 sm:p-0' }">
           <template #header>
             <h2 class="font-semibold">
@@ -120,10 +132,10 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
             </h2>
           </template>
           <ul class="divide-y divide-default text-sm">
-            <li v-for="a in g.accounts" :key="a.id" class="flex items-center gap-3 px-4 py-2.5 hover:bg-elevated/50">
+            <li v-for="a in g.accounts" :key="a.id" class="flex items-center gap-3 px-4 py-2 hover:bg-elevated/50">
               <NuxtLink :to="`/accounting/accounts/${a.id}`" class="flex flex-1 items-center gap-3 min-w-0">
-                <span class="font-mono text-muted w-12">{{ a.code }}</span>
-                <span class="flex-1 truncate" :class="{ 'text-muted line-through': a.archived }">{{ a.name }}</span>
+                <span class="tabular-nums text-muted w-12">{{ a.code }}</span>
+                <span class="flex-1 wrap-anywhere" :class="{ 'text-muted line-through': a.archived }">{{ a.name }}</span>
                 <span class="tabular-nums font-medium" :class="{ 'text-muted': !a.balanceCents }">{{ money(a.balanceCents) }}</span>
               </NuxtLink>
               <UButton icon="i-lucide-pencil" color="neutral" variant="ghost" size="xs" :aria-label="`Edit ${a.name}`" @click="editAccount(a)" />
@@ -135,13 +147,13 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
         </p>
       </div>
 
-      <div v-else-if="tab === 'journal'" class="max-w-3xl">
+      <div v-else-if="tab === 'journal' && !loadFailed" class="max-w-3xl">
         <UCard :ui="{ body: 'p-0 sm:p-0' }">
           <ul v-if="data?.entries.length" class="divide-y divide-default text-sm">
             <li v-for="e in data.entries" :key="e.id" class="px-4 py-3" :class="{ 'text-muted': e.reversedById || e.reversesId }">
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1">
                 <span class="text-muted whitespace-nowrap">{{ date(e.date) }}</span>
-                <span class="flex-1 font-medium" :class="{ 'line-through': e.reversedById }">{{ e.memo }}</span>
+                <span class="flex-1 basis-48 font-medium text-highlighted" :class="{ 'line-through': e.reversedById }">{{ e.memo }}</span>
                 <UBadge v-if="e.reversedById" color="neutral" variant="subtle" size="sm" label="Reversed" />
                 <UBadge v-else-if="e.reversesId" color="neutral" variant="subtle" size="sm" label="Reversal" />
                 <UBadge color="neutral" variant="outline" size="sm" :label="SOURCE[e.source] ?? e.source" />
@@ -151,8 +163,8 @@ const money = (cents: number) => cents < 0 ? `(${formatCents(-cents)})` : format
               </div>
               <div v-for="(l, i) in e.lines" :key="i" class="flex gap-3 text-muted" :class="{ 'pl-6': l.creditCents > 0 }">
                 <span class="flex-1">{{ l.code }} {{ l.account }}</span>
-                <span class="w-24 text-right tabular-nums">{{ l.debitCents ? formatCents(l.debitCents) : '' }}</span>
-                <span class="w-24 text-right tabular-nums">{{ l.creditCents ? formatCents(l.creditCents) : '' }}</span>
+                <span class="w-20 sm:w-24 text-right tabular-nums">{{ l.debitCents ? formatCents(l.debitCents) : '' }}</span>
+                <span class="w-20 sm:w-24 text-right tabular-nums">{{ l.creditCents ? formatCents(l.creditCents) : '' }}</span>
               </div>
             </li>
           </ul>

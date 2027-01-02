@@ -78,7 +78,7 @@ const STATUS = { sent: { color: 'success', label: 'Sent' }, failed: { color: 'er
         </p>
         <ul class="divide-y divide-default rounded-lg border border-default text-sm max-h-96 overflow-y-auto">
           <li v-for="r in outcome.results" :key="r.invoiceId" class="flex items-center gap-3 px-3 py-2">
-            <span class="font-mono w-14 shrink-0">{{ r.number }}</span>
+            <span class="tabular-nums w-14 shrink-0">{{ r.number }}</span>
             <span class="flex-1 min-w-0">
               <span class="block truncate">{{ r.clientName }}</span>
               <span class="block text-xs text-muted truncate">{{ r.detail || r.to }}</span>
@@ -117,7 +117,7 @@ const STATUS = { sent: { color: 'success', label: 'Sent' }, failed: { color: 'er
                 :disabled="!!r.problem"
                 @click="showing = r.invoiceId"
               >
-                <span class="font-mono w-14 shrink-0">{{ r.number }}</span>
+                <span class="tabular-nums w-14 shrink-0">{{ r.number }}</span>
                 <span class="flex-1 min-w-0">
                   <span class="block truncate">{{ r.clientName }}</span>
                   <span class="block text-xs truncate" :class="r.problem ? 'text-warning' : 'text-muted'">{{ r.problem ? `Will be skipped: ${r.problem}` : r.cc ? `${r.to} · Cc ${r.cc}` : r.to }}</span>

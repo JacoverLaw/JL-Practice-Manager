@@ -65,10 +65,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
 <template>
   <UDashboardPanel>
     <template #header>
-      <AppNavbar :title="`Trust reconciliation, ${date(rec.statementDate)}`">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/trust?tab=reconcile" aria-label="Back to trust" />
-        </template>
+      <AppNavbar :title="`Trust reconciliation, ${date(rec.statementDate)}`" :parent="{ label: 'Trust', to: '/trust?tab=reconcile' }">
         <template #trailing>
           <UBadge :color="draft ? 'warning' : 'success'" variant="subtle" :label="draft ? 'In progress' : 'Completed'" />
         </template>
@@ -81,8 +78,8 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
     </template>
 
     <template #body>
-      <div class="grid gap-6 lg:grid-cols-3">
-        <div class="lg:col-span-2 space-y-6">
+      <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div class="min-w-0 space-y-6">
           <UCard v-if="draft">
             <form class="flex flex-wrap items-end gap-3" @submit.prevent="saveHeader">
               <UFormField label="Statement ending date">
@@ -108,7 +105,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
                 Every trust entry up to the statement date that an earlier reconciliation has not already cleared.
               </p>
             </template>
-            <table v-if="data!.entries.length" class="w-full text-sm">
+            <div v-if="data!.entries.length" class="overflow-x-auto"><table class="w-full min-w-[34rem] text-sm">
               <thead class="bg-elevated/50 text-muted">
                 <tr>
                   <th class="w-10 px-3 py-2">
@@ -155,7 +152,7 @@ const date = (d: string) => day.format(new Date(`${d}T00:00:00Z`))
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
             <p v-else class="px-4 py-6 text-sm text-muted">
               There are no trust entries to clear for this statement.
             </p>

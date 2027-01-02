@@ -49,10 +49,7 @@ async function toggle(r: Rule) {
 <template>
   <UDashboardPanel id="bank-rules">
     <template #header>
-      <AppNavbar title="Bank rules">
-        <template #leading>
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/accounting?tab=bank" aria-label="Back to the bank" />
-        </template>
+      <AppNavbar title="Bank rules" :parent="{ label: 'Bank', to: '/accounting?tab=bank' }">
         <template #right>
           <UButton icon="i-lucide-plus" label="New rule" @click="edit(null)" />
         </template>
@@ -61,20 +58,20 @@ async function toggle(r: Rule) {
 
     <template #body>
       <div class="max-w-5xl space-y-4">
-        <p class="text-sm text-muted">
+        <p class="max-w-3xl text-sm text-muted">
           A rule suggests an account, and a payee if you give one, for bank and card lines that meet all of its conditions. Suggestions are only offered; nothing is entered until you accept it on the Bank tab. When several rules fit a line, the most particular one wins: the longest text, then one tied to a bank account, then the narrowest amount range.
         </p>
 
         <div class="flex flex-wrap items-center gap-3">
-          <UInput v-model="q" icon="i-lucide-search" placeholder="Search text, account or payee" size="sm" class="w-64" aria-label="Search rules" />
+          <UInput v-model="q" icon="i-lucide-search" placeholder="Search text, account or payee" class="w-full sm:w-72" aria-label="Search rules" />
           <UTabs v-model="show" :items="[{ label: 'All', value: 'all' }, { label: 'On', value: 'on' }, { label: 'Off', value: 'off' }]" :content="false" size="xs" />
           <span class="flex-1" />
-          <span class="text-xs text-muted">{{ rules.length }} {{ rules.length === 1 ? 'rule' : 'rules' }}</span>
+          <span class="text-sm text-muted">{{ rules.length }} {{ rules.length === 1 ? 'rule' : 'rules' }}</span>
         </div>
 
         <UCard :ui="{ body: 'p-0 sm:p-0' }">
-          <div v-if="listed.length" class="text-sm">
-            <div class="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_6rem_4.5rem_2.5rem] gap-x-4 items-center px-4 h-9 border-b border-default bg-elevated/50 text-xs font-medium uppercase tracking-wide text-muted">
+          <div v-if="listed.length" class="overflow-x-auto text-sm"><div class="min-w-[40rem]">
+            <div class="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_6rem_4.5rem_2.5rem] gap-x-4 items-center px-4 h-9 border-b border-default bg-elevated/50 font-medium text-muted">
               <span>When a line</span>
               <span>Suggest</span>
               <span class="text-right">Waiting</span>
@@ -88,20 +85,20 @@ async function toggle(r: Rule) {
               :class="r.active ? '' : 'opacity-60'"
               @click="edit(r)"
             >
-              <span class="min-w-0 truncate" :title="when(r)">{{ when(r) }}</span>
+              <span class="min-w-0 text-highlighted">{{ when(r) }}</span>
               <span class="min-w-0">
                 <span class="block truncate">{{ r.accountCode }} {{ r.accountName }}</span>
                 <span v-if="r.payee" class="block text-xs text-muted truncate">{{ r.payee }}</span>
               </span>
-              <span class="text-right tabular-nums text-muted" :title="`Lines waiting for review that this rule is suggesting for`">{{ r.waiting || '—' }}</span>
+              <span class="text-right tabular-nums text-muted" :title="`Lines waiting for review that this rule is suggesting for`">{{ r.waiting || '' }}</span>
               <span @click.stop>
                 <USwitch :model-value="r.active" size="sm" :aria-label="r.active ? 'Switch rule off' : 'Switch rule on'" @update:model-value="toggle(r)" />
               </span>
               <UButton icon="i-lucide-pencil" color="neutral" variant="ghost" size="xs" aria-label="Edit rule" @click.stop="edit(r)" />
             </div>
-          </div>
+          </div></div>
           <div v-else class="flex flex-col items-center text-center gap-2 py-14 px-4">
-            <UIcon name="i-lucide-list-filter" class="size-9 text-muted" />
+            <UIcon name="i-lucide-list-filter" class="size-6 text-dimmed" />
             <p class="font-medium">
               {{ rules.length ? 'No rules match.' : 'No rules yet.' }}
             </p>
