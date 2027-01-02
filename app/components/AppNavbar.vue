@@ -13,6 +13,8 @@ import { canAccess } from '#shared/roles'
  * with its status (#trailing), a line about it (#detail), its actions (#right)
  * and its sections (#tabs).
  *
+ * Any page can give its sections (#tabs); they sit in a row under the bar.
+ *
  * On phones the actions always get a row of their own, so they never cover the title.
  */
 defineOptions({ inheritAttrs: false })
@@ -41,7 +43,7 @@ const showTimers = computed(() => !!user.value && canAccess(user.value.role, 'pr
       <slot :name="name" v-bind="scope ?? {}" />
     </template>
     <template v-if="parent" #left>
-      <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" :to="parent.to" :label="parent.label" :aria-label="`Back to ${parent.label}`" />
+      <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" :to="parent.to" class="min-w-0" :label="parent.label" :aria-label="`Back to ${parent.label}`" />
     </template>
     <template v-if="backToSettings" #leading>
       <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/settings" aria-label="Back to settings" />
@@ -74,7 +76,10 @@ const showTimers = computed(() => !!user.value && canAccess(user.value.role, 'pr
       <slot name="tabs" />
     </div>
   </div>
-  <div v-else-if="phone && slots.right" class="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-default px-4 py-2 empty:hidden">
+  <div v-else-if="slots.tabs" class="shrink-0 overflow-x-auto border-b border-default px-4 pt-1.5 sm:px-6">
+    <slot name="tabs" />
+  </div>
+  <div v-if="!parent && phone && slots.right" class="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-default px-4 py-2 empty:hidden">
     <slot name="right" />
   </div>
 </template>

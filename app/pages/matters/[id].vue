@@ -215,7 +215,7 @@ const showConflict = ref(false)
           <UButton color="neutral" variant="outline" icon="i-lucide-pencil" label="Edit" @click="startEdit" />
         </template>
         <template #tabs>
-          <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="sm" class="w-max -mx-2.5" :ui="{ list: 'border-b-0 mb-0 pt-0' }" />
+          <UTabs v-model="tab" :items="TABS" :content="false" variant="link" size="md" class="w-max -mx-3" :ui="SECTION_TABS" />
         </template>
       </AppNavbar>
     </template>
